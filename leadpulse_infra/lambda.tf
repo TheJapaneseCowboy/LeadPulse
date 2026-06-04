@@ -1,0 +1,96 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Lambda — 10 functions, each with its own execution role (iam.tf).
+# Source code lives under lambda_src/<name>/index.mjs and is zipped at plan time.
+# ─────────────────────────────────────────────────────────────────────────────
+
+locals {
+  functions = {
+    ingest         = { role = aws_iam_role.ingest.arn,         timeout = 15,  memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
+    ai             = { role = aws_iam_role.ai.arn,             timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
+    routing        = { role = aws_iam_role.routing.arn,        timeout = 30,  memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
+    escalation     = { role = aws_iam_role.escalation.arn,     timeout = 30,  memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
+    crm_sync       = { role = aws_iam_role.crm_sync.arn,       timeout = 60,  memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
+    dashboard      = { role = aws_iam_role.dashboard.arn,      timeout = 30,  memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
+    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15,  memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB." }
+    nurture        = { role = aws_iam_role.nurture.arn,        timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
+    pretoken       = { role = aws_iam_role.pretoken.arn,       timeout = 5,   memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
+    authorizer     = { role = aws_iam_role.authorizer.arn,     timeout = 10,  memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
+  }
+
+  # Non-sensitive config in env vars is fine per Security Spec Law 3.
+  # All secrets (API keys) are fetched from Secrets Manager at cold start.
+  common_env = {
+    ENVIRONMENT             = var.environment
+    REGION                  = local.region
+    TABLE_NAME              = aws_dynamodb_table.main.name
+    LEAD_QUEUE_URL          = aws_sqs_queue.lead_queue.url
+    ESCALATION_QUEUE_URL    = aws_sqs_queue.escalation_queue.url
+    ANTHROPIC_MODEL_QUALIFY = var.anthropic_model_qualify
+    ANTHROPIC_MODEL_COMPLEX = var.anthropic_model_complex
+    SES_FROM_ADDRESS        = var.ses_from_address
+    TENANT_ROLE_ARN         = aws_iam_role.tenant_data.arn
+    BROKER_ISSUER           = local.broker_issuer
+    AGENT_ISSUER            = local.agent_issuer
+
+    # Secret ARNs (not the secrets themselves — fetched at runtime).
+    SECRET_TWILIO     = aws_secretsmanager_secret.twilio.arn
+    SECRET_ANTHROPIC  = aws_secretsmanager_secret.anthropic.arn
+    SECRET_STRIPE     = aws_secretsmanager_secret.stripe.arn
+    SECRET_CRM_FUB    = aws_secretsmanager_secret.crm_fub.arn
+    SECRET_CRM_SIERRA = aws_secretsmanager_secret.crm_sierra.arn
+    SECRET_JWT        = aws_secretsmanager_secret.jwt_signing.arn
+    SECRET_COGNITO    = aws_secretsmanager_secret.cognito.arn
+  }
+}
+
+data "archive_file" "fn" {
+  for_each    = local.functions
+  type        = "zip"
+  source_dir  = "${path.module}/lambda_src/${each.key}"
+  output_path = "${path.module}/.build/${each.key}.zip"
+}
+
+# CloudWatch log groups — KMS-encrypted, 30-day retention (Security Spec §10).
+resource "aws_cloudwatch_log_group" "fn" {
+  for_each          = local.functions
+  name              = "/aws/lambda/${local.prefix}-${each.key}"
+  retention_in_days = var.lambda_log_retention_days
+  kms_key_id        = aws_kms_key.main.arn
+}
+
+resource "aws_lambda_function" "fn" {
+  for_each = local.functions
+
+  function_name    = "${local.prefix}-${each.key}"
+  description      = each.value.description
+  role             = each.value.role
+  runtime          = var.lambda_runtime
+  handler          = "index.handler"
+  filename         = data.archive_file.fn[each.key].output_path
+  source_code_hash = data.archive_file.fn[each.key].output_base64sha256
+  timeout          = each.value.timeout
+  memory_size      = each.value.memory
+
+  environment {
+    variables = local.common_env
+  }
+
+  depends_on = [aws_cloudwatch_log_group.fn]
+}
+
+# ── AI Lambda reads from the primary lead queue ────────────────────────────────
+resource "aws_lambda_event_source_mapping" "ai_sqs" {
+  event_source_arn                   = aws_sqs_queue.lead_queue.arn
+  function_name                      = aws_lambda_function.fn["ai"].arn
+  batch_size                         = 5
+  maximum_batching_window_in_seconds = 10
+  function_response_types            = ["ReportBatchItemFailures"]
+}
+
+# ── Escalation Lambda reads from the escalation queue ────────────────────────
+resource "aws_lambda_event_source_mapping" "escalation_sqs" {
+  event_source_arn                   = aws_sqs_queue.escalation_queue.arn
+  function_name                      = aws_lambda_function.fn["escalation"].arn
+  batch_size                         = 1 # process one escalation at a time
+  function_response_types            = ["ReportBatchItemFailures"]
+}

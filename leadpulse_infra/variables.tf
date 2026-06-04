@@ -1,0 +1,130 @@
+variable "project" {
+  description = "Short project name used as resource prefix."
+  type        = string
+  default     = "leadpulse"
+}
+
+variable "environment" {
+  description = "Deployment stage: dev | staging | prod"
+  type        = string
+  default     = "dev"
+}
+
+variable "aws_region" {
+  description = "Primary AWS deployment region."
+  type        = string
+  default     = "us-east-1"
+}
+
+# ── Lambda ────────────────────────────────────────────────────────────────────
+variable "lambda_runtime" {
+  description = "Lambda Node.js runtime."
+  type        = string
+  default     = "nodejs20.x"
+}
+
+variable "lambda_log_retention_days" {
+  description = "CloudWatch log group retention for all Lambda functions."
+  type        = number
+  default     = 30 # Security spec §10: 30-day retention
+}
+
+# ── AI Models ─────────────────────────────────────────────────────────────────
+variable "anthropic_model_qualify" {
+  description = "Claude model for initial lead qualification (fast + cheap)."
+  type        = string
+  default     = "claude-haiku-4-5-20251001"
+}
+
+variable "anthropic_model_complex" {
+  description = "Claude model escalated to for complex conversations."
+  type        = string
+  default     = "claude-sonnet-4-6"
+}
+
+# ── Email ─────────────────────────────────────────────────────────────────────
+variable "ses_domain" {
+  description = "Domain to verify in SES (e.g. mail.leadpulse.ai). Leave empty to skip."
+  type        = string
+  default     = ""
+}
+
+variable "ses_from_address" {
+  description = "Default From address for outbound emails."
+  type        = string
+  default     = ""
+}
+
+# ── Cognito callback URLs ─────────────────────────────────────────────────────
+variable "broker_callback_urls" {
+  description = "OAuth callback URLs for the broker dashboard application."
+  type        = list(string)
+  default     = ["http://localhost:3000", "http://localhost:5173"]
+}
+
+variable "agent_callback_urls" {
+  description = "OAuth callback URLs for the agent dashboard application."
+  type        = list(string)
+  default     = ["http://localhost:3000", "http://localhost:5173"]
+}
+
+# ── KMS ───────────────────────────────────────────────────────────────────────
+variable "kms_deletion_window_days" {
+  description = "Days before a deleted KMS key is permanently removed (7–30)."
+  type        = number
+  default     = 14
+}
+
+# ── Security / Cognito ────────────────────────────────────────────────────────
+variable "cognito_user_pool_tier" {
+  description = "Cognito feature plan. ESSENTIALS enables access-token customization (required). PLUS enables threat protection."
+  type        = string
+  default     = "ESSENTIALS"
+  validation {
+    condition     = contains(["LITE", "ESSENTIALS", "PLUS"], var.cognito_user_pool_tier)
+    error_message = "Must be LITE, ESSENTIALS, or PLUS."
+  }
+}
+
+variable "cognito_advanced_security_mode" {
+  description = "Threat protection level: OFF (ESSENTIALS), AUDIT or ENFORCED (PLUS tier required)."
+  type        = string
+  default     = "OFF"
+  validation {
+    condition     = contains(["OFF", "AUDIT", "ENFORCED"], var.cognito_advanced_security_mode)
+    error_message = "Must be OFF, AUDIT, or ENFORCED."
+  }
+}
+
+# ── Dashboard hosting ─────────────────────────────────────────────────────────
+variable "enable_dashboard_hosting" {
+  description = "Provision S3 + CloudFront for the React admin dashboard."
+  type        = bool
+  default     = true
+}
+
+# ── Monitoring ────────────────────────────────────────────────────────────────
+variable "alert_email" {
+  description = "Email for budget over-run + Lambda error alerts. Leave empty to skip."
+  type        = string
+  default     = ""
+}
+
+variable "budget_thresholds_usd" {
+  description = "Monthly cost thresholds (USD) that trigger a budget alert."
+  type        = list(number)
+  default     = [50, 100, 200]
+}
+
+# ── Nurture schedule ──────────────────────────────────────────────────────────
+variable "nurture_schedule" {
+  description = "EventBridge schedule expression for the nurture drip sweep."
+  type        = string
+  default     = "rate(1 hour)"
+}
+
+variable "lpp_decay_schedule" {
+  description = "EventBridge cron for the weekly LPP score decay (every Monday 00:00 UTC)."
+  type        = string
+  default     = "cron(0 0 ? * MON *)"
+}

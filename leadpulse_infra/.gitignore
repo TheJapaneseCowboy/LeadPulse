@@ -1,0 +1,24 @@
+# ── Terraform state (NEVER commit) ────────────────────────────────────────────
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+
+# ── Variable values (contain real infra config) ────────────────────────────────
+terraform.tfvars
+*.auto.tfvars
+
+# ── Lambda build artifacts ─────────────────────────────────────────────────────
+.build/
+lambda_src/*/node_modules/
+
+# ── macOS / editor noise ───────────────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+
+# ── Never commit secrets ───────────────────────────────────────────────────────
+*.pem
+*.key
+.env
+.env.*

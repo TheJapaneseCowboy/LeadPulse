@@ -1,0 +1,9 @@
+{
+  "name": "leadpulse-authorizer",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Lambda authorizer — validates JWTs from either Cognito pool.",
+  "dependencies": {
+    "jose": "^5.9.6"
+  }
+}

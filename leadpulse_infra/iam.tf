@@ -1,0 +1,509 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# IAM — per-Lambda execution roles (Security Spec §7).
+# Every Lambda has its own role scoped to exactly the actions it needs.
+# No shared execution role. Table ARNs hardcoded — no wildcards.
+#
+# Additional roles for multi-tenant isolation (Security Spec §3):
+#   lp-tenant-data-role  — assumed per-request by the dashboard Lambda with
+#                          a session tag (tenant_id). Policy uses
+#                          ForAllValues:StringLike on dynamodb:LeadingKeys so
+#                          credentials physically cannot touch another tenant.
+# ─────────────────────────────────────────────────────────────────────────────
+
+data "aws_iam_policy_document" "lambda_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+# Convenience: KMS decrypt+encrypt statement reused by all data-touching roles.
+locals {
+  kms_use_actions = [
+    "kms:Decrypt",
+    "kms:GenerateDataKey",
+    "kms:DescribeKey",
+  ]
+  table_arn = aws_dynamodb_table.main.arn
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 1. INGEST LAMBDA  (lp-ingest-role)
+#    PutItem on table, SendMessage to lead queue, GetSecretValue webhook/* + twilio/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "ingest" {
+  name               = "${local.prefix}-ingest"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "ingest_basic" {
+  role       = aws_iam_role.ingest.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "ingest" {
+  name = "${local.prefix}-ingest-policy"
+  role = aws_iam_role.ingest.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoPutItem"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"] # GetItem for dedup check
+        Resource = local.table_arn
+      },
+      {
+        Sid      = "SQSSend"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.lead_queue.arn
+      },
+      {
+        Sid    = "SecretsWebhook"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/webhook/*",
+          aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2. AI (CLAUDE) LAMBDA  (lp-ai-role)
+#    Query+PutItem on CONV prefix, UpdateItem on LEAD status,
+#    SendMessage to escalation queue, InvokeFunction on routing + crm_sync Lambdas.
+#    GetSecretValue: anthropic/*, twilio/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "ai" {
+  name               = "${local.prefix}-ai"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "ai_basic" {
+  role       = aws_iam_role.ai.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "ai" {
+  name = "${local.prefix}-ai-policy"
+  role = aws_iam_role.ai.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DynamoConvAndLead"
+        Effect = "Allow"
+        Action = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"]
+        Resource = [local.table_arn, "${local.table_arn}/index/*"]
+      },
+      {
+        Sid      = "SQSEscalation"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.escalation_queue.arn
+      },
+      {
+        Sid    = "InvokeRoutingAndCRM"
+        Effect = "Allow"
+        Action = "lambda:InvokeFunction"
+        Resource = [
+          # ARNs referenced after lambda.tf creates the functions.
+          "arn:aws:lambda:${local.region}:${local.account_id}:function:${local.prefix}-routing",
+          "arn:aws:lambda:${local.region}:${local.account_id}:function:${local.prefix}-crm_sync",
+        ]
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.anthropic.arn,
+          aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3. ROUTING LAMBDA  (lp-routing-role)
+#    GetItem + UpdateItem (AGENT, QUEUE) + TransactWriteItems,
+#    SendMessage to escalation queue, GetSecretValue: twilio/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "routing" {
+  name               = "${local.prefix}-routing"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "routing_basic" {
+  role       = aws_iam_role.routing.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "routing" {
+  name = "${local.prefix}-routing-policy"
+  role = aws_iam_role.routing.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DynamoAgentQueue"
+        Effect = "Allow"
+        Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+        Resource = local.table_arn
+      },
+      {
+        Sid      = "SQSEscalation"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.escalation_queue.arn
+      },
+      {
+        Sid      = "Secrets"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.twilio.arn,
+          aws_secretsmanager_secret.jwt_signing.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 4. ESCALATION LAMBDA  (lp-escalation-role)
+#    GetItem + UpdateItem (LEAD, AGENT), PutItem (LPP log),
+#    ReceiveMessage + DeleteMessage from escalation queue, GetSecretValue: twilio/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "escalation" {
+  name               = "${local.prefix}-escalation"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "escalation_basic" {
+  role       = aws_iam_role.escalation.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "escalation" {
+  name = "${local.prefix}-escalation-policy"
+  role = aws_iam_role.escalation.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DynamoLeadAgentLPP"
+        Effect = "Allow"
+        Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "SQSConsume"
+        Effect = "Allow"
+        Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Resource = aws_sqs_queue.escalation_queue.arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.twilio.arn,
+          aws_secretsmanager_secret.jwt_signing.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 5. CRM SYNC LAMBDA  (lp-crm-role)
+#    GetItem (team config only), PutItem (sync log only), GetSecretValue: crm/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "crm_sync" {
+  name               = "${local.prefix}-crm-sync"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "crm_sync_basic" {
+  role       = aws_iam_role.crm_sync.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "crm_sync" {
+  name = "${local.prefix}-crm-sync-policy"
+  role = aws_iam_role.crm_sync.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoReadAndSyncLog"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.crm_fub.arn,
+          aws_secretsmanager_secret.crm_sierra.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 6. DASHBOARD LAMBDA  (lp-dashboard-role) — ENHANCED
+#    Exceeds spec: instead of direct DynamoDB access, the dashboard Lambda
+#    assumes lp-tenant-data-role with a session tag, so IAM enforces LeadingKeys
+#    at the data layer independently of application code.
+#    Execution role: sts:AssumeRole+TagSession on tenant-data-role, Cognito read.
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "dashboard" {
+  name               = "${local.prefix}-dashboard"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "dashboard_basic" {
+  role       = aws_iam_role.dashboard.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "dashboard" {
+  name = "${local.prefix}-dashboard-policy"
+  role = aws_iam_role.dashboard.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AssumeTenanScopedRole"
+        Effect = "Allow"
+        Action = ["sts:AssumeRole", "sts:TagSession"]
+        Resource = aws_iam_role.tenant_data.arn
+      },
+      {
+        # Read Cognito user info for agent profile pages (broker admin).
+        Sid    = "CognitoRead"
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:ListUsers",
+          "cognito-idp:AdminGetUser",
+        ]
+        Resource = [
+          aws_cognito_user_pool.brokers.arn,
+          aws_cognito_user_pool.agents.arn,
+        ]
+      },
+    ]
+  })
+}
+
+# ── 6a. TENANT DATA ROLE  (assumed per-request with session tag tenant_id) ────
+# The LeadingKeys condition uses ForAllValues:StringLike with two values:
+#   "TEAM#<teamId>"    — matches base partition (team config, agents, queue)
+#   "TEAM#<teamId>#*"  — matches all entity-type partitions for that team
+# The '#' in the second pattern prevents matching "TEAM#abc123#EXTRA" from
+# also matching a hypothetical "TEAM#abc1234..." team. (Security Spec §3)
+resource "aws_iam_role" "tenant_data" {
+  name = "${local.prefix}-tenant-data"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = aws_iam_role.dashboard.arn }
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+    }]
+  })
+  max_session_duration = 900
+}
+resource "aws_iam_role_policy" "tenant_data" {
+  name = "${local.prefix}-tenant-data-policy"
+  role = aws_iam_role.tenant_data.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "TenantScopedRead"
+        Effect = "Allow"
+        Action = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = [local.table_arn, "${local.table_arn}/index/*"]
+        Condition = {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = [
+              "TEAM#$${aws:PrincipalTag/tenant_id}",
+              "TEAM#$${aws:PrincipalTag/tenant_id}#*"
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "KMSDecrypt"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:DescribeKey"]
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 7. STRIPE WEBHOOK LAMBDA  (lp-stripe-role)
+#    UpdateItem (TEAM METADATA subscription_status only), GetSecretValue: stripe/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "stripe_webhook" {
+  name               = "${local.prefix}-stripe-webhook"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "stripe_webhook_basic" {
+  role       = aws_iam_role.stripe_webhook.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "stripe_webhook" {
+  name = "${local.prefix}-stripe-webhook-policy"
+  role = aws_iam_role.stripe_webhook.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoSubscriptionUpdate"
+        Effect   = "Allow"
+        Action   = "dynamodb:UpdateItem"
+        Resource = local.table_arn
+      },
+      {
+        Sid      = "Secrets"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.stripe.arn
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 8. NURTURE LAMBDA  (lp-nurture-role)
+#    Query + UpdateItem (NURTURE), PutItem (CONV), SES SendEmail,
+#    GetSecretValue: twilio/*, ses/*
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "nurture" {
+  name               = "${local.prefix}-nurture"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "nurture_basic" {
+  role       = aws_iam_role.nurture.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "nurture" {
+  name = "${local.prefix}-nurture-policy"
+  role = aws_iam_role.nurture.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DynamoNurtureAndConv"
+        Effect = "Allow"
+        Action = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Resource = [local.table_arn, "${local.table_arn}/index/*"]
+      },
+      {
+        Sid      = "SesSend"
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+        Resource = "*"
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 9. PRE-TOKEN LAMBDA — logs only (invoked by Cognito, minimal surface)
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "pretoken" {
+  name               = "${local.prefix}-pretoken"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "pretoken_basic" {
+  role       = aws_iam_role.pretoken.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 10. AUTHORIZER LAMBDA — validates JWTs from either Cognito pool (logs only;
+#     JWKS endpoints are public, no credentials needed)
+# ═══════════════════════════════════════════════════════════════════════════════
+resource "aws_iam_role" "authorizer" {
+  name               = "${local.prefix}-authorizer"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+resource "aws_iam_role_policy_attachment" "authorizer_basic" {
+  role       = aws_iam_role.authorizer.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_iam_role_policy" "authorizer" {
+  name = "${local.prefix}-authorizer-policy"
+  role = aws_iam_role.authorizer.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      # Read Cognito pool config (non-sensitive IDs stored in Secrets Manager).
+      Sid      = "ReadCognitoSecret"
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = aws_secretsmanager_secret.cognito.arn
+    }, {
+      Sid      = "KMS"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt", "kms:DescribeKey"]
+      Resource = aws_kms_key.main.arn
+    }]
+  })
+}

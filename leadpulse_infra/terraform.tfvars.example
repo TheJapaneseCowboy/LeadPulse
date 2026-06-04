@@ -1,0 +1,43 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Copy this file to terraform.tfvars and fill in your values.
+# terraform.tfvars is listed in .gitignore — never commit it.
+# ─────────────────────────────────────────────────────────────────────────────
+
+project     = "leadpulse"
+environment = "prod"           # dev | staging | prod
+aws_region  = "us-east-1"
+
+# ── AI models ─────────────────────────────────────────────────────────────────
+# Master Doc §19: start with haiku for qualification, escalate to sonnet.
+anthropic_model_qualify = "claude-haiku-4-5-20251001"
+anthropic_model_complex = "claude-sonnet-4-6"
+
+# ── Email (leave empty to skip SES setup) ─────────────────────────────────────
+# ses_domain       = "mail.yourdomain.com"
+# ses_from_address = "noreply@mail.yourdomain.com"
+
+# ── Dashboard hosting ─────────────────────────────────────────────────────────
+enable_dashboard_hosting = true
+
+# ── Cognito callback URLs ──────────────────────────────────────────────────────
+# Production: replace with your actual dashboard URLs.
+broker_callback_urls = ["http://localhost:3000", "http://localhost:5173"]
+agent_callback_urls  = ["http://localhost:3000", "http://localhost:5173"]
+
+# ── Cognito tier ──────────────────────────────────────────────────────────────
+# ESSENTIALS enables access-token customization (required for tenant_id injection).
+cognito_user_pool_tier         = "ESSENTIALS"
+cognito_advanced_security_mode = "OFF"   # Set to AUDIT or ENFORCED with PLUS tier.
+
+# ── Monitoring ────────────────────────────────────────────────────────────────
+# Required for budget + Lambda error alerts. Leave empty to skip email alerts.
+alert_email = "you@yourdomain.com"
+
+budget_thresholds_usd = [50, 100, 200]
+
+# ── KMS ───────────────────────────────────────────────────────────────────────
+kms_deletion_window_days = 14
+
+# ── Schedules ─────────────────────────────────────────────────────────────────
+nurture_schedule  = "rate(1 hour)"
+lpp_decay_schedule = "cron(0 0 ? * MON *)"   # Every Monday 00:00 UTC.
