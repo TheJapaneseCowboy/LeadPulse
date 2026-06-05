@@ -1,0 +1,144 @@
+#!/bin/bash
+# ─────────────────────────────────────────────────────────────────────────────
+# onboard_tenant.sh
+# Creates a new LeadPulse tenant end-to-end:
+#   1. Generates team ID + HMAC webhook secret
+#   2. Stores HMAC in Secrets Manager
+#   3. Creates team record in DynamoDB
+#   4. Creates broker Cognito account with permanent password
+#   5. Prints webhook URL + credentials summary
+#
+# Usage: ./onboard_tenant.sh
+# Requires: aws CLI configured, openssl, jq
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+# ── Static config — edit these to match your deployment ──────────────────────
+REGION="us-east-1"
+PREFIX="leadpulse-dev"          # must match your Terraform var.environment
+
+# ── Resolve AWS resource names from the prefix (no terraform needed) ──────────
+echo "→ Looking up AWS resources for prefix '${PREFIX}'..."
+
+TABLE_NAME=$(aws dynamodb list-tables \
+  --region "$REGION" \
+  --query "TableNames[?contains(@, '${PREFIX}-master')] | [0]" \
+  --output text)
+
+BROKER_POOL_ID=$(aws cognito-idp list-user-pools \
+  --max-results 20 \
+  --region "$REGION" \
+  --query "UserPools[?contains(Name, '${PREFIX}-brokers')].Id | [0]" \
+  --output text)
+
+API_ENDPOINT=$(aws apigatewayv2 get-apis \
+  --region "$REGION" \
+  --query "Items[?contains(Name, '${PREFIX}-api')].ApiEndpoint | [0]" \
+  --output text)
+
+# Validate lookups succeeded
+if [[ -z "$TABLE_NAME"    || "$TABLE_NAME"    == "None" ]]; then echo "ERROR: DynamoDB table not found for prefix '${PREFIX}'"; exit 1; fi
+if [[ -z "$BROKER_POOL_ID" || "$BROKER_POOL_ID" == "None" ]]; then echo "ERROR: Cognito broker pool not found for prefix '${PREFIX}'"; exit 1; fi
+if [[ -z "$API_ENDPOINT"  || "$API_ENDPOINT"  == "None" ]]; then echo "ERROR: API Gateway not found for prefix '${PREFIX}'"; exit 1; fi
+
+echo "  Table:       $TABLE_NAME"
+echo "  Broker pool: $BROKER_POOL_ID"
+echo "  API:         $API_ENDPOINT"
+echo ""
+
+# ── Collect inputs ────────────────────────────────────────────────────────────
+read -p  "Broker email:                        " BROKER_EMAIL
+read -sp "Broker password (min 12 chars):      " BROKER_PASSWORD; echo
+read -p  "Brokerage name:                      " BROKERAGE_NAME
+read -p  "Agent name:                          " AGENT_NAME
+read -p  "AI persona name (e.g. Sarah):        " AI_PERSONA_NAME
+read -p  "Twilio number (+1XXXXXXXXXX):        " TWILIO_NUMBER
+read -p  "CRM type (follow_up_boss/sierra/kvcore): " CRM_TYPE
+read -p  "Plan (solo/team/brokerage):          " PLAN
+
+# ── Derived values ────────────────────────────────────────────────────────────
+TEAM_ID="TEAM-$(openssl rand -hex 8)"
+HMAC_SECRET="$(openssl rand -hex 32)"
+CREATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+echo ""
+echo "→ Generated team ID: $TEAM_ID"
+
+# ── Step 1: Create per-team webhook HMAC secret in Secrets Manager ────────────
+echo "→ Creating webhook secret..."
+aws secretsmanager create-secret \
+  --name "leadpulse/webhook/${TEAM_ID}" \
+  --region "$REGION" \
+  --secret-string "{\"hmac_secret\":\"${HMAC_SECRET}\"}" \
+  --output table \
+  --query "{Name:Name,ARN:ARN}"
+
+# ── Step 2: Write team record to DynamoDB ─────────────────────────────────────
+echo "→ Writing team record to DynamoDB (${TABLE_NAME})..."
+aws dynamodb put-item \
+  --table-name "$TABLE_NAME" \
+  --region "$REGION" \
+  --item "$(cat <<JSON
+{
+  "PK":                  {"S": "${TEAM_ID}"},
+  "SK":                  {"S": "METADATA"},
+  "subscription_status": {"S": "active"},
+  "plan":                {"S": "${PLAN}"},
+  "ai_persona_name":     {"S": "${AI_PERSONA_NAME}"},
+  "brokerage_name":      {"S": "${BROKERAGE_NAME}"},
+  "agent_name":          {"S": "${AGENT_NAME}"},
+  "crm_type":            {"S": "${CRM_TYPE}"},
+  "twilio_number":       {"S": "${TWILIO_NUMBER}"},
+  "created_at":          {"S": "${CREATED_AT}"}
+}
+JSON
+)"
+
+# ── Step 3: Create Cognito broker user ────────────────────────────────────────
+echo "→ Creating Cognito broker user (${BROKER_EMAIL})..."
+aws cognito-idp admin-create-user \
+  --user-pool-id "$BROKER_POOL_ID" \
+  --username "$BROKER_EMAIL" \
+  --region "$REGION" \
+  --message-action SUPPRESS \
+  --user-attributes \
+    Name=email,Value="${BROKER_EMAIL}" \
+    Name=email_verified,Value=true \
+    "Name=custom:team_id,Value=${TEAM_ID}" \
+    "Name=custom:role,Value=broker" \
+  --output text \
+  --query "User.UserStatus"
+
+# Set permanent password immediately — broker can log in without a forced reset
+echo "→ Setting permanent password..."
+aws cognito-idp admin-set-user-password \
+  --user-pool-id "$BROKER_POOL_ID" \
+  --username "$BROKER_EMAIL" \
+  --region "$REGION" \
+  --password "$BROKER_PASSWORD" \
+  --permanent
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+WEBHOOK_URL="${API_ENDPOINT}/v1/webhook/ingest/${TEAM_ID}"
+
+echo ""
+echo "════════════════════════════════════════════════════════"
+echo "  TENANT ONBOARDING COMPLETE"
+echo "════════════════════════════════════════════════════════"
+echo "  Team ID:        ${TEAM_ID}"
+echo "  Brokerage:      ${BROKERAGE_NAME}"
+echo "  Plan:           ${PLAN}"
+echo "  Broker email:   ${BROKER_EMAIL}"
+echo "  Broker pool:    ${BROKER_POOL_ID}"
+echo ""
+echo "  Webhook URL:    ${WEBHOOK_URL}"
+echo "  HMAC secret:    ${HMAC_SECRET}"
+echo ""
+echo "  Give the broker:"
+echo "    Login:        ${BROKER_EMAIL}"
+echo "    Password:     (as entered)"
+echo "    Webhook URL:  ${WEBHOOK_URL}"
+echo "    HMAC secret:  ${HMAC_SECRET}"
+echo "════════════════════════════════════════════════════════"
+echo "  ⚠  Save the HMAC secret — it will not be shown again."
+echo "════════════════════════════════════════════════════════"

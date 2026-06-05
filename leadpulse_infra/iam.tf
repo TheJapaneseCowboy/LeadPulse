@@ -343,7 +343,7 @@ resource "aws_iam_role" "tenant_data" {
       Action    = ["sts:AssumeRole", "sts:TagSession"]
     }]
   })
-  max_session_duration = 900
+  max_session_duration = 3600
 }
 resource "aws_iam_role_policy" "tenant_data" {
   name = "${local.prefix}-tenant-data-policy"

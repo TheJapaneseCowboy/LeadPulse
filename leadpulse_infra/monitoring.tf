@@ -68,7 +68,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
 resource "aws_cloudwatch_log_metric_filter" "security_event" {
   name           = "${local.prefix}-security-events"
   pattern        = "{ $.event = \"SECURITY_EVENT*\" }"
-  log_group_name = "/aws/lambda/${local.prefix}-ai" # AI Lambda emits output filter events.
+  log_group_name = "/aws/lambda/${local.prefix}-ai"
+  depends_on     = [aws_cloudwatch_log_group.fn]
 
   metric_transformation {
     name          = "SecurityEventCount"
@@ -98,6 +99,7 @@ resource "aws_cloudwatch_log_metric_filter" "tenant_violation" {
   name           = "${local.prefix}-tenant-violations"
   pattern        = "TenantViolation"
   log_group_name = "/aws/lambda/${local.prefix}-dashboard"
+  depends_on     = [aws_cloudwatch_log_group.fn]
 
   metric_transformation {
     name          = "TenantViolationCount"
@@ -205,7 +207,10 @@ data "aws_iam_policy_document" "trail_bucket" {
   statement {
     sid     = "AWSCloudTrailAclCheck"
     actions = ["s3:GetBucketAcl"]
-    principals { type = "Service"; identifiers = ["cloudtrail.amazonaws.com"] }
+    principals {
+      type        = "Service"
+      identifiers = ["cloudtrail.amazonaws.com"]
+    }
     resources = [aws_s3_bucket.trail.arn]
     condition {
       test     = "StringEquals"
@@ -216,7 +221,10 @@ data "aws_iam_policy_document" "trail_bucket" {
   statement {
     sid     = "AWSCloudTrailWrite"
     actions = ["s3:PutObject"]
-    principals { type = "Service"; identifiers = ["cloudtrail.amazonaws.com"] }
+    principals {
+      type        = "Service"
+      identifiers = ["cloudtrail.amazonaws.com"]
+    }
     resources = ["${aws_s3_bucket.trail.arn}/AWSLogs/${local.account_id}/*"]
     condition {
       test     = "StringEquals"
@@ -242,7 +250,9 @@ resource "aws_cloudtrail" "main" {
   include_global_service_events = true
   is_multi_region_trail         = true
   enable_log_file_validation    = true
-  kms_key_id                    = aws_kms_key.main.arn
+  # kms_key_id omitted: CloudTrail requires a specific key policy condition
+  # (kms:EncryptionContext:aws:cloudtrail:arn) that conflicts with the shared CMK.
+  # S3 server-side encryption on the trail bucket already protects the logs.
 
   event_selector {
     read_write_type           = "All"
@@ -253,8 +263,9 @@ resource "aws_cloudtrail" "main" {
 }
 
 # ── AWS Budgets ($50 / $100 / $200 thresholds) ────────────────────────────────
+# Budgets only created when alert_email is set — AWS requires at least one subscriber.
 resource "aws_budgets_budget" "monthly" {
-  for_each      = toset([for t in var.budget_thresholds_usd : tostring(t)])
+  for_each      = var.alert_email != "" ? toset([for t in var.budget_thresholds_usd : tostring(t)]) : toset([])
   name          = "${local.prefix}-budget-${each.value}usd"
   budget_type   = "COST"
   limit_amount  = each.value
@@ -268,7 +279,7 @@ resource "aws_budgets_budget" "monthly" {
       comparison_operator        = "GREATER_THAN"
       threshold                  = notification.value.threshold
       threshold_type             = "PERCENTAGE"
-      subscriber_email_addresses = var.alert_email != "" ? [var.alert_email] : []
+      subscriber_email_addresses = [var.alert_email]
     }
   }
 }

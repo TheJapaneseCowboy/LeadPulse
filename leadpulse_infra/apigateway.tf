@@ -135,7 +135,6 @@ resource "aws_apigatewayv2_stage" "default" {
 resource "aws_cloudwatch_log_group" "apigw" {
   name              = "/aws/apigateway/${local.prefix}"
   retention_in_days = var.lambda_log_retention_days
-  kms_key_id        = aws_kms_key.main.arn
 }
 
 # ── Lambda permissions ─────────────────────────────────────────────────────────

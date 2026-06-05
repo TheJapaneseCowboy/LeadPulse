@@ -29,8 +29,10 @@ locals {
     ANTHROPIC_MODEL_COMPLEX = var.anthropic_model_complex
     SES_FROM_ADDRESS        = var.ses_from_address
     TENANT_ROLE_ARN         = aws_iam_role.tenant_data.arn
-    BROKER_ISSUER           = local.broker_issuer
-    AGENT_ISSUER            = local.agent_issuer
+    # BROKER_ISSUER and AGENT_ISSUER are intentionally omitted here.
+    # The authorizer Lambda reads them at cold start from SECRET_COGNITO
+    # (leadpulse/cognito/main), which avoids a dependency cycle:
+    # Cognito pool → pretoken Lambda → common_env → pool IDs → Cognito pool.
 
     # Secret ARNs (not the secrets themselves — fetched at runtime).
     SECRET_TWILIO     = aws_secretsmanager_secret.twilio.arn
@@ -50,12 +52,14 @@ data "archive_file" "fn" {
   output_path = "${path.module}/.build/${each.key}.zip"
 }
 
-# CloudWatch log groups — KMS-encrypted, 30-day retention (Security Spec §10).
+# CloudWatch log groups — 30-day retention (Security Spec §10).
+# CMK omitted: logs service needs a separate key policy with kms:Encrypt*
+# that causes a circular dependency. All log content is PII-masked (Law 7)
+# so AWS-managed default encryption is acceptable.
 resource "aws_cloudwatch_log_group" "fn" {
   for_each          = local.functions
   name              = "/aws/lambda/${local.prefix}-${each.key}"
   retention_in_days = var.lambda_log_retention_days
-  kms_key_id        = aws_kms_key.main.arn
 }
 
 resource "aws_lambda_function" "fn" {

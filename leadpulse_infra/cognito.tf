@@ -40,7 +40,10 @@ resource "aws_cognito_user_pool" "brokers" {
     attribute_data_type      = "String"
     mutable                  = false
     developer_only_attribute = false
-    string_attribute_constraints { min_length = 1; max_length = 128 }
+    string_attribute_constraints {
+      min_length = 1
+      max_length = 128
+    }
   }
 
   schema {
@@ -48,7 +51,10 @@ resource "aws_cognito_user_pool" "brokers" {
     attribute_data_type      = "String"
     mutable                  = false
     developer_only_attribute = false
-    string_attribute_constraints { min_length = 1; max_length = 32 }
+    string_attribute_constraints {
+      min_length = 1
+      max_length = 32
+    }
   }
 
   admin_create_user_config {
@@ -56,7 +62,10 @@ resource "aws_cognito_user_pool" "brokers" {
   }
 
   account_recovery_setting {
-    recovery_mechanism { name = "verified_email"; priority = 1 }
+    recovery_mechanism {
+      name     = "verified_email"
+      priority = 1
+    }
   }
 
   user_pool_add_ons {
@@ -135,7 +144,10 @@ resource "aws_cognito_user_pool" "agents" {
     attribute_data_type      = "String"
     mutable                  = false
     developer_only_attribute = false
-    string_attribute_constraints { min_length = 1; max_length = 128 }
+    string_attribute_constraints {
+      min_length = 1
+      max_length = 128
+    }
   }
 
   schema {
@@ -143,7 +155,10 @@ resource "aws_cognito_user_pool" "agents" {
     attribute_data_type      = "String"
     mutable                  = false
     developer_only_attribute = false
-    string_attribute_constraints { min_length = 1; max_length = 32 }
+    string_attribute_constraints {
+      min_length = 1
+      max_length = 32
+    }
   }
 
   admin_create_user_config {
@@ -151,7 +166,10 @@ resource "aws_cognito_user_pool" "agents" {
   }
 
   account_recovery_setting {
-    recovery_mechanism { name = "verified_email"; priority = 1 }
+    recovery_mechanism {
+      name     = "verified_email"
+      priority = 1
+    }
   }
 
   user_pool_add_ons {

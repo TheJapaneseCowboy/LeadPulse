@@ -1,4 +1,4 @@
-# LeadPulse AI — Deployment Tutorial
+  # LeadPulse AI — Deployment Tutorial
 
 Complete guide from zero to a running multi-tenant AI ISA platform on AWS.
 
@@ -67,7 +67,7 @@ aws secretsmanager put-secret-value \
 # Anthropic
 aws secretsmanager put-secret-value \
   --secret-id leadpulse/anthropic/main \
-  --secret-string '{"api_key":"sk-ant-xxx"}'
+  --secret-string '{"c_key":"sk-ant-xxx"}'
 
 # Stripe
 aws secretsmanager put-secret-value \
