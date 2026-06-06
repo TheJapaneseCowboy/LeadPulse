@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AppointmentTurn — AI Inside Sales Agent for Real Estate Teams</title>
+<meta name="description" content="AppointmentTurn answers every new real estate lead in under 60 seconds, qualifies it in natural conversation, and books showings straight into your calendar — 24/7, for a fraction of a human ISA. Works with Follow Up Boss, Sierra Interactive, and kvCORE." />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://appointmentturn.com/" />
+<meta name="theme-color" content="#15161b" />
+
+<!-- Open Graph -->
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://appointmentturn.com/" />
+<meta property="og:title" content="AppointmentTurn — AI Inside Sales Agent for Real Estate Teams" />
+<meta property="og:description" content="Turn new leads into booked appointments in under 60 seconds, 24/7. The AI ISA for real estate teams." />
+<meta property="og:image" content="https://appointmentturn.com/og-image.png" />
+<meta property="og:site_name" content="AppointmentTurn" />
+
+<!-- Twitter -->
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="AppointmentTurn — AI Inside Sales Agent for Real Estate Teams" />
+<meta name="twitter:description" content="Turn new leads into booked appointments in under 60 seconds, 24/7." />
+<meta name="twitter:image" content="https://appointmentturn.com/og-image.png" />
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+<!-- Structured data: Organization + SoftwareApplication + FAQ (improves search reachability) -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "name": "AppointmentTurn",
+  "url": "https://appointmentturn.com",
+  "description": "AI inside sales agent platform for real estate teams.",
+  "logo": "https://appointmentturn.com/logo.png"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "AppointmentTurn",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Web",
+  "description": "AI inside sales agent that responds to real estate leads in under 60 seconds, qualifies them, and books appointments.",
+  "offers": [
+    { "@type": "Offer", "name": "Solo", "price": "297", "priceCurrency": "USD" },
+    { "@type": "Offer", "name": "Team", "price": "697", "priceCurrency": "USD" },
+    { "@type": "Offer", "name": "Brokerage", "price": "1497", "priceCurrency": "USD" }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    { "@type": "Question", "name": "How fast does AppointmentTurn respond to a new lead?", "acceptedAnswer": { "@type": "Answer", "text": "Under 60 seconds, any time of day or night. Studies show the odds of contacting a lead drop roughly 100x after the first five minutes, so speed is the single biggest conversion factor." } },
+    { "@type": "Question", "name": "Does it work with my CRM?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. AppointmentTurn syncs the full conversation, qualification, and appointment to Follow Up Boss, Sierra Interactive, and kvCORE, so your agents keep their existing workflow." } },
+    { "@type": "Question", "name": "Is it TCPA compliant?", "acceptedAnswer": { "@type": "Answer", "text": "AppointmentTurn is built TCPA-compliant by design, with opt-in gating in the ingest layer and automatic STOP handling." } },
+    { "@type": "Question", "name": "How much does it cost compared to a human ISA?", "acceptedAnswer": { "@type": "Answer", "text": "A human inside sales agent costs roughly $3,000 to $5,000 per month. AppointmentTurn starts at $297 per month and works 24/7." } }
+  ]
+}
+</script>
+
+<style>
+  :root{
+    --ink:#15161b;
+    --ink-soft:#43464f;
+    --ink-faint:#6f727b;
+    --cream:#faf6ef;
+    --cream-2:#f2eae0;
+    --card:#fffdf9;
+    --orange:#ff5a2c;
+    --orange-deep:#df3f0e;
+    --teal:#0d7d6c;
+    --teal-soft:#e3f1ee;
+    --line:rgba(21,22,27,.10);
+    --line-strong:rgba(21,22,27,.16);
+    --shadow:0 1px 2px rgba(21,22,27,.04), 0 12px 40px -16px rgba(21,22,27,.18);
+    --radius:18px;
+    --maxw:1140px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,sans-serif;
+    color:var(--ink);
+    background:var(--cream);
+    line-height:1.6;
+    font-size:17px;
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    overflow-x:hidden;
+  }
+  h1,h2,h3{font-family:"Bricolage Grotesque",sans-serif;line-height:1.05;letter-spacing:-.02em;font-weight:700}
+  a{color:inherit;text-decoration:none}
+  img{max-width:100%;display:block}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+  .eyebrow{
+    font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--orange-deep);display:inline-flex;align-items:center;gap:8px;
+  }
+  .eyebrow::before{content:"";width:22px;height:2px;background:var(--orange);display:inline-block}
+
+  /* Buttons */
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:9px;
+    padding:14px 24px;border-radius:999px;font-weight:700;font-size:16px;
+    border:1.5px solid transparent;cursor:pointer;transition:transform .15s ease, box-shadow .2s ease, background .2s ease;
+    font-family:inherit;
+  }
+  .btn-primary{background:var(--orange);color:#fff;box-shadow:0 8px 22px -8px rgba(255,90,44,.7)}
+  .btn-primary:hover{background:var(--orange-deep);transform:translateY(-2px)}
+  .btn-ghost{background:transparent;color:var(--ink);border-color:var(--line-strong)}
+  .btn-ghost:hover{border-color:var(--ink);transform:translateY(-2px)}
+  .btn-dark{background:var(--ink);color:var(--cream)}
+  .btn-dark:hover{transform:translateY(-2px);background:#23252c}
+
+  /* Header */
+  header{position:sticky;top:0;z-index:50;background:rgba(250,246,239,.82);backdrop-filter:saturate(150%) blur(12px);-webkit-backdrop-filter:saturate(150%) blur(12px);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;justify-content:space-between;height:70px}
+  .logo{font-family:"Bricolage Grotesque";font-weight:800;font-size:21px;letter-spacing:-.03em;display:flex;align-items:center;gap:9px}
+  .logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+  .nav-links{display:flex;align-items:center;gap:34px}
+  .nav-links a.lk{font-weight:500;color:var(--ink-soft);font-size:15.5px;transition:color .15s}
+  .nav-links a.lk:hover{color:var(--ink)}
+  .menu-toggle{display:none;background:none;border:none;cursor:pointer;padding:8px}
+  .menu-toggle span{display:block;width:24px;height:2px;background:var(--ink);margin:5px 0;transition:.25s}
+
+  /* Hero */
+  .hero{position:relative;padding:84px 0 76px;overflow:hidden}
+  .hero::before{
+    content:"";position:absolute;inset:0;z-index:0;
+    background:
+      radial-gradient(900px 460px at 78% -8%, rgba(255,90,44,.14), transparent 60%),
+      radial-gradient(720px 420px at 6% 14%, rgba(13,125,108,.10), transparent 60%);
+    pointer-events:none;
+  }
+  .hero .wrap{position:relative;z-index:1}
+  .hero h1{font-size:clamp(38px,6vw,68px);max-width:16ch}
+  .hero h1 .hl{color:var(--orange-deep);position:relative;white-space:nowrap}
+  .hero p.lede{font-size:clamp(18px,2.2vw,21px);color:var(--ink-soft);max-width:60ch;margin-top:22px}
+  .hero .cta-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:34px}
+  .pill{display:inline-flex;align-items:center;gap:9px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:14px;font-weight:600;color:var(--ink-soft);margin-bottom:26px;box-shadow:var(--shadow)}
+  .pill b{color:var(--teal);font-weight:700}
+
+  .stat-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin-top:58px;border-top:1px solid var(--line);padding-top:34px}
+  .stat .num{font-family:"Bricolage Grotesque";font-weight:800;font-size:clamp(28px,4vw,42px);letter-spacing:-.03em}
+  .stat .num.o{color:var(--orange-deep)}
+  .stat .num.t{color:var(--teal)}
+  .stat .lbl{font-size:14px;color:var(--ink-faint);margin-top:4px}
+
+  /* Trust row */
+  .trust{padding:30px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--cream-2)}
+  .trust .wrap{display:flex;align-items:center;justify-content:center;gap:14px 44px;flex-wrap:wrap}
+  .trust span.t-lbl{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);font-weight:700}
+  .trust b{font-family:"Bricolage Grotesque";font-weight:700;font-size:18px;color:var(--ink-soft);opacity:.8}
+
+  section.block{padding:88px 0}
+  .sec-head{max-width:62ch}
+  .sec-head h2{font-size:clamp(30px,4.4vw,46px);margin-top:16px}
+  .sec-head p{color:var(--ink-soft);margin-top:16px;font-size:18px}
+
+  /* Problem */
+  .prob{background:var(--ink);color:var(--cream)}
+  .prob .eyebrow{color:#ff8a63}.prob .eyebrow::before{background:#ff8a63}
+  .prob h2{color:#fff}
+  .prob p{color:rgba(250,246,239,.72)}
+  .prob-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:46px}
+  .prob-card{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:var(--radius);padding:28px}
+  .prob-card .big{font-family:"Bricolage Grotesque";font-weight:800;font-size:40px;color:#ff8a63;letter-spacing:-.03em}
+  .prob-card h3{font-size:18px;margin:10px 0 8px;color:#fff}
+  .prob-card p{font-size:15px;color:rgba(250,246,239,.66)}
+
+  /* How it works */
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:18px;margin-top:48px;counter-reset:step}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px;position:relative;box-shadow:var(--shadow);transition:transform .2s ease, box-shadow .2s ease}
+  .step:hover{transform:translateY(-4px);box-shadow:0 18px 50px -22px rgba(21,22,27,.3)}
+  .step .n{counter-increment:step;font-family:"Bricolage Grotesque";font-weight:800;font-size:15px;color:#fff;background:var(--orange);width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center}
+  .step .n::before{content:"0" counter(step)}
+  .step h3{font-size:18px;margin:18px 0 8px}
+  .step p{font-size:15px;color:var(--ink-soft)}
+
+  /* Demo */
+  .demo{background:var(--cream-2)}
+  .demo-grid{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:46px}
+  .video-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+  .video-frame{position:relative;aspect-ratio:16/9;background:linear-gradient(135deg,#1c1e25,#2b2e38);display:flex;align-items:center;justify-content:center}
+  .video-frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  .play{width:74px;height:74px;border-radius:50%;background:var(--orange);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 30px -8px rgba(255,90,44,.8)}
+  .play::after{content:"";border-left:22px solid #fff;border-top:13px solid transparent;border-bottom:13px solid transparent;margin-left:6px}
+  .video-frame .ph-text{position:absolute;bottom:16px;left:18px;color:rgba(255,255,255,.8);font-size:13.5px;font-weight:600;letter-spacing:.02em}
+  .video-meta{padding:22px 24px}
+  .video-meta .tag{font-size:12.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--teal)}
+  .video-meta h3{font-size:20px;margin:8px 0 6px}
+  .video-meta p{font-size:15px;color:var(--ink-soft)}
+
+  /* Pricing */
+  .price-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:50px;align-items:stretch}
+  .price-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:30px 26px;display:flex;flex-direction:column;box-shadow:var(--shadow);transition:transform .2s}
+  .price-card:hover{transform:translateY(-5px)}
+  .price-card.feat{border:1.5px solid var(--orange);box-shadow:0 24px 60px -28px rgba(255,90,44,.6);position:relative}
+  .price-card.feat .badge{position:absolute;top:-13px;left:26px;background:var(--orange);color:#fff;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:5px 13px;border-radius:999px}
+  .price-card .tier{font-family:"Bricolage Grotesque";font-weight:700;font-size:20px}
+  .price-card .amt{font-family:"Bricolage Grotesque";font-weight:800;font-size:42px;letter-spacing:-.03em;margin-top:14px}
+  .price-card .amt span{font-size:16px;font-weight:600;color:var(--ink-faint);font-family:"Hanken Grotesk"}
+  .price-card .who{font-size:14.5px;color:var(--ink-faint);margin-top:4px;min-height:22px}
+  .price-card ul{list-style:none;margin:22px 0 26px;display:flex;flex-direction:column;gap:11px}
+  .price-card li{font-size:14.5px;color:var(--ink-soft);display:flex;gap:10px;align-items:flex-start}
+  .price-card li::before{content:"";flex:0 0 18px;height:18px;margin-top:2px;border-radius:50%;background:var(--teal-soft);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230d7d6c' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center}
+  .price-card .btn{margin-top:auto;width:100%}
+  .price-note{text-align:center;color:var(--ink-faint);font-size:14px;margin-top:24px}
+
+  /* Why / differentiators */
+  .why-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:46px}
+  .why-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:28px;display:flex;gap:18px}
+  .why-card .ic{flex:0 0 46px;height:46px;border-radius:12px;background:var(--teal-soft);display:flex;align-items:center;justify-content:center;color:var(--teal);font-weight:800;font-family:"Bricolage Grotesque";font-size:20px}
+  .why-card h3{font-size:18px;margin-bottom:6px}
+  .why-card p{font-size:15px;color:var(--ink-soft)}
+
+  /* FAQ */
+  .faq{max-width:780px;margin:46px auto 0}
+  details{border-bottom:1px solid var(--line);padding:20px 0}
+  summary{font-family:"Bricolage Grotesque";font-weight:600;font-size:19px;cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:16px;align-items:center}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"+";font-size:24px;color:var(--orange);font-weight:400;transition:transform .2s}
+  details[open] summary::after{transform:rotate(45deg)}
+  details p{color:var(--ink-soft);margin-top:14px;font-size:16px}
+
+  /* Final CTA */
+  .final{background:var(--ink);color:var(--cream);border-radius:30px;margin:0 24px 80px;padding:72px 40px;text-align:center;position:relative;overflow:hidden}
+  .final::before{content:"";position:absolute;inset:0;background:radial-gradient(700px 360px at 50% -20%, rgba(255,90,44,.28), transparent 60%)}
+  .final .inner{position:relative;z-index:1}
+  .final h2{color:#fff;font-size:clamp(30px,4.6vw,48px);max-width:18ch;margin:0 auto}
+  .final p{color:rgba(250,246,239,.74);margin:18px auto 30px;max-width:52ch}
+
+  footer{padding:54px 0 40px;border-top:1px solid var(--line)}
+  .foot-grid{display:flex;justify-content:space-between;gap:30px;flex-wrap:wrap}
+  .foot-grid .col h4{font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:14px}
+  .foot-grid .col a{display:block;color:var(--ink-soft);font-size:15px;margin-bottom:9px}
+  .foot-grid .col a:hover{color:var(--orange-deep)}
+  .foot-bottom{margin-top:40px;padding-top:24px;border-top:1px solid var(--line);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--ink-faint);font-size:14px}
+
+  /* reveal */
+  .reveal{opacity:0;transform:translateY(22px);transition:opacity .6s ease, transform .6s ease}
+  .reveal.in{opacity:1;transform:none}
+
+  @media (max-width:900px){
+    .stat-strip{grid-template-columns:repeat(2,1fr);gap:28px}
+    .prob-grid{grid-template-columns:1fr}
+    .demo-grid{grid-template-columns:1fr}
+    .price-grid{grid-template-columns:repeat(2,1fr)}
+    .why-grid{grid-template-columns:1fr}
+  }
+  @media (max-width:680px){
+    .nav-links{position:fixed;inset:70px 0 auto 0;background:var(--cream);flex-direction:column;gap:0;padding:10px 24px 24px;border-bottom:1px solid var(--line);display:none}
+    .nav-links.open{display:flex}
+    .nav-links a.lk{padding:14px 0;width:100%;border-bottom:1px solid var(--line)}
+    .nav-links .btn{width:100%;margin-top:14px}
+    .menu-toggle{display:block}
+    .price-grid{grid-template-columns:1fr}
+    section.block{padding:64px 0}
+    .final{margin:0 16px 56px;padding:54px 24px}
+  }
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a href="#" class="logo"><span class="dot"></span>AppointmentTurn</a>
+    <nav class="nav-links" id="navlinks">
+      <a class="lk" href="#how">How it works</a>
+      <a class="lk" href="#demo">Demos</a>
+      <a class="lk" href="#pricing">Pricing</a>
+      <a class="lk" href="#faq">FAQ</a>
+      <a class="btn btn-primary" href="https://app.appointmentturn.com/signup">Start free trial</a>
+    </nav>
+    <button class="menu-toggle" id="toggle" aria-label="Open menu"><span></span><span></span><span></span></button>
+  </div>
+</header>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="wrap">
+    <span class="pill">⚡ Responds in under <b>60 seconds</b> — day or night</span>
+    <h1>Turn new leads into booked appointments — <span class="hl">while you sleep.</span></h1>
+    <p class="lede">AppointmentTurn is the AI inside sales agent for real estate teams. It answers every lead in under 60 seconds, qualifies them in a natural conversation, and books showings straight into your calendar — for a fraction of the cost of a human ISA.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://app.appointmentturn.com/signup">Start your 28-day free trial</a>
+      <a class="btn btn-ghost" href="#demo">▶ Watch it work</a>
+    </div>
+
+    <div class="stat-strip">
+      <div class="stat reveal"><div class="num o">60s</div><div class="lbl">To first response, 24/7</div></div>
+      <div class="stat reveal"><div class="num">100x</div><div class="lbl">Drop in contact odds after 5 minutes</div></div>
+      <div class="stat reveal"><div class="num t">$9k+</div><div class="lbl">Average US commission per deal</div></div>
+      <div class="stat reveal"><div class="num">&lt;$700</div><div class="lbl">vs. $3,500/mo for a human ISA</div></div>
+    </div>
+  </div>
+</section>
+
+<div class="trust">
+  <div class="wrap">
+    <span class="t-lbl">Syncs with your CRM</span>
+    <b>Follow Up Boss</b><b>Sierra Interactive</b><b>kvCORE</b>
+  </div>
+</div>
+
+<!-- PROBLEM -->
+<section class="block prob">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">The speed-to-lead problem</span>
+      <h2>87% of leads buy a home — just not from the agent who was too slow to call back.</h2>
+      <p>Your leads don't wait. The average agent takes 47 minutes to respond, and by then the lead has already talked to a competitor. AppointmentTurn closes that gap to seconds.</p>
+    </div>
+    <div class="prob-grid">
+      <div class="prob-card reveal"><div class="big">47 min</div><h3>The average response time</h3><p>By the time a busy agent calls back, the lead has moved on. Speed is the single biggest conversion factor in real estate.</p></div>
+      <div class="prob-card reveal"><div class="big">24/7</div><h3>Leads arrive at 10pm Sunday</h3><p>Agents sleep. Leads don't. Every evening and weekend inquiry left unanswered is commission walking out the door.</p></div>
+      <div class="prob-card reveal"><div class="big">$3–5k</div><h3>A human ISA is unaffordable</h3><p>Per month, per hire, working 9–5 and inconsistently. Most small teams simply can't justify it.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- HOW IT WORKS -->
+<section class="block" id="how">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">How it works</span>
+      <h2>From new lead to booked showing — automatically.</h2>
+      <p>AppointmentTurn sits between your lead sources and your CRM. Every new lead triggers the system. No agent action required until a hot lead is ready to claim.</p>
+    </div>
+    <div class="steps">
+      <div class="step reveal"><div class="n"></div><h3>Lead arrives</h3><p>A webhook fires from Zillow, Facebook, your website, or any portal. The lead is deduplicated and normalized in seconds.</p></div>
+      <div class="step reveal"><div class="n"></div><h3>AI responds in 60s</h3><p>A personalized text goes out instantly, referencing the exact property they inquired about. Email as backup, voice on premium tiers.</p></div>
+      <div class="step reveal"><div class="n"></div><h3>It qualifies them</h3><p>A natural back-and-forth conversation captures timeline, budget, pre-approval, living situation, and motivation — not a form.</p></div>
+      <div class="step reveal"><div class="n"></div><h3>It routes the outcome</h3><p>Hot leads get a showing booked into an available agent's calendar. Cold leads enter a long-term nurture sequence.</p></div>
+      <div class="step reveal"><div class="n"></div><h3>Your CRM stays in sync</h3><p>The full transcript, qualification, and appointment land in Follow Up Boss, Sierra, or kvCORE — with an instant notification.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- DEMO -->
+<section class="block demo" id="demo">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">See it in action</span>
+      <h2>Hear the AI qualify a real lead.</h2>
+      <p>Nothing closes a skeptic faster than hearing it work. Watch a full conversation for a solo agent and for a team.</p>
+    </div>
+    <div class="demo-grid">
+
+      <!-- ============================================================= -->
+      <!-- SOLO DEMO: to publish, delete the .play/.ph-text divs below    -->
+      <!-- and uncomment the iframe, replacing VIDEO_ID with your YouTube  -->
+      <!-- video id, e.g. https://www.youtube.com/watch?v=ABC123 -> ABC123 -->
+      <!-- ============================================================= -->
+      <div class="video-card reveal">
+        <div class="video-frame">
+          <div class="play"></div>
+          <div class="ph-text">Solo agent walkthrough — video coming soon</div>
+          <!-- <iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="AppointmentTurn for solo agents" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe> -->
+        </div>
+        <div class="video-meta">
+          <span class="tag">For solo agents</span>
+          <h3>One agent, every lead handled</h3>
+          <p>See how a single agent never misses an after-hours lead again — the AI books straight into your calendar.</p>
+        </div>
+      </div>
+
+      <!-- ============================================================= -->
+      <!-- TEAM DEMO: same instructions as above.                         -->
+      <!-- ============================================================= -->
+      <div class="video-card reveal">
+        <div class="video-frame">
+          <div class="play"></div>
+          <div class="ph-text">Team walkthrough — video coming soon</div>
+          <!-- <iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="AppointmentTurn for teams" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe> -->
+        </div>
+        <div class="video-meta">
+          <span class="tag">For teams</span>
+          <h3>Fair routing across the whole team</h3>
+          <p>Watch leads get qualified and routed to the right available agent automatically — rewarding your top performers.</p>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<!-- PRICING -->
+<section class="block" id="pricing">
+  <div class="wrap">
+    <div class="sec-head reveal" style="margin:0 auto;text-align:center">
+      <span class="eyebrow" style="justify-content:center">Pricing</span>
+      <h2>One extra deal a year more than pays for it.</h2>
+      <p style="margin-left:auto;margin-right:auto">Flat monthly subscription. 28-day free trial. Annual plans get 2 months free.</p>
+    </div>
+    <div class="price-grid">
+      <div class="price-card reveal">
+        <div class="tier">Solo</div>
+        <div class="amt">$297<span>/mo</span></div>
+        <div class="who">1-agent teams</div>
+        <ul><li>Core AI ISA flow</li><li>Up to 200 leads/mo</li><li>SMS + Email</li><li>1 CRM connection</li></ul>
+        <button class="btn btn-primary" data-plan="team">Start free trial</button>
+       <!-- <button class="btn btn-ghost" data-plan="solo" href="https://buy.stripe.com/9B66oIcg0ci350BddO5AQ03">Start free trial</button> -->
+        <!-- <a class="btn btn-ghost"  href="https://buy.stripe.com/9B66oIcg0ci350BddO5AQ03">Start free trial</a> -->
+      </div>
+      <div class="price-card feat reveal">
+        <div class="badge">Most popular</div>
+        <div class="tier">Team</div>
+        <div class="amt">$697<span>/mo</span></div>
+        <div class="who">2–10 agents</div>
+        <ul><li>Everything in Solo</li><li>Up to 1,000 leads/mo</li><li>SMS + Email + Voice</li><li>All major CRMs</li><li>Performance-based routing</li></ul>
+        <button class="btn btn-primary" data-plan="team">Start free trial</button>
+      </div>
+      <div class="price-card reveal">
+        <div class="tier">Brokerage</div>
+        <div class="amt">$1,497<span>/mo</span></div>
+        <div class="who">10–50 agents</div>
+        <ul><li>Everything in Team</li><li>Unlimited leads</li><li>White-label + API</li><li>Custom AI persona</li></ul>
+        <button class="btn btn-ghost" data-plan="brokerage">Start free trial</button>
+      </div>
+      <div class="price-card reveal">
+        <div class="tier">Enterprise</div>
+        <div class="amt">Custom</div>
+        <div class="who">50+ agents</div>
+        <ul><li>Everything in Brokerage</li><li>Dedicated instance</li><li>Custom integrations</li><li>Priority support</li></ul>
+        <a class="btn btn-dark" href="mailto:sales@appointmentturn.com">Contact sales</a>
+      </div>
+    </div>
+    <p class="price-note">A human ISA costs $3,500/month and works 9–5. AppointmentTurn works 24/7 for under $700.</p>
+  </div>
+</section>
+
+<!-- WHY -->
+<section class="block" style="background:var(--cream-2)">
+  <div class="wrap">
+    <div class="sec-head reveal"><span class="eyebrow">Why AppointmentTurn</span><h2>Built AI-first for the way real estate teams actually work.</h2></div>
+    <div class="why-grid">
+      <div class="why-card reveal"><div class="ic">⚡</div><div><h3>Speed-to-lead, on autopilot</h3><p>Under 60 seconds, every time, any hour. The odds of reaching a lead drop roughly 100x after the first five minutes — we respond before that window closes.</p></div></div>
+      <div class="why-card reveal"><div class="ic">💬</div><div><h3>AI-native qualification</h3><p>Timeline, budget, pre-approval, living situation, and motivation — extracted in a warm, natural conversation, not a survey.</p></div></div>
+      <div class="why-card reveal"><div class="ic">🔗</div><div><h3>CRM-first, no workflow change</h3><p>Syncs to Follow Up Boss, Sierra Interactive, and kvCORE. Your agents keep the tools they already use.</p></div></div>
+      <div class="why-card reveal"><div class="ic">🛡️</div><div><h3>TCPA-compliant by design</h3><p>Opt-in gating in the ingest layer, instant STOP handling, and quiet-hours protection — compliance built in from day one.</p></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section class="block" id="faq">
+  <div class="wrap">
+    <div class="sec-head reveal" style="margin:0 auto;text-align:center"><span class="eyebrow" style="justify-content:center">FAQ</span><h2>Questions, answered.</h2></div>
+    <div class="faq">
+      <details class="reveal"><summary>How fast does AppointmentTurn respond to a new lead?</summary><p>Under 60 seconds, any time of day or night. Studies show the odds of contacting a lead drop roughly 100x after the first five minutes, so speed is the single biggest conversion factor — and it's the thing we optimize for above all else.</p></details>
+      <details class="reveal"><summary>Does it work with my CRM?</summary><p>Yes. AppointmentTurn syncs the full conversation, qualification score, and booked appointment to Follow Up Boss, Sierra Interactive, and kvCORE, so your agents keep their existing workflow.</p></details>
+      <details class="reveal"><summary>Is it TCPA compliant?</summary><p>It's built TCPA-compliant by design, with opt-in gating in the ingest layer, automatic STOP handling, and quiet-hours protection. As always, you're responsible for ensuring you have consent for the leads you bring.</p></details>
+      <details class="reveal"><summary>How is this cheaper than a human ISA?</summary><p>A human inside sales agent costs roughly $3,000–$5,000 per month, works 9–5, and is inconsistent. AppointmentTurn starts at $297/month and works around the clock without variability.</p></details>
+      <details class="reveal"><summary>What happens to leads that aren't ready to buy?</summary><p>Cold leads enter an automated long-term nurture sequence, so your pipeline keeps working instead of sitting idle in a database.</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- FINAL CTA -->
+<div class="final">
+  <div class="inner">
+    <h2>Your next lead is about to text someone. Make it you.</h2>
+    <p>Start a 28-day free trial. Connect one lead source and let the AI book your first appointment this week.</p>
+    <a class="btn btn-primary" href="https://app.appointmentturn.com/signup">Start free trial</a>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="col" style="max-width:280px">
+        <a href="#" class="logo" style="margin-bottom:14px"><span class="dot"></span>AppointmentTurn</a>
+        <p style="color:var(--ink-faint);font-size:14.5px">The AI inside sales agent that turns real estate leads into booked appointments — 24/7.</p>
+      </div>
+      <div class="col"><h4>Product</h4><a href="#how">How it works</a><a href="#demo">Demos</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a></div>
+      <div class="col"><h4>Company</h4><a href="mailto:hello@appointmentturn.com">Contact</a><a href="mailto:sales@appointmentturn.com">Sales</a></div>
+      <div class="col"><h4>Legal</h4><a href="/legal.html#terms">Terms of Service</a><a href="/legal.html#privacy">Privacy Policy</a><a href="/legal.html#sms">SMS Messaging Terms</a></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© <span id="yr"></span> AppointmentTurn. All rights reserved.</span>
+      <span>Made for real estate teams who move fast.</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // Mobile nav
+  var toggle=document.getElementById('toggle'),nav=document.getElementById('navlinks');
+  toggle.addEventListener('click',function(){nav.classList.toggle('open');});
+  nav.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nav.classList.remove('open');});});
+
+  // Year
+  document.getElementById('yr').textContent=new Date().getFullYear();
+
+  // Scroll reveal
+  var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:.12});
+  document.querySelectorAll('.reveal').forEach(function(el){io.observe(el);});
+
+  /* =====================================================================
+     STRIPE CHECKOUT HOOK  (secure by design — secret key stays server-side)
+     The button only knows the plan. It asks YOUR API to create a Checkout
+     Session; the Lambda holds the Stripe secret key and returns a URL we
+     redirect to. See DEPLOY_AND_INTEGRATE.md for the Lambda stub.
+     Until the API is wired, it falls back to the signup page.
+     ===================================================================== */
+  var API_BASE="https://api.appointmentturn.com";       // <-- set to your API Gateway domain
+  var APP_BASE="https://app.appointmentturn.com";        // <-- your app (fallback)
+
+  async function startCheckout(plan){
+    try{
+      var res=await fetch(API_BASE+"/v1/checkout/session",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({plan:plan})
+      });
+      if(!res.ok) throw new Error("checkout unavailable");
+      var data=await res.json();
+      if(data && data.url){ window.location.href=data.url; return; }
+      throw new Error("no url");
+    }catch(err){
+      // Graceful fallback so the site works before the backend is live
+      window.location.href=APP_BASE+"/signup?plan="+encodeURIComponent(plan);
+    }
+  }
+  document.querySelectorAll("[data-plan]").forEach(function(b){
+    b.addEventListener("click",function(){startCheckout(b.getAttribute("data-plan"));});
+  });
+</script>
+</body>
+</html>

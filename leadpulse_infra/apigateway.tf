@@ -15,6 +15,11 @@ resource "aws_apigatewayv2_api" "main" {
   name          = "${local.prefix}-api"
   protocol_type = "HTTP"
   description   = "LeadPulse AI — webhook receiver + dashboard data API."
+  cors_configuration {
+    allow_origins = ["https://appointmentturn.com", "https://www.appointmentturn.com"]
+    allow_methods = ["POST", "OPTIONS"]
+    allow_headers = ["content-type"]
+  }
 }
 
 # ── Lambda Authorizer ─────────────────────────────────────────────────────────
@@ -158,6 +163,30 @@ resource "aws_lambda_permission" "apigw_stripe" {
   statement_id  = "AllowAPIGWStripe"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fn["stripe_webhook"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+# ── Checkout Integration ───────────────────────────────────────────────
+resource "aws_apigatewayv2_integration" "checkout" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["checkout"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+# ── Checkout Route (No Auth Required) ──────────────────────────────────
+resource "aws_apigatewayv2_route" "checkout" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/checkout/session"
+  target    = "integrations/${aws_apigatewayv2_integration.checkout.id}"
+}
+
+# ── Checkout Lambda Permission ─────────────────────────────────────────
+resource "aws_lambda_permission" "apigw_checkout" {
+  statement_id  = "AllowAPIGWCheckout"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["checkout"].function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
 }

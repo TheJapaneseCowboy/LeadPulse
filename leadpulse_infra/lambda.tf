@@ -15,6 +15,19 @@ locals {
     nurture        = { role = aws_iam_role.nurture.arn,        timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken       = { role = aws_iam_role.pretoken.arn,       timeout = 5,   memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer     = { role = aws_iam_role.authorizer.arn,     timeout = 10,  memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
+
+  checkout = {
+    description = "Creates Stripe Checkout sessions"
+    role        = aws_iam_role.checkout.arn
+    timeout     = 15
+    memory      = 256
+    env = {
+      PRICE_SOLO      = "price_REPLACE_solo"
+      PRICE_TEAM      = "price_REPLACE_team"
+      PRICE_BROKERAGE = "price_REPLACE_brokerage"
+    }
+  }
+
   }
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.

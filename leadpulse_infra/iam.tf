@@ -345,6 +345,23 @@ resource "aws_iam_role" "tenant_data" {
   })
   max_session_duration = 3600
 }
+
+resource "aws_iam_role" "checkout" {
+  name               = "${local.prefix}-checkout-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy" "checkout" {
+  role = aws_iam_role.checkout.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = aws_secretsmanager_secret.stripe.arn },
+      { Effect = "Allow", Action = ["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"], Resource = "arn:aws:logs:*:*:*" }
+    ]
+  })
+}
+
 resource "aws_iam_role_policy" "tenant_data" {
   name = "${local.prefix}-tenant-data-policy"
   role = aws_iam_role.tenant_data.id
