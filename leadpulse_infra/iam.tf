@@ -524,3 +524,39 @@ resource "aws_iam_role_policy" "authorizer" {
     }]
   })
 }
+
+# --- IAM role for the waitlist Lambda: write-only to this one table ---
+resource "aws_iam_role" "waitlist" {
+  name               = "${local.prefix}-waitlist-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "waitlist_basic" {
+  role       = aws_iam_role.waitlist.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "waitlist" {
+  role = aws_iam_role.waitlist.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = aws_dynamodb_table.waitlist.arn
+      },
+      {
+        # The table is encrypted with your CMK, so writes need the key.
+        Effect   = "Allow"
+        Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
+        Resource = aws_kms_key.main.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:*:*:*"
+      }
+    ]
+  })
+}

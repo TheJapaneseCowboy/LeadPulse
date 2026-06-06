@@ -1,0 +1,108 @@
+/* AppointmentTurn — shared client behaviour for pricing subpages */
+(function () {
+  // ---- Config: point these at your real endpoints ----
+  var API_BASE = "https://api.appointmentturn.com"; // your API Gateway (the checkout route)
+  var APP_BASE = "https://app.appointmentturn.com";  // fallback if the API isn't reachable yet
+
+  // ---- Secure Stripe checkout: browser only sends a plan name ----
+  async function startCheckout(plan, btn) {
+    var original;
+    if (btn) { original = btn.textContent; btn.disabled = true; btn.textContent = "Starting…"; }
+    try {
+      var res = await fetch(API_BASE + "/v1/checkout/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan: plan }),
+      });
+      if (!res.ok) throw new Error("checkout unavailable");
+      var data = await res.json();
+      if (data && data.url) { window.location.href = data.url; return; }
+      throw new Error("no url");
+    } catch (err) {
+      // Graceful fallback so buttons still work before the backend is live
+      window.location.href = APP_BASE + "/signup?plan=" + encodeURIComponent(plan);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = original; }
+    }
+  }
+  document.querySelectorAll("[data-plan]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      // Pricing pages require agreement to Terms/Privacy before payment.
+      var consent = document.getElementById("trial-consent");
+      if (consent && !consent.checked) {
+        var start = document.getElementById("start");
+        if (start) start.scrollIntoView({ behavior: "smooth", block: "center" });
+        var m = document.getElementById("trial-msg");
+        if (m) { m.textContent = "Please agree to the Terms of Service and Privacy Policy to start your trial."; m.style.color = "var(--orange-deep)"; }
+        return;
+      }
+      startCheckout(b.getAttribute("data-plan"), b);
+    });
+  });
+
+  // ---- Mobile nav ----
+  var toggle = document.getElementById("toggle"),
+      nav = document.getElementById("navlinks");
+  if (toggle && nav) {
+    toggle.addEventListener("click", function () { nav.classList.toggle("open"); });
+    nav.querySelectorAll("a").forEach(function (a) {
+      a.addEventListener("click", function () { nav.classList.remove("open"); });
+    });
+  }
+
+  // ---- Scroll reveal ----
+  var io = new IntersectionObserver(function (es) {
+    es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
+  }, { threshold: 0.12 });
+  document.querySelectorAll(".reveal").forEach(function (el) { io.observe(el); });
+
+  // ---- Footer year ----
+  var yr = document.getElementById("yr");
+  if (yr) yr.textContent = new Date().getFullYear();
+})();
+
+/* ---- Waitlist / SMS opt-in submit (A2P 10DLC consent capture) ---- */
+(function () {
+  var form = document.getElementById("waitlistForm");
+  if (!form) return;
+  var WAITLIST_ENDPOINT = "https://api.appointmentturn.com/v1/waitlist"; // or a Formspree URL for a no-backend launch
+  var msg = document.getElementById("wl-msg");
+  var btn = document.getElementById("wl-submit");
+
+  function show(text, ok) { msg.textContent = text; msg.style.color = ok ? "var(--teal)" : "var(--orange-deep)"; }
+
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var name = document.getElementById("wl-name").value.trim();
+    var email = document.getElementById("wl-email").value.trim();
+    var phone = document.getElementById("wl-phone").value.trim();
+    var consent = document.getElementById("wl-consent").checked;
+
+    var emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    if (!name || !email || !phone) { show("Please add your name, email, and phone.", false); return; }
+    if (!emailOk) { show("Please enter a valid email address.", false); return; }
+    // Consent is REQUIRED — no submission without an actively checked box (A2P/TCPA).
+    if (!consent) { show("Please check the SMS consent box to join.", false); return; }
+
+    btn.disabled = true; btn.textContent = "Joining…";
+    try {
+      var res = await fetch(WAITLIST_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name, email: email, phone: phone, consent: true,
+          consent_text: document.querySelector(".wl-consent span").textContent.trim(),
+          consented_at: new Date().toISOString(),
+          source: window.location.href,
+        }),
+      });
+      if (!res.ok) throw new Error();
+      form.reset();
+      show("You're on the list — we'll be in touch. ✅", true);
+    } catch (_) {
+      show("Couldn't submit just now — please email hello@appointmentturn.com and we'll add you.", false);
+    } finally {
+      btn.disabled = false; btn.textContent = "Join the waitlist";
+    }
+  });
+})();
