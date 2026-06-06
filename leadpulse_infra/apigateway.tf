@@ -118,8 +118,8 @@ resource "aws_apigatewayv2_stage" "default" {
   auto_deploy = true
 
   default_route_settings {
-    throttling_burst_limit = 100
-    throttling_rate_limit  = 50
+    throttling_burst_limit   = 100
+    throttling_rate_limit    = 50
     detailed_metrics_enabled = true
   }
 
@@ -189,4 +189,32 @@ resource "aws_lambda_permission" "apigw_checkout" {
   function_name = aws_lambda_function.fn["checkout"].function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NEW: Custom Domain & API Mapping Setup
+# ─────────────────────────────────────────────────────────────────────────────
+
+# 1. Fetch the existing ACM certificate you already validated
+data "aws_acm_certificate" "api_cert" {
+  domain   = "appointmentturn.com"
+  statuses = ["ISSUED"]
+}
+
+# 2. Define the Custom Domain Name in API Gateway with TLS 1.2
+resource "aws_apigatewayv2_domain_name" "api" {
+  domain_name = "api.appointmentturn.com"
+
+  domain_name_configuration {
+    certificate_arn = data.aws_acm_certificate.api_cert.arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+}
+
+# 3. Map the Custom Domain to your HTTP API's $default stage
+resource "aws_apigatewayv2_api_mapping" "api" {
+  api_id      = aws_apigatewayv2_api.main.id
+  domain_name = aws_apigatewayv2_domain_name.api.id
+  stage       = aws_apigatewayv2_stage.default.id
 }
