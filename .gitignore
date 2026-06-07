@@ -39,3 +39,14 @@ override.tf.json
 # Include CLI configuration files
 .terraformrc
 terraform.rc
+
+# Node dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Zip archives / Build artifacts
+*.zip
+
+code/.DS_Store
