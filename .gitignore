@@ -1,4 +1,41 @@
-/.DS_Store
-code/.DS_Store
-code/.DS_Store
-.gitignore
+# macOS System Files
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon\r
+._*
+.Spotlight-V100
+.Trashes
+
+# VS Code Files
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+.history/
+*.code-workspace
+
+# Local micro-repositories or cache directories
+.terraform/
+
+# .tfstate files contain sensitive secrets and should never be committed
+*.tfstate
+*.tfstate.*
+
+# Crash log files
+crash.log
+crash.*.log
+
+# Exclude all .tfvars files as they usually contain secrets/credentials
+*.tfvars
+*.tfvars.json
+
+# Ignore override files if they contain local-specific settings
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Include CLI configuration files
+.terraformrc
+terraform.rc

@@ -537,25 +537,44 @@ resource "aws_iam_role_policy_attachment" "waitlist_basic" {
 }
 
 resource "aws_iam_role_policy" "waitlist" {
+  name = "waitlist-lambda-policy"
   role = aws_iam_role.waitlist.id
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
-        Resource = aws_dynamodb_table.waitlist.arn
+        Sid    = "DynamoDBTableAccess"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+          "dynamodb:GetItem",
+          "dynamodb:Query"
+        ]
+        Resource = [
+          aws_dynamodb_table.waitlist.arn,
+          "${aws_dynamodb_table.waitlist.arn}/index/*" # Required for querying Global Secondary Indexes (GSIs)
+        ]
       },
       {
-        # The table is encrypted with your CMK, so writes need the key.
-        Effect   = "Allow"
-        Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
+        Sid    = "KMSKeyAccess"
+        Effect = "Allow"
+        Action = [
+          "kms:GenerateDataKey",
+          "kms:Decrypt"
+        ]
         Resource = aws_kms_key.main.arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "arn:aws:logs:*:*:*"
+        Sid    = "CloudWatchLogsAccess"
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        # Restricts log stream writing exclusively to this Lambda function's log group
+        Resource = "arn:aws:logs:*:*:log-group:/aws/lambda/${aws_iam_role.waitlist.name}:*"
       }
     ]
   })

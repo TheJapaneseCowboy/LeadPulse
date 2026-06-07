@@ -27,7 +27,7 @@ export const handler = async (event) => {
 
     const now = new Date().toISOString();
     await ddb.send(new PutCommand({
-      TableName: process.env.WAITLIST_TABLE,
+      TableName: process.env.TABLE_NAME,
       Item: {
         email,                                  // partition key (one record per contact)
         gsi_all: "CONTACT",                     // shared GSI partition for time-ordered export

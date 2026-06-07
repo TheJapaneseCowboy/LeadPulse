@@ -15,7 +15,7 @@ locals {
     nurture        = { role = aws_iam_role.nurture.arn,        timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken       = { role = aws_iam_role.pretoken.arn,       timeout = 5,   memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer     = { role = aws_iam_role.authorizer.arn,     timeout = 10,  memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
-    waitlist       = { role = aws_iam_role.waitlist.arn,       timeout = 10,   memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { WAITLIST_TABLE = aws_dynamodb_table.waitlist.name }  
+    waitlist       = { role = aws_iam_role.waitlist.arn,       timeout = 10,   memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name }  
 }
 
   checkout = {
@@ -91,7 +91,9 @@ resource "aws_lambda_function" "fn" {
   memory_size      = each.value.memory
 
   environment {
-    variables = local.common_env
+    #variables = local.common_env
+    # This merges common variables with any specific overrides (like WAITLIST_TABLE)
+    variables = merge(local.common_env, try(each.value.env, {}))
   }
 
   depends_on = [aws_cloudwatch_log_group.fn]
