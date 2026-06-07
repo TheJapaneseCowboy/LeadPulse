@@ -9,6 +9,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, QueryCommand, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+import twilio from "twilio";
 
 const ddb    = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm     = new SecretsManagerClient({});
@@ -69,6 +70,23 @@ function buildSystemPrompt(team, lead) {
     `"living_situation":"...","motivation":"...","is_hot":true/false}. `,
     `Keep replies under 3 sentences. Sound warm and human.`,
   ].join("");
+}
+
+// Add this helper to ai.mjs
+async function sendSms(to, body, team) {
+  const secrets = await getSecrets();
+  const client = twilio(secrets.twilio.accountSid, secrets.twilio.authToken);
+  
+  try {
+    return await client.messages.create({
+      body: body,
+      from: team.twilio_number, // Dynamically pulled from your team record
+      to: to
+    });
+  } catch (err) {
+    console.error("Twilio Send Failed:", err);
+    throw err;
+  }
 }
 
 export const handler = async (event) => {
@@ -137,13 +155,32 @@ export const handler = async (event) => {
       if (!filtered.ok) {
         // Blocked — send generic fallback to lead, alert broker.
         console.log(JSON.stringify({ level: "ERROR", event: "AI_RESPONSE_BLOCKED", teamId, ts: now }));
-        // TODO: send generic fallback SMS via Twilio.
+        
+        // Execute Fallback SMS
+        await sendTwilioSms(
+          secrets, 
+          lead.phone, 
+          "I'm sorry, I'm having a bit of trouble pulling up that information right now. Let me have a team member reach out to you shortly to assist!",
+          teamRes.Item.twilio_number
+        );
       } else {
+        // Send Standard Response
         if (filtered.text) {
-          // TODO: send filtered.text via Twilio messaging_service_sid.
+          await sendTwilioSms(secrets, lead.phone, filtered.text);
         }
+        
+        // Handle Escalation Alert
         if (filtered.escalate) {
-          // TODO: alert broker via SMS/email for human takeover.
+          const brokerPhone = teamRes.Item.broker_phone || secrets.twilio.defaultBrokerPhone;
+          if (brokerPhone) {
+            await sendTwilioSms(
+              secrets,
+              brokerPhone,
+              `🚨 SYSTEM ESCALATION: Lead ${lead.phone} has asked a question that requires human intervention (legal, pricing, or direct request). Please take over the conversation.`
+            );
+          } else {
+            console.log(JSON.stringify({ level: "WARN", event: "ESCALATION_FAILED", reason: "No broker phone found", teamId, ts: now }));
+          }
         }
       }
 
