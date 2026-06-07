@@ -15,21 +15,8 @@ locals {
     nurture        = { role = aws_iam_role.nurture.arn,        timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken       = { role = aws_iam_role.pretoken.arn,       timeout = 5,   memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer     = { role = aws_iam_role.authorizer.arn,     timeout = 10,  memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
-    waitlist       = { role = aws_iam_role.waitlist.arn,       timeout = 10,   memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name }  
-}
-
-  checkout = {
-    description = "Creates Stripe Checkout sessions"
-    role        = aws_iam_role.checkout.arn
-    timeout     = 15
-    memory      = 256
-    env = {
-      PRICE_SOLO      = "price_REPLACE_solo"
-      PRICE_TEAM      = "price_REPLACE_team"
-      PRICE_BROKERAGE = "price_REPLACE_brokerage"
-    }
-  }
-
+    waitlist       = { role = aws_iam_role.waitlist.arn,       timeout = 10,  memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name }}
+    checkout       = { role = aws_iam_role.checkout.arn,       timeout = 15,  memory = 256, description = "Creates Stripe Checkout sessions"} 
   }
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.
@@ -84,7 +71,7 @@ resource "aws_lambda_function" "fn" {
   description      = each.value.description
   role             = each.value.role
   runtime          = var.lambda_runtime
-  handler          = "index.handler"
+  handler          = "main.handler"
   filename         = data.archive_file.fn[each.key].output_path
   source_code_hash = data.archive_file.fn[each.key].output_base64sha256
   timeout          = each.value.timeout

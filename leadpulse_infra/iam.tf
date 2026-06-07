@@ -352,15 +352,35 @@ resource "aws_iam_role" "checkout" {
 }
 
 resource "aws_iam_role_policy" "checkout" {
-  role = aws_iam_role.checkout.id
+  name   = "checkout-lambda-policy"
+  role   = aws_iam_role.checkout.id
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = aws_secretsmanager_secret.stripe.arn },
-      { Effect = "Allow", Action = ["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"], Resource = "arn:aws:logs:*:*:*" }
+      {
+        Sid      = "AllowSecretsManagerAccess"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [
+          aws_secretsmanager_secret.stripe.arn,
+          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:leadpulse/stripe/prices-*"
+        ]
+      },
+      {
+        Sid      = "AllowCloudWatchLogsAccess"
+        Effect   = "Allow"
+        Action   = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        Resource = ["arn:aws:logs:*:*:*"]
+      }
     ]
   })
 }
+
 
 resource "aws_iam_role_policy" "tenant_data" {
   name = "${local.prefix}-tenant-data-policy"
