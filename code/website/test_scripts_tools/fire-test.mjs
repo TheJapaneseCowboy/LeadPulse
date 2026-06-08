@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 // ⚠️ REPLACE THIS with your actual API Gateway URL (found in AWS Console -> API Gateway -> Stages)
-const API_URL = "hhttps://i6yroapva2.execute-api.us-east-1.amazonaws.com/v1/webhook/ingest/test-team-1";
+const API_URL = "https://i6yroapva2.execute-api.us-east-1.amazonaws.com/v1/webhook/ingest/test-team-1";
 const HMAC_SECRET = "super-secret-test-key";
 
 const payload = {

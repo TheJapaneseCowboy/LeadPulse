@@ -71,7 +71,7 @@ resource "aws_lambda_function" "fn" {
   description      = each.value.description
   role             = each.value.role
   runtime          = var.lambda_runtime
-  handler          = "main.handler"
+  handler          = "index.handler"
   filename         = data.archive_file.fn[each.key].output_path
   source_code_hash = data.archive_file.fn[each.key].output_base64sha256
   timeout          = each.value.timeout
@@ -80,7 +80,9 @@ resource "aws_lambda_function" "fn" {
   environment {
     #variables = local.common_env
     # This merges common variables with any specific overrides (like WAITLIST_TABLE)
-    variables = merge(local.common_env, try(each.value.env, {}))
+    variables = merge(local.common_env, try(each.value.env, {
+      AWS_ACCOUNT_ID = data.aws_caller_identity.current.account_id
+    }))
   }
 
   depends_on = [aws_cloudwatch_log_group.fn]
