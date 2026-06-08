@@ -73,7 +73,7 @@ function buildSystemPrompt(team, lead) {
 }
 
 // Add this helper to ai.mjs
-async function sendSms(to, body, team) {
+async function sendTwilioSms(to, body, team) {
   const secrets = await getSecrets();
   const client = twilio(secrets.twilio.accountSid, secrets.twilio.authToken);
   

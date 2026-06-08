@@ -3,17 +3,22 @@ import crypto from "crypto";
 // ⚠️ REPLACE THIS with your actual API Gateway URL (found in AWS Console -> API Gateway -> Stages)
 const API_URL = "https://i6yroapva2.execute-api.us-east-1.amazonaws.com/v1/webhook/ingest/test-team-1";
 const HMAC_SECRET = "super-secret-test-key";
+const uniquePhone = `555010${Math.floor(Date.now() / 1000)}`;
+
+
+
 
 const payload = {
-    timestamp: Date.now(), // Freshness check
-    nonce: crypto.randomUUID(), // Dedup check
-    phone: "+15550109999", // Fake lead phone
-    name: "John Doe",
-    email: "john.doe@example.com",
+    timestamp: Date.now(),
+    nonce: crypto.randomUUID(),
+    // Use the dynamic variables
+    phone: uniquePhone, 
+    name: `John Doe ${crypto.randomBytes(2).toString('hex')}`,
+    email: `john.doe.${crypto.randomBytes(2).toString('hex')}@example.com`,
     source: "CLI Tracer Bullet",
     property_address: "123 Startup Ave",
     price: "$500,000",
-    opted_in: true // TCPA check
+    opted_in: true
 };
 
 // Generate the exact signature your Ingest Lambda expects

@@ -46,27 +46,32 @@ locals {
     SECRET_COGNITO    = aws_secretsmanager_secret.cognito.arn
   }
 }
+# 1. Automate npm install for all functions defined in local.functions
+resource "null_resource" "install_dependencies" {
+  for_each = local.functions
 
+  triggers = {
+    package_json = filesha1("${path.module}/lambda_src/${each.key}/package.json")
+  }
+
+  provisioner "local-exec" {
+    command = "cd ${path.module}/lambda_src/${each.key} && npm install --production"
+  }
+}
+
+# 2. Archive all functions defined in local.functions
 data "archive_file" "fn" {
   for_each    = local.functions
   type        = "zip"
   source_dir  = "${path.module}/lambda_src/${each.key}"
   output_path = "${path.module}/.build/${each.key}.zip"
+  
+  depends_on = [null_resource.install_dependencies]
 }
 
-# CloudWatch log groups — 30-day retention (Security Spec §10).
-# CMK omitted: logs service needs a separate key policy with kms:Encrypt*
-# that causes a circular dependency. All log content is PII-masked (Law 7)
-# so AWS-managed default encryption is acceptable.
-resource "aws_cloudwatch_log_group" "fn" {
-  for_each          = local.functions
-  name              = "/aws/lambda/${local.prefix}-${each.key}"
-  retention_in_days = var.lambda_log_retention_days
-}
-
+# 3. Create all functions defined in local.functions
 resource "aws_lambda_function" "fn" {
-  for_each = local.functions
-
+  for_each         = local.functions
   function_name    = "${local.prefix}-${each.key}"
   description      = each.value.description
   role             = each.value.role
@@ -78,14 +83,26 @@ resource "aws_lambda_function" "fn" {
   memory_size      = each.value.memory
 
   environment {
-    #variables = local.common_env
-    # This merges common variables with any specific overrides (like WAITLIST_TABLE)
-    variables = merge(local.common_env, try(each.value.env, {
-      AWS_ACCOUNT_ID = data.aws_caller_identity.current.account_id
-    }))
+    # This merges common variables AND the Account ID, 
+    # then adds any function-specific overrides (like waitlist table).
+    variables = merge(
+      local.common_env, 
+      { AWS_ACCOUNT_ID = data.aws_caller_identity.current.account_id },
+      try(each.value.env, {})
+    )
   }
 
   depends_on = [aws_cloudwatch_log_group.fn]
+}
+
+# CloudWatch log groups — 30-day retention (Security Spec §10).
+# CMK omitted: logs service needs a separate key policy with kms:Encrypt*
+# that causes a circular dependency. All log content is PII-masked (Law 7)
+# so AWS-managed default encryption is acceptable.
+resource "aws_cloudwatch_log_group" "fn" {
+  for_each          = local.functions
+  name              = "/aws/lambda/${local.prefix}-${each.key}"
+  retention_in_days = var.lambda_log_retention_days
 }
 
 # ── AI Lambda reads from the primary lead queue ────────────────────────────────

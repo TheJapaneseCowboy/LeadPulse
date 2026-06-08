@@ -93,12 +93,24 @@ resource "aws_iam_role_policy_attachment" "ai_basic" {
   role       = aws_iam_role.ai.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
+
 resource "aws_iam_role_policy" "ai" {
   name = "${local.prefix}-ai-policy"
   role = aws_iam_role.ai.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Sid      = "SQSReadLeadQueue"
+        Effect   = "Allow"
+        Action   = [
+          "sqs:ReceiveMessage",
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes"
+        ]
+        # Ensure this ARN exactly matches your lead_queue ARN
+        Resource = [aws_sqs_queue.lead_queue.arn]
+      },
       {
         Sid    = "DynamoConvAndLead"
         Effect = "Allow"

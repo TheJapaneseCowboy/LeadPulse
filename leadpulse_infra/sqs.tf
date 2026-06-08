@@ -19,7 +19,7 @@ resource "aws_sqs_queue" "lead_dlq" {
 # ── Lead queue (primary) ──────────────────────────────────────────────────────
 resource "aws_sqs_queue" "lead_queue" {
   name                       = "${local.prefix}-lead-queue"
-  visibility_timeout_seconds = 300 # >= AI Lambda timeout
+  visibility_timeout_seconds = 1500 # >= AI Lambda timeout
   message_retention_seconds  = 345600
   kms_master_key_id          = aws_kms_key.main.id
 
