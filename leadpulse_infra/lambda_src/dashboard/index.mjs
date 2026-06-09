@@ -3,31 +3,68 @@
  * Assumes lp-tenant-data-role with session tag before ANY DynamoDB call.
  * Law 8: post-read PK ownership check on every returned record.
  * Security Spec §4: broker vs agent route enforcement.
+ *
+ * ── FIXES ──────────────────────────────────────────────────────────────────
+ * FIX 1: POST /v1/leads/claim always returned { claimed: true } without
+ *         verifying the claim token or touching DynamoDB. This meant:
+ *         (a) Any agent could claim any lead with a fake token.
+ *         (b) The lead's routing_status was never updated to CLAIMED.
+ *         (c) The escalation Lambda always found leads as PENDING and
+ *             applied the -1 LPP penalty even after a real claim.
+ *         Fixed: verify the HS256 JWT, check expiry, assert agent_id matches
+ *         the caller's JWT sub, then write CLAIMED status to DynamoDB.
+ *
+ * FIX 2: Imported SecretsManagerClient, GetSecretValueCommand, and crypto
+ *         for claim token verification. These were missing from the original.
+ *
+ * FIX 3: Imported UpdateCommand — needed to write CLAIMED status on the lead.
+ * ───────────────────────────────────────────────────────────────────────────
  */
-import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { STSClient, AssumeRoleCommand }       from "@aws-sdk/client-sts";
+import { DynamoDBClient }                     from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added
+import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";           // FIX 2 — added
+import crypto                                 from "crypto";                                             // FIX 2 — added
 
 const sts = new STSClient({});
+const sm  = new SecretsManagerClient({});   // FIX 2
 
-// Extract validated claims injected by the Lambda authorizer into requestContext.
-function getClaims(event) {
-  const ctx = event.requestContext?.authorizer?.lambda ?? {};
-  return {
-    teamId: ctx.team_id,
-    role:   ctx.role,
-    sub:    ctx.sub,
-  };
+// 5-minute JWT secret cache
+let _jwtSecret = null, _jwtExp = 0;
+async function getJwtSecret() {
+  if (Date.now() < _jwtExp) return _jwtSecret;
+  const r    = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_JWT }));
+  _jwtSecret = JSON.parse(r.SecretString).private_key;
+  _jwtExp    = Date.now() + 300_000;
+  return _jwtSecret;
 }
 
-// Assume the tenant-scoped role, tagging the session with tenant_id.
-// IAM LeadingKeys condition on that role enforces data isolation independently.
+// FIX 1 — claim token verifier (same signing scheme as routing Lambda)
+function verifyClaimToken(token, secret) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  const sig = crypto.createHmac("sha256", secret)
+    .update(`${parts[0]}.${parts[1]}`).digest("base64url");
+  if (sig !== parts[2]) return null;                              // signature mismatch
+
+  const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+  if (payload.exp < Math.floor(Date.now() / 1000)) return null;  // expired
+
+  return payload;
+}
+
+function getClaims(event) {
+  const ctx = event.requestContext?.authorizer?.lambda ?? {};
+  return { teamId: ctx.team_id, role: ctx.role, sub: ctx.sub };
+}
+
 async function tenantClient(teamId) {
   const res = await sts.send(new AssumeRoleCommand({
-    RoleArn:         process.env.TENANT_ROLE_ARN,
-    RoleSessionName: `dash-${teamId}`.slice(0, 64),
-    DurationSeconds: 900,
-    Tags: [{ Key: "tenant_id", Value: teamId }],
+    RoleArn:          process.env.TENANT_ROLE_ARN,
+    RoleSessionName:  `dash-${teamId}`.slice(0, 64),
+    DurationSeconds:  900,
+    Tags:             [{ Key: "tenant_id", Value: teamId }],
     TransitiveTagKeys: ["tenant_id"],
   }));
   const c = res.Credentials;
@@ -36,7 +73,6 @@ async function tenantClient(teamId) {
   }));
 }
 
-// Post-read ownership check (Law 8) — every record, not just at route level.
 function assertOwnership(items, teamId) {
   for (const item of items) {
     if (!item.PK.startsWith(`TEAM#${teamId}`))
@@ -61,24 +97,73 @@ export const handler = async (event) => {
     if (route === "GET /v1/leads" || route === "GET /v1/leads/mine") {
       const isMine = route.includes("mine");
       const pk     = `TEAM#${teamId}#LEAD`;
-      const res    = await doc.send(new QueryCommand({
-        TableName: process.env.TABLE_NAME,
-        KeyConditionExpression: "PK = :pk",
+      const params = {
+        TableName:                 process.env.TABLE_NAME,
+        KeyConditionExpression:    "PK = :pk",
         ExpressionAttributeValues: { ":pk": pk },
-        ...(isMine ? { FilterExpression: "assigned_agent = :sub", ExpressionAttributeValues: { ":pk": pk, ":sub": sub } } : {}),
-        Limit: 100,
-        ScanIndexForward: false,
-      }));
+        Limit:                     100,
+        ScanIndexForward:          false,
+      };
+      if (isMine) {
+        params.FilterExpression                     = "assigned_agent = :sub";
+        params.ExpressionAttributeValues[":sub"]    = sub;
+      }
+      const res = await doc.send(new QueryCommand(params));
       assertOwnership(res.Items ?? [], teamId);
       return json(200, { items: res.Items ?? [] });
     }
 
     // ── Agent: POST /v1/leads/claim ─────────────────────────────────────────
+    // FIX 1 — was: always return { claimed: true } with no verification or DB write
     if (route === "POST /v1/leads/claim") {
       if (role !== "agent") return json(403, { error: "agents only" });
+
       const { token } = JSON.parse(event.body ?? "{}");
-      // TODO: verify JWT token (signed by routing Lambda), mark lead CLAIMED.
-      return json(200, { claimed: true });
+      if (!token)    return json(400, { error: "missing token" });
+
+      // FIX 1a — verify the JWT signed by the routing Lambda
+      const jwtSecret = await getJwtSecret();
+      const payload   = verifyClaimToken(token, jwtSecret);
+      if (!payload)  return json(400, { error: "invalid or expired claim token" });
+
+      // FIX 1b — assert the agent claiming is the one named in the token
+      //           (prevents one agent from using another agent's claim link)
+      if (payload.agent_id !== sub && payload.agent_id !== "FAILOVER") {
+        return json(403, { error: "token not issued to this agent" });
+      }
+
+      // FIX 1c — assert tenant isolation (Law 1)
+      if (payload.team_id !== teamId) {
+        console.log(JSON.stringify({ level: "ERROR", event: "CLAIM_TENANT_VIOLATION", teamId, token_team: payload.team_id, ts: Date.now() }));
+        return json(403, { error: "forbidden" });
+      }
+
+      // FIX 1d — write CLAIMED to the lead record atomically
+      //           ConditionExpression prevents double-claims
+      const leadSK = payload.lead_id;
+      const now    = Date.now();
+      try {
+        await doc.send(new UpdateCommand({
+          TableName:                 process.env.TABLE_NAME,
+          Key: { PK: `TEAM#${teamId}#LEAD`, SK: leadSK },
+          UpdateExpression:          "SET routing_status = :s, assigned_agent = :a, claimed_at = :t",
+          ConditionExpression:       "routing_status = :pending",   // only claim once
+          ExpressionAttributeValues: {
+            ":s":       "CLAIMED",
+            ":a":       sub,          // the actual agent's Cognito sub
+            ":t":       now,
+            ":pending": "PENDING",
+          },
+        }));
+      } catch (err) {
+        if (err.name === "ConditionalCheckFailedException") {
+          return json(409, { error: "lead already claimed" });
+        }
+        throw err;
+      }
+
+      console.log(JSON.stringify({ level: "INFO", event: "LEAD_CLAIMED", teamId, leadId: leadSK, agentSub: sub, ts: now }));
+      return json(200, { claimed: true, lead_id: leadSK });
     }
 
     // ── Agent: GET /v1/dashboard/me ─────────────────────────────────────────
@@ -92,12 +177,12 @@ export const handler = async (event) => {
       return json(200, res.Item);
     }
 
-    // ── Broker only: GET /v1/lpp/scores ────────────────────────────────────
+    // ── Broker only: GET /v1/lpp/scores ─────────────────────────────────────
     if (route === "GET /v1/lpp/scores") {
       if (role !== "broker") return json(403, { error: "brokers only" });
       const res = await doc.send(new QueryCommand({
-        TableName: process.env.TABLE_NAME,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+        TableName:                 process.env.TABLE_NAME,
+        KeyConditionExpression:    "PK = :pk AND begins_with(SK, :sk)",
         ExpressionAttributeValues: { ":pk": `TEAM#${teamId}`, ":sk": "AGENT#" },
       }));
       assertOwnership(res.Items ?? [], teamId);

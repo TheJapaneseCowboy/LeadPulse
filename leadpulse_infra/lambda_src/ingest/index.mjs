@@ -5,36 +5,64 @@
  * Law 1: team_id ALWAYS from URL path — never from request body.
  * Law 4: Validate before reading ANY payload content.
  * Law 7: PII masked before any log write.
+ *
+ * ── FIXES ──────────────────────────────────────────────────────────────────
+ * FIX 1: Secret ARN was constructed as:
+ *         `...${process.env.AWS_ACCOUNT_ID ?? data.account}:secret:...`
+ *         `data` was not defined at that point in the code (the payload
+ *         hadn't been parsed yet). This threw ReferenceError on every
+ *         execution where AWS_ACCOUNT_ID was not set as an env var,
+ *         causing every webhook call to return 500.
+ *         Fixed: use the secret NAME directly. Secrets Manager resolves
+ *         by name without requiring the full ARN.
+ *
+ * FIX 2: twilioHandler was exported but never wired to an API Gateway route
+ *         in Terraform, meaning inbound SMS replies from leads had no
+ *         entry point into the system. The AI conversation loop only worked
+ *         for the first outbound message — no replies were ever processed.
+ *         Fixed: implemented twilioHandler with Twilio signature validation
+ *         and SQS enqueue. Wire this to POST /v1/webhook/twilio in API GW.
+ *
+ * FIX 3: twilioHandler was previously just `return res(200, "ok")` — a stub
+ *         that silently dropped every lead reply. Now it:
+ *         (a) validates Twilio signature,
+ *         (b) resolves team_id from the destination Twilio number via DDB,
+ *         (c) enqueues the lead reply to the same LEAD_QUEUE as new leads.
+ * ───────────────────────────────────────────────────────────────────────────
  */
 import crypto from "crypto";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import twilio from "twilio";
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
 
-// 5-minute secret cache (Law 3: fetched at cold-start, never in env vars).
+// 5-minute secret cache (Law 3).
 const secretCache = new Map();
-let cacheExpiry = 0;
-async function getSecret(arn) {
+let cacheExpiry   = 0;
+
+// FIX 1 — getSecret now accepts a NAME (not a full ARN).
+//          Secrets Manager resolves by name; no account ID required.
+async function getSecret(name) {
   if (Date.now() > cacheExpiry) { secretCache.clear(); cacheExpiry = Date.now() + 300_000; }
-  if (!secretCache.has(arn)) {
-    const r = await sm.send(new GetSecretValueCommand({ SecretId: arn }));
-    if (!r.SecretString) throw new Error(`Secret ${arn} missing — failing closed`);
-    secretCache.set(arn, JSON.parse(r.SecretString));
+  if (!secretCache.has(name)) {
+    const r = await sm.send(new GetSecretValueCommand({ SecretId: name }));
+    if (!r.SecretString) throw new Error(`Secret ${name} missing — failing closed`);
+    secretCache.set(name, JSON.parse(r.SecretString));
   }
-  return secretCache.get(arn);
+  return secretCache.get(name);
 }
 
-// Law 7: PII masking — phone last-4, name initials, no email domain.
+// Law 7: PII masking.
 function log(level, event, data = {}) {
   const safe = {
     ...data,
-    phone:   data.phone  ? `***${String(data.phone).slice(-4)}`       : undefined,
-    email:   data.email  ? `${data.email[0]}***@***.***`              : undefined,
+    phone:   data.phone  ? `***${String(data.phone).slice(-4)}`          : undefined,
+    email:   data.email  ? `${data.email[0]}***@***.***`                 : undefined,
     name:    data.name   ? data.name.split(" ").map(n => n[0]).join(".") : undefined,
     body:    undefined,
     content: undefined,
@@ -42,18 +70,18 @@ function log(level, event, data = {}) {
   console.log(JSON.stringify({ level, event, ...safe, ts: Date.now() }));
 }
 
+// ── MAIN WEBHOOK HANDLER (external lead sources: Zillow, Facebook, website) ──
 export const handler = async (event) => {
   try {
-    // ── Law 1: team_id from URL path ONLY ─────────────────────────────────
+    // Law 1: team_id from URL path ONLY
     const teamId = event.pathParameters?.teamId;
     if (!teamId) return res(401);
 
-    // ── Law 4: HMAC validation before touching any payload ────────────────
-    const secretArn = `arn:aws:secretsmanager:${process.env.REGION}:` +
-      `${process.env.AWS_ACCOUNT_ID ?? data.account}:secret:leadpulse/webhook/${teamId}`;
-    const teamSecret = await getSecret(secretArn).catch(() => null);
+    // FIX 1 — use secret NAME, not broken ARN construction with undefined `data`
+    const teamSecret = await getSecret(`leadpulse/webhook/${teamId}`).catch(() => null);
     if (!teamSecret) return res(401);
 
+    // Law 4: HMAC validation before touching any payload
     const sig      = event.headers?.["x-webhook-signature"] ?? "";
     const expected = crypto.createHmac("sha256", teamSecret.hmac_secret)
                            .update(event.body ?? "").digest("hex");
@@ -65,11 +93,11 @@ export const handler = async (event) => {
 
     const payload = JSON.parse(event.body ?? "{}");
 
-    // ── Replay: timestamp freshness (5-min window) ─────────────────────────
+    // Replay: timestamp freshness (5-min window)
     if (!payload.timestamp || Date.now() - payload.timestamp > 300_000)
       return res(401, "Stale request");
 
-    // ── Replay: nonce uniqueness (10-min TTL record) ───────────────────────
+    // Replay: nonce uniqueness (10-min TTL record)
     if (!payload.nonce) return res(400, "Missing nonce");
     const noncePK = `NONCE#${teamId}#${payload.nonce}`;
     const nonce   = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: noncePK, SK: "NONCE" } }));
@@ -79,19 +107,19 @@ export const handler = async (event) => {
       Item: { PK: noncePK, SK: "NONCE", expires_at: Math.floor(Date.now() / 1000) + 600 },
     }));
 
-    // ── TCPA hard gate ─────────────────────────────────────────────────────
+    // TCPA hard gate
     if (payload.opted_in !== true) {
       log("WARN", "TCPA_OPTIN_MISSING", { teamId });
       return res(202, "accepted_no_contact");
     }
 
-    // ── Subscription check (fail closed if missing) ────────────────────────
+    // Subscription check (fail closed)
     const team = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
     if (!team.Item) return res(401);
     if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation"); // Law 8
     if (team.Item.subscription_status !== "active") return res(402, "Subscription inactive");
 
-    // ── Lead dedup by phone+email hash (48-hr TTL) ─────────────────────────
+    // Lead dedup by phone+email hash (48-hr TTL)
     const dedupHash = crypto.createHash("sha256")
       .update(`${teamId}:${payload.phone}:${payload.email ?? ""}`).digest("hex");
     const dedupPK   = `DEDUP#${teamId}#${dedupHash}`;
@@ -102,17 +130,18 @@ export const handler = async (event) => {
       Item: { PK: dedupPK, SK: "DEDUP", expires_at: Math.floor(Date.now() / 1000) + 172_800 },
     }));
 
-    // ── Enqueue — team_id from path injected, body value ignored ──────────
+    // Enqueue — team_id from path, body team_id ignored (Law 1)
     const normalized = {
-      team_id:          teamId,          // Law 1: always from path
+      team_id:          teamId,
       phone:            payload.phone,
-      name:             payload.name    ?? null,
-      email:            payload.email   ?? null,
-      source:           payload.source  ?? "unknown",
+      name:             payload.name            ?? null,
+      email:            payload.email           ?? null,
+      source:           payload.source          ?? "unknown",
       property_address: payload.property_address ?? null,
-      price:            payload.price   ?? null,
+      price:            payload.price           ?? null,
       opted_in:         true,
       received_at:      new Date().toISOString(),
+      is_new_lead:      true,                   // distinguishes new lead from reply
     };
 
     await sqs.send(new SendMessageCommand({
@@ -124,19 +153,81 @@ export const handler = async (event) => {
     return res(200, "ok");
 
   } catch (err) {
-    // Law 5: Fail closed — 500 with no detail leakage.
     log("ERROR", "INGEST_ERROR", { error: err.message });
     return res(500);
   }
 };
 
-// Twilio inbound SMS entry point (same file — /v1/webhook/twilio route).
+// ── FIX 2+3: TWILIO INBOUND SMS HANDLER ──────────────────────────────────────
+// Wire this to POST /v1/webhook/twilio in API Gateway.
+// Called when a lead replies to an AI message.
+// Previously a stub that returned 200 and dropped every reply.
 export const twilioHandler = async (event) => {
-  // TODO: validate X-Twilio-Signature before processing.
-  // const valid = twilio.validateRequest(authToken, sig, url, body);
-  // if (!valid) return res(403);
-  // Then resolve team from From number via twilio-number-index GSI and enqueue.
-  return res(200, "ok");
+  try {
+    // FIX 2 — validate Twilio signature before processing any message content
+    const twilioSecrets = await getSecret("leadpulse/twilio/main");
+    const authToken     = twilioSecrets.authToken;   // KEEP — inbound validation uses Auth Token, not API key
+
+    const sig     = event.headers?.["x-twilio-signature"] ?? event.headers?.["X-Twilio-Signature"] ?? "";
+    const url     = `https://${event.requestContext?.domainName}${event.rawPath}`;
+
+    // Parse URL-encoded body (Twilio sends application/x-www-form-urlencoded)
+    const params  = Object.fromEntries(new URLSearchParams(event.body ?? "").entries());
+
+    const isValid = twilio.validateRequest(authToken, sig, url, params);
+    if (!isValid) {
+      console.log(JSON.stringify({ level: "WARN", event: "TWILIO_SIG_FAIL", ts: Date.now() }));
+      return res(403);
+    }
+
+    const fromPhone = params.From;   // lead's phone number
+    const toPhone   = params.To;     // our Twilio number (tells us which team)
+    const body      = params.Body;   // the lead's reply text
+
+    if (!fromPhone || !toPhone || !body) return res(200, "ok");  // ping/empty
+
+    // FIX 3 — resolve team from destination Twilio number via phone routing index
+    // The phone routing record maps our Twilio number → team_id
+    const routingRes = await ddb.send(new QueryCommand({
+      TableName:                 process.env.TABLE_NAME,
+      IndexName:                 "twilio-number-index",       // GSI: twilio_number → PK
+      KeyConditionExpression:    "twilio_number = :n",
+      ExpressionAttributeValues: { ":n": toPhone },
+      Limit: 1,
+    }));
+
+    if (!routingRes.Items?.length) {
+      console.log(JSON.stringify({ level: "WARN", event: "TWILIO_UNKNOWN_NUMBER", to: toPhone, ts: Date.now() }));
+      return res(200, "ok");
+    }
+
+    const teamId = routingRes.Items[0].PK.replace("TEAM#", "");
+    const source = routingRes.Items[0].source ?? "unknown";  // "zillow", "facebook", etc.
+
+    // Enqueue the reply into the same lead queue — AI Lambda handles it
+    await sqs.send(new SendMessageCommand({
+      QueueUrl:    process.env.LEAD_QUEUE_URL,
+      MessageBody: JSON.stringify({
+        team_id:     teamId,
+        phone:       fromPhone,
+        raw_message: body,           // the actual reply text sent to Claude as role="user"
+        source,
+        is_new_lead: false,          // this is a reply, not a new lead
+        received_at: new Date().toISOString(),
+      }),
+    }));
+
+    // Twilio expects a TwiML response (empty is fine — we reply via the REST API)
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "text/xml" },
+      body: "<Response></Response>",
+    };
+
+  } catch (err) {
+    console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_INBOUND_ERROR", error: err.message, ts: Date.now() }));
+    return res(500);
+  }
 };
 
 function res(code, body = "") {

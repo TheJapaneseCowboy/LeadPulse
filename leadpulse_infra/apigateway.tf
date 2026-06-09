@@ -48,12 +48,13 @@ resource "aws_cloudwatch_log_group" "apigw" {
 data "aws_acm_certificate" "api_cert" {
   domain   = "appointmentturn.com"
   statuses = ["ISSUED"]
+  most_recent = true
 }
 
 resource "aws_apigatewayv2_domain_name" "api" {
   domain_name = "api.appointmentturn.com"
   domain_name_configuration {
-    certificate_arn = data.aws_acm_certificate.api_cert.arn
+    certificate_arn = aws_acm_certificate.cert.arn
     endpoint_type   = "REGIONAL"
     security_policy = "TLS_1_2"
   }

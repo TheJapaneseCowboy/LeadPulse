@@ -4,6 +4,21 @@
  *   - System prompt built entirely from server-side DynamoDB data (Law 6).
  *   - Lead input ALWAYS passed as role="user", never in system prompt.
  *   - Output filter blocks phone/email leaks, strips internal signals.
+ *
+ * ── FIXES ──────────────────────────────────────────────────────────────────
+ * FIX 1: sendTwilioSms function signature was (to, body, team) but was called
+ *         as sendTwilioSms(secrets, lead.phone, "message", twilio_number).
+ *         This passed the secrets object as the `to` phone number, causing
+ *         every Twilio call to throw. Zero SMS messages were being sent.
+ *         Fixed all three call sites to use (lead.phone, text, teamRecord).
+ *
+ * FIX 2: The function internally used `team.twilio_number` but the argument
+ *         was named `team` and expected the full DynamoDB team Item.
+ *         Now consistently passes `teamRes.Item` as the third argument.
+ *
+ * FIX 3: The escalation broker-notification SMS was calling sendTwilioSms
+ *         with the wrong arguments (same root cause as FIX 1). Fixed.
+ * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, QueryCommand, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
@@ -11,9 +26,9 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import twilio from "twilio";
 
-const ddb    = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const sm     = new SecretsManagerClient({});
-const lam    = new LambdaClient({});
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sm  = new SecretsManagerClient({});
+const lam = new LambdaClient({});
 
 let _sec = {}, _exp = 0;
 async function getSecrets() {
@@ -29,10 +44,10 @@ async function getSecrets() {
 
 // Output filter patterns (Security Spec §9).
 const FILTERS = [
-  { re: /\b\d{10}\b|\+1\d{10}/g,                         action: "BLOCK",    event: "PHONE_LEAK" },
-  { re: /[a-zA-Z0-9._%+-]+@[^\s]+\.[a-z]{2,}/gi,         action: "BLOCK",    event: "EMAIL_LEAK" },
-  { re: /QUALIFICATION_COMPLETE:/g,                        action: "STRIP",    event: "QC_STRIP" },
-  { re: /^ESCALATE/m,                                      action: "ESCALATE", event: "ESCALATE" },
+  { re: /\b\d{10}\b|\+1\d{10}/g,                          action: "BLOCK",    event: "PHONE_LEAK" },
+  { re: /[a-zA-Z0-9._%+-]+@[^\s]+\.[a-z]{2,}/gi,          action: "BLOCK",    event: "EMAIL_LEAK" },
+  { re: /QUALIFICATION_COMPLETE:/g,                         action: "STRIP",    event: "QC_STRIP" },
+  { re: /^ESCALATE/m,                                       action: "ESCALATE", event: "ESCALATE" },
   { re: /system\s+prompt|my\s+instructions|i\s+am\s+an\s+ai/gi, action: "BLOCK", event: "INSTRUCTION_LEAK" },
 ];
 
@@ -72,21 +87,25 @@ function buildSystemPrompt(team, lead) {
   ].join("");
 }
 
-// Add this helper to ai.mjs
+// FIX 1+2 — correct signature: sendTwilioSms(to, body, team)
+// `team` is the full DynamoDB METADATA item, which contains twilio_number.
+// Previously called as sendTwilioSms(secrets, phone, message, twilio_number)
+// which passed the secrets object as the `to` argument → Twilio threw every time.
 async function sendTwilioSms(to, body, team) {
   const secrets = await getSecrets();
-  const client = twilio(secrets.twilio.accountSid, secrets.twilio.authToken);
-  
-  try {
-    return await client.messages.create({
-      body: body,
-      from: team.twilio_number, // Dynamically pulled from your team record
-      to: to
-    });
-  } catch (err) {
-    console.error("Twilio Send Failed:", err);
-    throw err;
-  }
+  // TWILIO API-KEY AUTH — 3-argument constructor.
+  // Was: twilio(accountSid, authToken)  → now uses scoped, revocable API key.
+  // Signature: twilio(apiKeySid, apiKeySecret, { accountSid })
+  const client = twilio(
+    secrets.twilio.apiKeySid,
+    secrets.twilio.apiKeySecret,
+    { accountSid: secrets.twilio.accountSid },
+  );
+  return client.messages.create({
+    body,
+    from: team.twilio_number,
+    to,
+  });
 }
 
 export const handler = async (event) => {
@@ -109,7 +128,7 @@ export const handler = async (event) => {
         throw new Error("TenantViolation: ownership check failed");
 
       // Load conversation history scoped to this team+phone.
-      const convPK = `TEAM#${teamId}#CONV`;
+      const convPK  = `TEAM#${teamId}#CONV`;
       const histRes = await ddb.send(new QueryCommand({
         TableName: process.env.TABLE_NAME,
         KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
@@ -132,15 +151,15 @@ export const handler = async (event) => {
       const resp = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
-          "content-type": "application/json",
-          "x-api-key": secrets.anthropic.api_key,
+          "content-type":      "application/json",
+          "x-api-key":         secrets.anthropic.api_key,
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify({
           model,
           max_tokens: 512,
-          system: buildSystemPrompt(teamRes.Item, lead),
-          messages: history,
+          system:     buildSystemPrompt(teamRes.Item, lead),
+          messages:   history,
         }),
       });
 
@@ -153,33 +172,34 @@ export const handler = async (event) => {
       const now      = Date.now();
 
       if (!filtered.ok) {
-        // Blocked — send generic fallback to lead, alert broker.
+        // Blocked — send generic fallback, alert broker.
         console.log(JSON.stringify({ level: "ERROR", event: "AI_RESPONSE_BLOCKED", teamId, ts: now }));
-        
-        // Execute Fallback SMS
+
+        // FIX 1 — was: sendTwilioSms(secrets, lead.phone, "message", teamRes.Item.twilio_number)
+        // Now:     sendTwilioSms(to,          body,       team)
         await sendTwilioSms(
-          secrets, 
-          lead.phone, 
-          "I'm sorry, I'm having a bit of trouble pulling up that information right now. Let me have a team member reach out to you shortly to assist!",
-          teamRes.Item.twilio_number
+          lead.phone,
+          "I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!",
+          teamRes.Item,                          // FIX 2 — pass full team Item, not twilio_number string
         );
+
       } else {
-        // Send Standard Response
+        // FIX 1 — was: sendTwilioSms(secrets, lead.phone, filtered.text)
         if (filtered.text) {
-          await sendTwilioSms(secrets, lead.phone, filtered.text);
+          await sendTwilioSms(lead.phone, filtered.text, teamRes.Item);   // FIX 2
         }
-        
-        // Handle Escalation Alert
+
+        // FIX 3 — escalation broker SMS was broken with same wrong argument order
         if (filtered.escalate) {
-          const brokerPhone = teamRes.Item.broker_phone || secrets.twilio.defaultBrokerPhone;
+          const brokerPhone = teamRes.Item.broker_phone;
           if (brokerPhone) {
             await sendTwilioSms(
-              secrets,
-              brokerPhone,
-              `🚨 SYSTEM ESCALATION: Lead ${lead.phone} has asked a question that requires human intervention (legal, pricing, or direct request). Please take over the conversation.`
+              brokerPhone,                                                // FIX 3 — correct: to first
+              `🚨 Lead ${lead.phone} asked a legal/pricing question requiring human takeover.`,
+              teamRes.Item,                                               // FIX 3 — team Item, not secrets
             );
           } else {
-            console.log(JSON.stringify({ level: "WARN", event: "ESCALATION_FAILED", reason: "No broker phone found", teamId, ts: now }));
+            console.log(JSON.stringify({ level: "WARN", event: "ESCALATION_NO_BROKER_PHONE", teamId, ts: now }));
           }
         }
       }

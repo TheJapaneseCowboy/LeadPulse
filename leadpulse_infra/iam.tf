@@ -445,7 +445,10 @@ resource "aws_iam_role_policy" "stripe_webhook" {
       {
         Sid      = "DynamoSubscriptionUpdate"
         Effect   = "Allow"
-        Action   = "dynamodb:UpdateItem"
+        Action   = [
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem"
+        ]
         Resource = local.table_arn
       },
       {

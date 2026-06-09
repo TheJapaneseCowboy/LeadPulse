@@ -2,22 +2,49 @@
  * ESCALATION LAMBDA — LPP timeout + failover (Master Doc §8, §13 Failure Path)
  * Triggered by SQS escalation queue after 3-minute delay.
  * Checks claim status: timeout → -1 LPP + failover blast; ghost snatch → -3 LPP.
+ *
+ * ── FIXES ──────────────────────────────────────────────────────────────────
+ * FIX 1: Failover blast was a TODO comment. When the primary agent timed out,
+ *         the -1 LPP penalty was correctly applied, but no SMS was ever sent
+ *         to other agents. The lead sat unclaimed indefinitely.
+ *         Implemented: query all eligible agents (score >= 4.0, ACTIVE),
+ *         exclude the original agent, send steal-link SMS to all of them.
+ *
+ * FIX 2: Failover requires fetching the team METADATA for the twilio_number
+ *         (From field in SMS) and the agent roster. Added those queries.
+ *
+ * FIX 3: The steal-link token needs to be signed. Reused the same signing
+ *         function from routing Lambda so the dashboard claim endpoint
+ *         can verify it identically.
+ * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";  // FIX 2 — QueryCommand added
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import twilio from "twilio";    // FIX 1 — import Twilio
 import crypto from "crypto";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
 
 let _sec = {}, _exp = 0;
-async function getSecret(arn) {
+async function getSecrets() {
   if (Date.now() < _exp) return _sec;
-  const r = await sm.send(new GetSecretValueCommand({ SecretId: arn }));
-  _sec = JSON.parse(r.SecretString);
+  const [t, j] = await Promise.all([
+    sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO })),
+    sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_JWT })),
+  ]);
+  _sec = { twilio: JSON.parse(t.SecretString), jwt: JSON.parse(j.SecretString) };
   _exp = Date.now() + 300_000;
   return _sec;
+}
+
+// FIX 3 — same signing scheme as routing Lambda (dashboard claim verifies both)
+function signToken(payload, secret) {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body   = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig    = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
+  return `${header}.${body}.${sig}`;
 }
 
 function verifyToken(token, secret) {
@@ -27,28 +54,96 @@ function verifyToken(token, secret) {
     .update(`${parts[0]}.${parts[1]}`).digest("base64url");
   if (sig !== parts[2]) return null;
   const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
-  if (payload.exp < Date.now() / 1000) return null; // expired
+  if (payload.exp < Date.now() / 1000) return null;
   return payload;
 }
 
 async function writeLPPEvent(teamId, agentId, delta, reason, leadId) {
   const now = Date.now();
-  // Write LPP event log — PK server-side.
   await ddb.send(new PutCommand({
     TableName: process.env.TABLE_NAME,
     Item: {
       PK: `TEAM#${teamId}#LPP`, SK: `${agentId}#${now}`,
       event_type: reason, delta, lead_id: leadId, ts: now,
-      expires_at: Math.floor(now / 1000) + 63_072_000, // 2 years
+      expires_at: Math.floor(now / 1000) + 63_072_000,
     },
   }));
-  // Update agent score atomically (ADD prevents race conditions).
   await ddb.send(new UpdateCommand({
     TableName: process.env.TABLE_NAME,
     Key: { PK: `TEAM#${teamId}`, SK: `AGENT#${agentId}` },
     UpdateExpression: "ADD lpp_score :d SET last_lpp_event = :t",
     ExpressionAttributeValues: { ":d": delta, ":t": now },
   }));
+}
+
+// FIX 1 — blast steal-link SMS to all eligible agents except the timed-out one
+async function fireFailoverBlast(teamId, leadId, lead, originalAgentId) {
+  const secrets = await getSecrets();
+
+  // FIX 2 — fetch team for twilio_number
+  const teamRes = await ddb.send(new GetCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+  }));
+  if (!teamRes.Item?.twilio_number) {
+    console.log(JSON.stringify({ level: "WARN", event: "FAILOVER_NO_TWILIO_NUMBER", teamId, ts: Date.now() }));
+    return;
+  }
+
+  // FIX 2 — fetch agent roster
+  const agentsRes = await ddb.send(new QueryCommand({
+    TableName: process.env.TABLE_NAME,
+    KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+    ExpressionAttributeValues: { ":pk": `TEAM#${teamId}`, ":sk": "AGENT#" },
+  }));
+
+  // Eligible pool for failover: ACTIVE, score >= 4.0, not the original agent
+  const eligible = (agentsRes.Items ?? []).filter(a =>
+    a.status === "ACTIVE" &&
+    (a.lpp_score ?? 5.0) >= 4.0 &&
+    a.SK.replace("AGENT#", "") !== originalAgentId
+  );
+
+  if (!eligible.length) {
+    console.log(JSON.stringify({ level: "WARN", event: "FAILOVER_NO_ELIGIBLE_AGENTS", teamId, ts: Date.now() }));
+    return;
+  }
+
+  const client = twilio(
+    secrets.twilio.apiKeySid,
+    secrets.twilio.apiKeySecret,
+    { accountSid: secrets.twilio.accountSid },
+  );
+  const now    = Date.now();
+
+  // Concurrent send (Promise.all) — see routing/index.mjs blastAllAgents note.
+  // Per-promise .catch isolates individual failures.
+  const sends = eligible
+    .filter(a => a.phone_number)
+    .map(agent => {
+      const agentId = agent.SK.replace("AGENT#", "");
+      const stealToken = signToken(
+        { lead_id: leadId, team_id: teamId, agent_id: agentId, steal: true, exp: Math.floor(now / 1000) + 180 },
+        secrets.jwt.private_key,
+      );
+      const stealUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(stealToken)}&steal=1`;
+      const smsBody = [
+        `⚡ Unclaimed lead! ${lead?.name ?? "A lead"} is interested in`,
+        `${lead?.property_address ?? "a property"}. First to respond wins.`,
+        `Claim now: ${stealUrl}`,
+      ].join(" ");
+      return client.messages.create({
+        body: smsBody,
+        from: teamRes.Item.twilio_number,
+        to:   agent.phone_number,
+      }).catch(err =>
+        console.log(JSON.stringify({ level: "WARN", event: "FAILOVER_SMS_FAIL", agentSK: agent.SK, error: err.message }))
+      );
+    });
+
+  await Promise.all(sends);
+
+  console.log(JSON.stringify({ level: "INFO", event: "FAILOVER_BLAST_SENT", teamId, leadId, count: eligible.length, ts: now }));
 }
 
 export const handler = async (event) => {
@@ -60,15 +155,13 @@ export const handler = async (event) => {
       const { teamId, leadId, agentId, lead, claimToken } = msg;
       if (!teamId) throw new Error("No teamId");
 
-      const jwtSec  = await getSecret(process.env.SECRET_JWT);
-      const payload = verifyToken(claimToken, jwtSec.private_key);
+      const secrets = await getSecrets();
+      const payload = verifyToken(claimToken, secrets.jwt.private_key);
 
       // Check lead claim status — PK server-side (Laws 1+2).
-      const leadPK  = `TEAM#${teamId}#LEAD`;
-      const leadSK  = leadId;
       const leadRec = await ddb.send(new GetCommand({
         TableName: process.env.TABLE_NAME,
-        Key: { PK: leadPK, SK: leadSK },
+        Key: { PK: `TEAM#${teamId}#LEAD`, SK: leadId },
       }));
 
       // Law 8: post-read ownership check.
@@ -81,12 +174,14 @@ export const handler = async (event) => {
         // Timeout — penalise and failover.
         console.log(JSON.stringify({ level: "INFO", event: "LEAD_TIMEOUT", teamId, leadId, agentId, ts: Date.now() }));
         await writeLPPEvent(teamId, agentId, -1, "TIMEOUT", leadId);
-        // TODO: blast failover SMS to all eligible agents with steal-link.
+
+        // FIX 1 — fire the failover blast (was a TODO)
+        await fireFailoverBlast(teamId, leadId, lead, agentId);
+
       } else if (status === "CLAIMED") {
-        // Ghost-snatch check: claimed but no outbound call logged within 5 min?
-        const claimedAt    = leadRec.Item?.claimed_at ?? 0;
-        const callLogged   = leadRec.Item?.call_logged_at ?? 0;
-        const ghostWindow  = 5 * 60 * 1000;
+        const claimedAt  = leadRec.Item?.claimed_at  ?? 0;
+        const callLogged = leadRec.Item?.call_logged_at ?? 0;
+        const ghostWindow = 5 * 60 * 1000;
         if (!callLogged || callLogged - claimedAt > ghostWindow) {
           console.log(JSON.stringify({ level: "WARN", event: "GHOST_SNATCH", teamId, leadId, agentId, ts: Date.now() }));
           await writeLPPEvent(teamId, agentId, -3, "GHOST_SNATCH", leadId);

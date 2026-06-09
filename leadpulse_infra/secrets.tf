@@ -22,7 +22,7 @@ resource "aws_secretsmanager_secret" "twilio" {
 
 resource "aws_secretsmanager_secret_version" "twilio" {
   secret_id     = aws_secretsmanager_secret.twilio.id
-  secret_string = jsonencode({ account_sid = "REPLACE_ME", auth_token = "REPLACE_ME", messaging_service_sid = "REPLACE_ME" })
+  secret_string = jsonencode({ account_sid_api = "REPLACE_ME", api_token = "REPLACE_ME", messaging_service_sid = "REPLACE_ME" })
   lifecycle { ignore_changes = [secret_string] }
 }
 

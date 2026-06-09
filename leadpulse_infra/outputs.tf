@@ -86,16 +86,16 @@ output "kms_key_alias" {
   value       = aws_kms_alias.main.name
 }
 
-# ── Dashboard hosting ─────────────────────────────────────────────────────────
-output "dashboard_bucket" {
-  description = "S3 bucket for React dashboard build artifacts. Run: aws s3 sync ./dist s3://<bucket>."
-  value       = var.enable_dashboard_hosting ? aws_s3_bucket.dashboard[0].bucket : "disabled"
-}
+## ── Dashboard hosting ─────────────────────────────────────────────────────────
+#output "dashboard_bucket" {
+#  description = "S3 bucket for React dashboard build artifacts. Run: aws s3 sync ./dist s3://<bucket>."
+#  value       = var.enable_dashboard_hosting ? aws_s3_bucket.dashboard[0].bucket : "disabled"
+#}
 
-output "dashboard_url" {
-  description = "CloudFront URL for the broker/agent dashboard."
-  value       = var.enable_dashboard_hosting ? "https://${aws_cloudfront_distribution.dashboard[0].domain_name}" : "disabled"
-}
+#output "dashboard_url" {
+#  description = "CloudFront URL for the broker/agent dashboard."
+#  value       = var.enable_dashboard_hosting ? "https://${aws_cloudfront_distribution.dashboard[0].domain_name}" : "disabled"
+#}
 
 # ── SES DKIM records ──────────────────────────────────────────────────────────
 output "ses_dkim_cnames" {

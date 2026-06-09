@@ -1,58 +1,98 @@
+/**
+ * CHECKOUT LAMBDA — creates Stripe Checkout session
+ * ───────────────────────────────────────────────────────────────────────────
+ */
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import Stripe from "stripe";
+import { randomUUID } from "crypto";                          // FIX 1 — import UUID generator
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
 
 let stripeClient;
 let appConfig;
 
-// Cache Stripe and Config
 async function getResources() {
-    if (stripeClient && appConfig) return { stripeClient, appConfig };
+  if (stripeClient && appConfig) return { stripeClient, appConfig };
 
-    // Fetch both secrets (You can store these as two separate secrets)
-    const [stripeSecretRes, configRes] = await Promise.all([
-        smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE })),
-        smClient.send(new GetSecretValueCommand({ SecretId: "leadpulse/stripe/prices" }))
-    ]);
+  const [stripeSecretRes, configRes] = await Promise.all([
+    smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE })),
+    smClient.send(new GetSecretValueCommand({ SecretId: "leadpulse/stripe/prices" })),
+  ]);
 
-    const stripeKey = JSON.parse(stripeSecretRes.SecretString).secret_key;
-    stripeClient = new Stripe(stripeKey, { apiVersion: "2023-10-16" });
-    appConfig = JSON.parse(configRes.SecretString);
+  const stripeKey = JSON.parse(stripeSecretRes.SecretString).secret_key;
+  stripeClient    = new Stripe(stripeKey, { apiVersion: "2023-10-16" });
+  appConfig       = JSON.parse(configRes.SecretString);
 
-    return { stripeClient, appConfig };
+  return { stripeClient, appConfig };
 }
 
+// FIX 4 — clean plan → price_id mapping (no nested ternaries)
+const PLAN_PRICE_KEYS = {
+  solo:      "PRICE_SOLO",
+  team:      "PRICE_TEAM",
+  brokerage: "PRICE_BROKERAGE",
+};
+
+// Plan → max_agents ceiling (used by stripe_webhook when writing TEAM METADATA)
+const PLAN_MAX_AGENTS = {
+  solo:      1,
+  team:      10,
+  brokerage: 50,
+};
+
 export const handler = async (event) => {
-    if (event.requestContext?.http?.method === 'OPTIONS') return { statusCode: 200, body: '' };
+  if (event.requestContext?.http?.method === "OPTIONS")
+    return { statusCode: 200, body: "" };
 
-    try {
-        const body = JSON.parse(event.body);
-        const plan = body.plan?.toLowerCase(); // 'solo', 'team', 'brokerage'
-        
-        const { stripeClient, appConfig } = await getResources();
-        
-        // Map plan (solo) to secret key (PRICE_SOLO)
-        const priceId = appConfig[plan?.toUpperCase() === 'SOLO' ? 'PRICE_SOLO' : 
-                        plan?.toUpperCase() === 'TEAM' ? 'PRICE_TEAM' : 'PRICE_BROKERAGE'];
+  try {
+    const body = JSON.parse(event.body);
+    const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"
 
-        if (!priceId) throw new Error("Price ID not found for plan: " + plan);
+    if (!PLAN_PRICE_KEYS[plan])
+      return { statusCode: 400, body: JSON.stringify({ error: `Unknown plan: ${plan}` }) };
 
-        const session = await stripeClient.checkout.sessions.create({
-            payment_method_types: ['card'],
-            line_items: [{ price: priceId, quantity: 1 }],
-            mode: 'subscription',
-            success_url: 'https://app.appointmentturn.com/dashboard?session_id={CHECKOUT_SESSION_ID}',
-            cancel_url: 'https://appointmentturn.com/pricing',
-        });
+    const { stripeClient, appConfig } = await getResources();
+    const priceId = appConfig[PLAN_PRICE_KEYS[plan]];
 
-        return {
-            statusCode: 200,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: session.url })
-        };
-    } catch (err) {
-        console.error("Checkout Error:", err);
-        return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
-    }
+    if (!priceId)
+      throw new Error(`Price ID not configured for plan: ${plan}`);
+
+    // FIX 1 — generate a stable team_id for this new customer
+    const teamId = `TEAM-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+
+    const session = await stripeClient.checkout.sessions.create({
+      payment_method_types: ["card"],
+      line_items: [{ price: priceId, quantity: 1 }],
+      mode: "subscription",
+      success_url: "https://app.appointmentturn.com/dashboard?session_id={CHECKOUT_SESSION_ID}",
+      cancel_url:  "https://appointmentturn.com/pricing",
+
+      // FIX 2 — session-level metadata: readable inside checkout.session.completed
+      metadata: {
+        team_id: teamId,
+        plan,
+      },
+
+      // FIX 3 — subscription_data.metadata: propagates to ALL future subscription
+      //          events (subscription.updated, invoice.payment_failed, etc.).
+      //          WITHOUT this, every downstream Stripe webhook loses the team_id.
+      subscription_data: {
+        metadata: {
+          team_id: teamId,
+          plan,
+          max_agents: String(PLAN_MAX_AGENTS[plan]),
+        },
+      },
+    });
+
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: session.url }),
+    };
+
+  } catch (err) {
+    console.error("Checkout Error:", err.message);
+    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+  }
 };

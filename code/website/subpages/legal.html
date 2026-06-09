@@ -15,19 +15,21 @@
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:"Hanken Grotesk",sans-serif;color:var(--ink);background:var(--cream);line-height:1.65;font-size:16px;-webkit-font-smoothing:antialiased}
   h1,h2,h3{font-family:"Bricolage Grotesque",sans-serif;letter-spacing:-.02em;line-height:1.12}
-  a{color:var(--orange-deep)}
+  a{color:var(--orange-deep);text-decoration:none}
+  a:hover{text-decoration:underline}
   .wrap{max-width:820px;margin:0 auto;padding:0 24px}
   header{position:sticky;top:0;background:rgba(250,246,239,.85);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line);z-index:10}
   .nav{display:flex;align-items:center;justify-content:space-between;height:66px;max-width:1140px;margin:0 auto;padding:0 24px}
   .logo{font-family:"Bricolage Grotesque";font-weight:800;font-size:20px;display:flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none}
   .logo .dot{width:10px;height:10px;border-radius:50%;background:var(--orange)}
   .nav a.back{color:var(--ink-soft);text-decoration:none;font-weight:600;font-size:15px}
+  .nav a.back:hover{color:var(--ink)}
   .hero{padding:56px 0 28px}
   .hero h1{font-size:clamp(30px,5vw,44px)}
   .hero p{color:var(--ink-soft);margin-top:12px}
   .toc{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}
   .toc a{background:var(--card);border:1px solid var(--line);padding:8px 16px;border-radius:999px;font-weight:600;font-size:14px;text-decoration:none;color:var(--ink)}
-  .notice{background:#fff4ee;border:1px solid #ffd2bf;border-radius:14px;padding:18px 20px;margin:26px 0;font-size:14.5px;color:#7a3414}
+  .toc a:hover{border-color:var(--orange);color:var(--orange-deep)}
   main{padding:10px 0 80px}
   section.doc{padding:34px 0;border-top:1px solid var(--line)}
   section.doc h2{font-size:28px;margin-bottom:6px}
@@ -36,9 +38,13 @@
   section.doc p{color:var(--ink-soft);margin-bottom:12px}
   section.doc ul{margin:0 0 14px 22px;color:var(--ink-soft)}
   section.doc li{margin-bottom:7px}
-  .legal-caps{font-size:14px;color:var(--ink-faint)}
+  .legal-caps{font-size:14px;color:var(--ink-faint);font-weight:600}
+  .callout{background:#f0f5ff;border:1px solid #cfe0ff;border-radius:12px;padding:16px 18px;margin:18px 0;color:var(--ink-soft);font-size:15px}
   footer{border-top:1px solid var(--line);padding:30px 0;color:var(--ink-faint);font-size:14px;text-align:center}
   code{background:#f0e9dd;padding:1px 6px;border-radius:5px;font-size:13px}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:15px}
+  th,td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:var(--card);font-weight:600}
 </style>
 </head>
 <body>
@@ -53,34 +59,30 @@
   <div class="hero">
     <h1>Legal & Compliance</h1>
     <p>Terms of Service, Privacy Policy, and SMS messaging terms for AppointmentTurn.</p>
-    <p style="font-size:14px;color:var(--ink-faint)">Effective date: <code>June 5, 2026</code></p>
+    <p style="font-size:14px;color:var(--ink-faint)">Effective date: June 9, 2026</p>
     <div class="toc">
-      <a href="#terms">Terms of Service</a>
+      <a href="#tos">Terms of Service</a>
       <a href="#privacy">Privacy Policy</a>
       <a href="#sms">SMS Messaging Terms</a>
     </div>
   </div>
-
-  <!--
-  <div class="notice"><strong>Before publishing:</strong> replace every bracketed placeholder (e.g. <code>AppointmentTurn.com]</code>) and have a TCPA-aware attorney review this page. Then delete this notice. This is a template, not legal advice.</div>
-  -->
 </div>
 
 <main class="wrap">
 
-  <section class="doc" id="terms">
+  <section class="doc" id="tos">
     <h2>Terms of Service</h2>
-    <div class="updated">Last updated: June 5, 2026</div>
+    <div class="updated">Last updated: June 9, 2026</div>
 
     <h3>1. Agreement to terms</h3>
-    <p>These Terms of Service ("Terms") form a binding agreement between AppintmentTurn.com ("Company," "we," "us"), operating AppointmentTurn (the "Service"), and the individual or entity that registers for or uses the Service ("Customer," "you"). By creating an account or using the Service, you accept these Terms. If you are agreeing on behalf of an organization, you represent that you have authority to bind it.</p>
+    <p>These Terms of Service ("Terms") form a binding agreement between AppointmentTurn ("Company," "we," "us"), operating AppointmentTurn (the "Service"), and the individual or entity that registers for or uses the Service ("Customer," "you"). By creating an account or using the Service, you accept these Terms. If you are agreeing on behalf of an organization, you represent that you have authority to bind it.</p>
 
     <p>The Service receives lead information from sources you connect, sends automated communications by SMS, email, or other channels, conducts automated conversations using artificial intelligence, qualifies and routes leads, and books appointments. It integrates with third-party providers including telecommunications, payment, AI, calendar, and CRM systems.</p>
 
-    <h3>3. Eligibility and accounts</h3>
-    <p>You must be at least 18 and able to form a binding contract. You agree to provide accurate registration information and are responsible for all activity under your account, including activity by agents you invite. Notify us immediately at info@appointmentturn.com of unauthorized use.</p>
+    <h3>2. Eligibility and accounts</h3>
+    <p>You must be at least 18 and able to form a binding contract. You agree to provide accurate registration information and are responsible for all activity under your account, including activity by agents you invite. Notify us immediately at <a href="mailto:support@appointmentturn.com">support@appointmentturn.com</a> of unauthorized use.</p>
 
-    <h3>4. Subscriptions, billing, and payment</h3>
+    <h3>3. Subscriptions, billing, and payment</h3>
     <ul>
       <li>Fees, usage limits, and overage rates are as stated at purchase at appointmentturn.com.</li>
       <li>Payments are processed by our payment processor (Stripe). You authorize recurring charges to your payment method for the applicable plan, including overages and add-ons.</li>
@@ -90,10 +92,10 @@
       <li>We may change fees with at least 30 days' notice, effective at your next renewal.</li>
     </ul>
 
-    <h3>5. Acceptable use</h3>
-    <p>You agree not to use the Service to contact anyone who has not provided valid consent (see Section 6); for any unlawful, deceptive, or abusive purpose; to send spam or infringing content; to gain unauthorized access or circumvent security or usage limits; or to reverse engineer the Service except as permitted by law. We may suspend or terminate access for violations.</p>
+    <h3>4. Acceptable use</h3>
+    <p>You agree not to use the Service to contact anyone who has not provided valid consent (see Section 5); for any unlawful, deceptive, or abusive purpose; to send spam or infringing content; to gain unauthorized access or circumvent security or usage limits; or to reverse engineer the Service except as permitted by law. We may suspend or terminate access for violations.</p>
 
-    <h3>6. Your consent and messaging compliance (TCPA)</h3>
+    <h3>5. Your consent and messaging compliance (TCPA)</h3>
     <p><strong>This is critical to lawful operation.</strong> The Service sends communications to your leads on your behalf and at your direction. You represent, warrant, and agree that:</p>
     <ul>
       <li>You have obtained and will keep records of all required consents — including prior express written consent where required under the Telephone Consumer Protection Act ("TCPA") and applicable state law — from each lead before submitting them for contact;</li>
@@ -105,34 +107,34 @@
     </ul>
     <p>You acknowledge that you, not the Company, are the party initiating communications to your leads and bear primary responsibility for consent and contact-law compliance. We provide compliance tooling (opt-in gating, opt-out handling, quiet-hours controls) but do not assume your legal obligations.</p>
 
-    <h3>7. Artificial intelligence and automated communications</h3>
+    <h3>6. Artificial intelligence and automated communications</h3>
     <p>The Service uses AI to generate communications and extract information. AI output may contain errors and does not constitute legal, financial, real estate, lending, or other professional advice. You are responsible for configuring guardrails, supervising communications sent on your behalf, and determining and meeting any disclosure obligations applicable to automated or AI communications in your jurisdiction.</p>
 
-    <h3>8. Data and intellectual property</h3>
+    <h3>7. Data and intellectual property</h3>
     <p>As between us, you own your data and grant us a license to host, process, and transmit it solely to provide the Service and as described in the Privacy Policy. We own all rights in the Service. Feedback you provide may be used without restriction.</p>
 
-    <h3>9. Disclaimers</h3>
+    <h3>8. Disclaimers</h3>
     <p class="legal-caps">THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTIES OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. WE DO NOT WARRANT THE SERVICE WILL BE UNINTERRUPTED OR ERROR-FREE, OR THAT IT WILL PRODUCE ANY PARTICULAR NUMBER OF LEADS, APPOINTMENTS, OR CLOSED TRANSACTIONS.</p>
 
-    <h3>10. Limitation of liability</h3>
+    <h3>9. Limitation of liability</h3>
     <p class="legal-caps">TO THE MAXIMUM EXTENT PERMITTED BY LAW, WE WILL NOT BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES, OR LOST PROFITS, REVENUES, OR DATA. OUR TOTAL AGGREGATE LIABILITY WILL NOT EXCEED THE AMOUNTS YOU PAID US IN THE TWELVE (12) MONTHS BEFORE THE EVENT GIVING RISE TO THE CLAIM.</p>
 
-    <h3>11. Indemnification</h3>
+    <h3>10. Indemnification</h3>
     <p>You will defend, indemnify, and hold harmless the Company from claims, damages, liabilities, penalties, and expenses (including reasonable attorneys' fees) arising from your use of the Service, your data, your communications with leads, your breach of these Terms, or your violation of any law — including the TCPA, CAN-SPAM, and state telemarketing laws — including claims arising from your failure to obtain or maintain valid consent for any lead contacted through the Service.</p>
 
-    <h3>12. Term and termination</h3>
-    <p>We may suspend or terminate access if you breach these Terms, create legal risk, or fail to pay. You may cancel at any time. Sections that by their nature should survive (including 6, 8, 9, 10, 11, 13) survive termination.</p>
+    <h3>11. Term and termination</h3>
+    <p>We may suspend or terminate access if you breach these Terms, create legal risk, or fail to pay. You may cancel at any time. Sections that by their nature should survive (including 5, 7, 8, 9, 10, 12) survive termination.</p>
 
-    <h3>13. Governing law and disputes</h3>
-    <p>These Terms are governed by the laws of the State of Texas, without regard to conflict-of-laws principles. </p>
+    <h3>12. Governing law and disputes</h3>
+    <p>These Terms are governed by the laws of the State of Texas, without regard to conflict-of-laws principles.</p>
 
-    <h3>14. Changes and contact</h3>
-    <p>We may modify the Service or these Terms and will provide notice of material changes. Questions: mcbrownmartinez@gmail.com, AppointmentTurns.com].</p>
+    <h3>13. Changes and contact</h3>
+    <p>We may modify the Service or these Terms and will provide notice of material changes. Questions: <a href="mailto:support@appointmentturn.com">support@appointmentturn.com</a>, appointmentturn.com.</p>
   </section>
 
   <section class="doc" id="privacy">
     <h2>Privacy Policy</h2>
-    <div class="updated">Last updated: June 5, 2026</div>
+    <div class="updated">Last updated: June 9, 2026</div>
 
     <h3>1. Who we are and our role</h3>
     <p>We provide software that real estate professionals ("Customers") use to respond to and qualify their leads. We process <strong>Customer information</strong> (about the businesses and people who subscribe) as a controller, and <strong>Lead information</strong> (about individuals whose details Customers submit so we can contact them) generally as a service provider/processor on the Customer's behalf. Leads with questions about how a specific business uses their information should contact that business directly.</p>
@@ -149,7 +151,10 @@
 
     <h3>4. SMS and text messaging</h3>
     <p>Messages are sent to individuals who provided their mobile number and consent to one of our Customers (a real estate professional), typically by submitting a property inquiry. Message frequency varies based on your interaction. <strong>Message and data rates may apply.</strong> Reply <strong>STOP</strong> to opt out and <strong>HELP</strong> for help.</p>
-    <p><strong>We do not sell your personal information, and we do not share mobile opt-in information, mobile phone numbers, or consent obtained for text messaging with any third party or affiliate for that third party's own marketing or promotional purposes.</strong> Mobile information is used only to deliver the messaging service and is shared only with the service providers needed to deliver those messages. No mobile opt-in data is shared with third parties for marketing under any circumstances.</p>
+
+    <div class="callout">
+      <strong>Mobile information protection:</strong> We do not sell your personal information, and we do not share mobile opt-in information, mobile phone numbers, or consent obtained for text messaging with any third party or affiliate for that third party's own marketing or promotional purposes. Mobile information is used only to deliver the messaging service and is shared only with the service providers needed to deliver those messages. No mobile opt-in data is shared with third parties for marketing under any circumstances.
+    </div>
 
     <h3>5. How we share information</h3>
     <ul>
@@ -163,30 +168,59 @@
     <p>Indicative periods: lead contact data up to 2 years from last interaction; conversation transcripts up to 1 year; opt-in/consent records for the subscription term plus an audit period; operational logs a short period (e.g., 30 days) with identifiers minimized.</p>
 
     <h3>7. Your rights</h3>
-    <p>Depending on where you live, you may have rights to access, correct, delete, or restrict use of your information and to opt out of certain processing (for example, under the California Consumer Privacy Act and similar laws). Contact mcbrownmartinez@gmail.com Because we process lead information on behalf of Customers, we may refer lead requests to the relevant Customer. You can opt out of texts any time by replying STOP.</p>
+    <p>Depending on where you live, you may have rights to access, correct, delete, or restrict use of your information and to opt out of certain processing (for example, under the California Consumer Privacy Act and similar laws). Contact <a href="mailto:support@appointmentturn.com">support@appointmentturn.com</a>. Because we process lead information on behalf of Customers, we may refer lead requests to the relevant Customer. You can opt out of texts any time by replying STOP.</p>
 
     <h3>8. Security, cookies, children, and changes</h3>
-    <p>We use encryption in transit and at rest, access controls, tenant isolation, and least-privilege permissions; no method is completely secure. Our websites may use cookies for functionality and analytics. The Service is not directed to anyone under 18. We may update this Policy and will post a new date and provide notice of material changes. Contact: mcbrownmartinez@gmail.com.</p>
+    <p>We use encryption in transit and at rest, access controls, tenant isolation, and least-privilege permissions; no method is completely secure. Our websites may use cookies for functionality and analytics. The Service is not directed to anyone under 18. We may update this Policy and will post a new date and provide notice of material changes. Contact: <a href="mailto:support@appointmentturn.com">support@appointmentturn.com</a>.</p>
   </section>
 
   <section class="doc" id="sms">
     <h2>SMS / Text Messaging Terms (A2P 10DLC)</h2>
-    <div class="updated">Last updated: June 5, 2026</div>
-    <ul>
-      <li><strong>Program.</strong> When you submit an inquiry to a real estate professional who uses AppointmentTurn, or otherwise provide your mobile number and consent, you may receive recurring text messages relating to your inquiry, including questions to understand your needs and scheduling information.</li>
-      <li><strong>Consent.</strong> By providing your mobile number and opting in, you consent to receive texts at that number from or on behalf of the relevant business through an automated system. Consent is not a condition of any purchase.</li>
-      <li><strong>Frequency.</strong> Message frequency varies based on your interaction.</li>
-      <li><strong>Rates.</strong> Message and data rates may apply.</li>
-      <li><strong>Opt out.</strong> Reply <strong>STOP</strong> at any time to cancel; you'll get a confirmation and no further messages unless you opt in again.</li>
-      <li><strong>Help.</strong> Reply <strong>HELP</strong> or contact mcbrownmartinez@gmail.com.</li>
-      <li><strong>Carriers</strong> are not liable for delayed or undelivered messages.</li>
-      <li><strong>Privacy.</strong> Information is handled per our Privacy Policy. We do not share or sell mobile opt-in information or consent with third parties for their marketing purposes.</li>
-    </ul>
+    <div class="updated">Last updated: June 9, 2026</div>
+
+    <table>
+      <tr>
+        <th>Disclosure</th>
+        <th>Details</th>
+      </tr>
+      <tr>
+        <td><strong>Program</strong></td>
+        <td>When you submit an inquiry to a real estate professional who uses AppointmentTurn, or otherwise provide your mobile number and consent, you may receive recurring text messages relating to your inquiry, including questions to understand your needs and scheduling information.</td>
+      </tr>
+      <tr>
+        <td><strong>Consent</strong></td>
+        <td>By providing your mobile number and opting in, you consent to receive texts at that number from or on behalf of the relevant business through an automated system. Consent is not a condition of any purchase.</td>
+      </tr>
+      <tr>
+        <td><strong>Frequency</strong></td>
+        <td>Message frequency varies based on your interaction.</td>
+      </tr>
+      <tr>
+        <td><strong>Cost</strong></td>
+        <td>Message and data rates may apply.</td>
+      </tr>
+      <tr>
+        <td><strong>Opt out</strong></td>
+        <td>Reply <strong>STOP</strong> at any time to cancel; you'll get a confirmation and no further messages unless you opt in again.</td>
+      </tr>
+      <tr>
+        <td><strong>Help</strong></td>
+        <td>Reply <strong>HELP</strong> or contact <a href="mailto:support@appointmentturn.com">support@appointmentturn.com</a>.</td>
+      </tr>
+      <tr>
+        <td><strong>Carriers</strong></td>
+        <td>Carriers are not liable for delayed or undelivered messages.</td>
+      </tr>
+      <tr>
+        <td><strong>Privacy</strong></td>
+        <td>Information is handled per our Privacy Policy. We do not share or sell mobile opt-in information or consent with third parties for their marketing purposes.</td>
+      </tr>
+    </table>
   </section>
 
 </main>
 
-<footer><div class="wrap">© <span id="yr"></span> AppointmentTurn. Template — replace placeholders and obtain legal review before publishing.</div></footer>
+<footer><div class="wrap">© <span id="yr"></span> AppointmentTurn</div></footer>
 <script>document.getElementById('yr').textContent=new Date().getFullYear();</script>
 </body>
 </html>
