@@ -101,9 +101,9 @@ resource "aws_iam_role_policy" "ai" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "SQSReadLeadQueue"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "SQSReadLeadQueue"
+        Effect = "Allow"
+        Action = [
           "sqs:ReceiveMessage",
           "sqs:DeleteMessage",
           "sqs:GetQueueAttributes"
@@ -112,9 +112,9 @@ resource "aws_iam_role_policy" "ai" {
         Resource = [aws_sqs_queue.lead_queue.arn]
       },
       {
-        Sid    = "DynamoConvAndLead"
-        Effect = "Allow"
-        Action = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"]
+        Sid      = "DynamoConvAndLead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
       },
       {
@@ -172,9 +172,9 @@ resource "aws_iam_role_policy" "routing" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "DynamoAgentQueue"
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+        Sid      = "DynamoAgentQueue"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
         Resource = local.table_arn
       },
       {
@@ -184,9 +184,9 @@ resource "aws_iam_role_policy" "routing" {
         Resource = aws_sqs_queue.escalation_queue.arn
       },
       {
-        Sid      = "Secrets"
-        Effect   = "Allow"
-        Action   = "secretsmanager:GetSecretValue"
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
         Resource = [
           aws_secretsmanager_secret.twilio.arn,
           aws_secretsmanager_secret.jwt_signing.arn,
@@ -222,15 +222,15 @@ resource "aws_iam_role_policy" "escalation" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "DynamoLeadAgentLPP"
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Sid      = "DynamoLeadAgentLPP"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
         Resource = local.table_arn
       },
       {
-        Sid    = "SQSConsume"
-        Effect = "Allow"
-        Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Sid      = "SQSConsume"
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
         Resource = aws_sqs_queue.escalation_queue.arn
       },
       {
@@ -317,9 +317,9 @@ resource "aws_iam_role_policy" "dashboard" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "AssumeTenanScopedRole"
-        Effect = "Allow"
-        Action = ["sts:AssumeRole", "sts:TagSession"]
+        Sid      = "AssumeTenanScopedRole"
+        Effect   = "Allow"
+        Action   = ["sts:AssumeRole", "sts:TagSession"]
         Resource = aws_iam_role.tenant_data.arn
       },
       {
@@ -364,25 +364,25 @@ resource "aws_iam_role" "checkout" {
 }
 
 resource "aws_iam_role_policy" "checkout" {
-  name   = "checkout-lambda-policy"
-  role   = aws_iam_role.checkout.id
+  name = "checkout-lambda-policy"
+  role = aws_iam_role.checkout.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "AllowSecretsManagerAccess"
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue"]
+        Sid    = "AllowSecretsManagerAccess"
+        Effect = "Allow"
+        Action = ["secretsmanager:GetSecretValue"]
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
           "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:leadpulse/stripe/prices-*"
         ]
       },
       {
-        Sid      = "AllowCloudWatchLogsAccess"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "AllowCloudWatchLogsAccess"
+        Effect = "Allow"
+        Action = [
           "logs:CreateLogGroup",
           "logs:CreateLogStream",
           "logs:PutLogEvents"
@@ -401,9 +401,9 @@ resource "aws_iam_role_policy" "tenant_data" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "TenantScopedRead"
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:Query"]
+        Sid      = "TenantScopedRead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
         Condition = {
           "ForAllValues:StringLike" = {
@@ -443,9 +443,9 @@ resource "aws_iam_role_policy" "stripe_webhook" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "DynamoSubscriptionUpdate"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "DynamoSubscriptionUpdate"
+        Effect = "Allow"
+        Action = [
           "dynamodb:PutItem",
           "dynamodb:UpdateItem"
         ]
@@ -487,9 +487,9 @@ resource "aws_iam_role_policy" "nurture" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "DynamoNurtureAndConv"
-        Effect = "Allow"
-        Action = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Sid      = "DynamoNurtureAndConv"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:PutItem"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
       },
       {
@@ -551,7 +551,7 @@ resource "aws_iam_role_policy" "authorizer" {
       Effect   = "Allow"
       Action   = "secretsmanager:GetSecretValue"
       Resource = aws_secretsmanager_secret.cognito.arn
-    }, {
+      }, {
       Sid      = "KMS"
       Effect   = "Allow"
       Action   = ["kms:Decrypt", "kms:DescribeKey"]

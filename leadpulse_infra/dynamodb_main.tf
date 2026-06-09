@@ -18,11 +18,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 resource "aws_dynamodb_table" "main" {
-  name         = "${local.prefix}-master"
+  name                        = "${local.prefix}-master"
   deletion_protection_enabled = true
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK"
-  range_key    = "SK"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "PK"
+  range_key                   = "SK"
 
   # Base keys
   attribute {

@@ -14,10 +14,10 @@
 # Email is the partition key: one record per contact, perfect for an email CMS.
 
 resource "aws_dynamodb_table" "waitlist" {
-  name           = "${local.prefix}-waitlist"
+  name                        = "${local.prefix}-waitlist"
   deletion_protection_enabled = true
-  billing_mode   = "PAY_PER_REQUEST"
-  hash_key       = "email"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "email"
 
   # The main schema
   attribute {
@@ -36,10 +36,10 @@ resource "aws_dynamodb_table" "waitlist" {
   }
 
   global_secondary_index {
-    name               = "by-created"
-    hash_key           = "gsi_all"
-    range_key          = "created_at"
-    projection_type    = "ALL"
+    name            = "by-created"
+    hash_key        = "gsi_all"
+    range_key       = "created_at"
+    projection_type = "ALL"
   }
 
   point_in_time_recovery {
