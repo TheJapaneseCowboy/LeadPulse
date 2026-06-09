@@ -177,7 +177,7 @@ resource "aws_cloudwatch_metric_alarm" "cognito_auth_fail" {
   alarm_description   = "Cognito ${each.key} pool: high failed authentication rate. Possible brute force."
   treat_missing_data  = "notBreaching"
   dimensions = {
-    UserPool     = each.value
+    UserPool       = each.value
     UserPoolClient = each.key == "brokers" ? aws_cognito_user_pool_client.broker_dashboard.id : aws_cognito_user_pool_client.agent_dashboard.id
   }
   alarm_actions = [aws_sns_topic.alerts.arn]

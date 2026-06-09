@@ -100,7 +100,7 @@ output "kms_key_alias" {
 # ── SES DKIM records ──────────────────────────────────────────────────────────
 output "ses_dkim_cnames" {
   description = "Add these CNAME records to your DNS to verify SES domain and enable DKIM signing."
-  value       = local.ses_enabled ? [
+  value = local.ses_enabled ? [
     for token in aws_ses_domain_dkim.main[0].dkim_tokens :
     "${token}._domainkey.${var.ses_domain} → ${token}.dkim.amazonses.com"
   ] : []

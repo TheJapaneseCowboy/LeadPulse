@@ -5,18 +5,18 @@
 
 locals {
   functions = {
-    ingest         = { role = aws_iam_role.ingest.arn,         timeout = 15,  memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
-    ai             = { role = aws_iam_role.ai.arn,             timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
-    routing        = { role = aws_iam_role.routing.arn,        timeout = 30,  memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
-    escalation     = { role = aws_iam_role.escalation.arn,     timeout = 30,  memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
-    crm_sync       = { role = aws_iam_role.crm_sync.arn,       timeout = 60,  memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
-    dashboard      = { role = aws_iam_role.dashboard.arn,      timeout = 30,  memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
-    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15,  memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB." }
-    nurture        = { role = aws_iam_role.nurture.arn,        timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
-    pretoken       = { role = aws_iam_role.pretoken.arn,       timeout = 5,   memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
-    authorizer     = { role = aws_iam_role.authorizer.arn,     timeout = 10,  memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
-    waitlist       = { role = aws_iam_role.waitlist.arn,       timeout = 10,  memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name }}
-    checkout       = { role = aws_iam_role.checkout.arn,       timeout = 15,  memory = 256, description = "Creates Stripe Checkout sessions"} 
+    ingest         = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
+    ai             = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
+    routing        = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
+    escalation     = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
+    crm_sync       = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
+    dashboard      = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
+    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB." }
+    nurture        = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
+    pretoken       = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
+    authorizer     = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
+    waitlist       = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name } }
+    checkout       = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
   }
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.
@@ -65,7 +65,7 @@ data "archive_file" "fn" {
   type        = "zip"
   source_dir  = "${path.module}/lambda_src/${each.key}"
   output_path = "${path.module}/.build/${each.key}.zip"
-  
+
   depends_on = [null_resource.install_dependencies]
 }
 
@@ -86,7 +86,7 @@ resource "aws_lambda_function" "fn" {
     # This merges common variables AND the Account ID, 
     # then adds any function-specific overrides (like waitlist table).
     variables = merge(
-      local.common_env, 
+      local.common_env,
       { AWS_ACCOUNT_ID = data.aws_caller_identity.current.account_id },
       try(each.value.env, {})
     )
@@ -116,8 +116,8 @@ resource "aws_lambda_event_source_mapping" "ai_sqs" {
 
 # ── Escalation Lambda reads from the escalation queue ────────────────────────
 resource "aws_lambda_event_source_mapping" "escalation_sqs" {
-  event_source_arn                   = aws_sqs_queue.escalation_queue.arn
-  function_name                      = aws_lambda_function.fn["escalation"].arn
-  batch_size                         = 1 # process one escalation at a time
-  function_response_types            = ["ReportBatchItemFailures"]
+  event_source_arn        = aws_sqs_queue.escalation_queue.arn
+  function_name           = aws_lambda_function.fn["escalation"].arn
+  batch_size              = 1 # process one escalation at a time
+  function_response_types = ["ReportBatchItemFailures"]
 }

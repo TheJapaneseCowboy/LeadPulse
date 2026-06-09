@@ -46,8 +46,8 @@ resource "aws_cloudwatch_log_group" "apigw" {
 
 # ── Custom Domain & API Mapping ──────────────────────────────────────────────
 data "aws_acm_certificate" "api_cert" {
-  domain   = "appointmentturn.com"
-  statuses = ["ISSUED"]
+  domain      = "appointmentturn.com"
+  statuses    = ["ISSUED"]
   most_recent = true
 }
 

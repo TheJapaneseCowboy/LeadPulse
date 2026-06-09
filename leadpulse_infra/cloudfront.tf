@@ -50,7 +50,7 @@ resource "aws_cloudfront_function" "legal_redirect" {
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
   default_root_object = "index.html"
-  price_class         = "PriceClass_100"  # US, EU, Asia, Australia
+  price_class         = "PriceClass_100" # US, EU, Asia, Australia
 
   origin {
     domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
@@ -67,7 +67,7 @@ resource "aws_cloudfront_distribution" "site" {
 
   default_cache_behavior {
     target_origin_id       = "s3-site"
-    viewer_protocol_policy = "redirect-to-https"  # Force HTTPS
+    viewer_protocol_policy = "redirect-to-https" # Force HTTPS
     allowed_methods        = ["GET", "HEAD"]
     cached_methods         = ["GET", "HEAD"]
     compress               = true

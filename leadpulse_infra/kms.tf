@@ -45,14 +45,14 @@ data "aws_iam_policy_document" "kms_policy" {
     }
   }
 
-# FOR FUTURE TO ENALBE ALL leadpulse-dev- Lambdas
+  # FOR FUTURE TO ENALBE ALL leadpulse-dev- Lambdas
   statement {
-    sid       = "AllowAllProjectLambdasKMS"
-    actions   = [
+    sid = "AllowAllProjectLambdasKMS"
+    actions = [
       "kms:Decrypt",
       "kms:GenerateDataKey"
     ]
-    resources = ["*"] 
+    resources = ["*"]
     principals {
       type        = "AWS"
       identifiers = ["*"] # This looks scary, but the condition below locks it down
@@ -61,7 +61,7 @@ data "aws_iam_policy_document" "kms_policy" {
       test     = "StringLike"
       variable = "aws:PrincipalArn"
       # This allows ANY role in your account that starts with your project prefix!
-      values  = ["arn:aws:iam::${local.account_id}:role/${local.prefix}-*", 
+      values = ["arn:aws:iam::${local.account_id}:role/${local.prefix}-*",
       "arn:aws:sts::${local.account_id}:assumed-role/${local.prefix}-*/*"]
     }
   }

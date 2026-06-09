@@ -8,7 +8,7 @@
 
 locals {
   secret_defaults = {
-    kms_key_id          = aws_kms_key.main.arn
+    kms_key_id           = aws_kms_key.main.arn
     recovery_window_days = 30
   }
 }
@@ -104,12 +104,12 @@ resource "aws_secretsmanager_secret" "cognito" {
 resource "aws_secretsmanager_secret_version" "cognito" {
   secret_id = aws_secretsmanager_secret.cognito.id
   secret_string = jsonencode({
-    broker_pool_id     = aws_cognito_user_pool.brokers.id
-    broker_client_id   = aws_cognito_user_pool_client.broker_dashboard.id
-    broker_issuer      = local.broker_issuer
-    agent_pool_id      = aws_cognito_user_pool.agents.id
-    agent_client_id    = aws_cognito_user_pool_client.agent_dashboard.id
-    agent_issuer       = local.agent_issuer
+    broker_pool_id   = aws_cognito_user_pool.brokers.id
+    broker_client_id = aws_cognito_user_pool_client.broker_dashboard.id
+    broker_issuer    = local.broker_issuer
+    agent_pool_id    = aws_cognito_user_pool.agents.id
+    agent_client_id  = aws_cognito_user_pool_client.agent_dashboard.id
+    agent_issuer     = local.agent_issuer
   })
   # Terraform auto-updates this when pool IDs change (IDs are not secrets).
 }
