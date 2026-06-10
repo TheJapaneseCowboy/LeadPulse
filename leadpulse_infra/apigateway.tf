@@ -7,7 +7,7 @@ resource "aws_apigatewayv2_api" "main" {
   protocol_type = "HTTP"
   description   = "LeadPulse AI — webhook receiver + dashboard data API."
   cors_configuration {
-    allow_origins = ["https://appointmentturn.com", "https://www.appointmentturn.com"]
+    allow_origins = ["https://appointmentturn.com", "https://www.appointmentturn.com", "https://app.appointmentturn.com"]
     allow_methods = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
     allow_headers = ["content-type", "authorization"]
   }
@@ -199,7 +199,8 @@ resource "aws_apigatewayv2_route" "fub_api_key_store" {
   api_id           = aws_apigatewayv2_api.main.id
   route_key        = "POST /v1/integrations/fub/api-key"
   target           = "integrations/${aws_apigatewayv2_integration.fub_api_key_store.id}"
-  authorization_type = "AWS_IAM"  # Requires valid JWT from authorizer
+  authorization_type = "CUSTOM"
+  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
 }
 
 resource "aws_apigatewayv2_integration" "fub_api_key_store" {
@@ -208,12 +209,37 @@ resource "aws_apigatewayv2_integration" "fub_api_key_store" {
   integration_method = "POST"
   integration_uri    = aws_lambda_function.fn["fub_api_key_store"].invoke_arn
   payload_format_version = "2.0"
+  timeout_milliseconds = 10000
 }
 
 resource "aws_lambda_permission" "apigateway_fub_api_key_store" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fn["fub_api_key_store"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+resource "aws_apigatewayv2_integration" "fub_oauth_callback" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.fn["fub_oauth_callback"].invoke_arn
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 15000   # correct attribute name (NOT timeout_in_millis)
+}
+
+resource "aws_apigatewayv2_route" "fub_oauth_callback" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "GET /v1/crm/fub/oauth/redirect"
+  target    = "integrations/${aws_apigatewayv2_integration.fub_oauth_callback.id}"
+  # No authorization_type → public route (FUB calls it via browser redirect).
+}
+
+resource "aws_lambda_permission" "apigw_fub_oauth_callback" {
+  statement_id  = "AllowAPIGWInvoke-fub_oauth_callback"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["fub_oauth_callback"].function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
 }

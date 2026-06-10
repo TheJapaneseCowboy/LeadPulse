@@ -53,7 +53,7 @@ async function triggerFubSetupEmail(teamId, userEmail, userName) {
     const lambdaClient = new LambdaClient({});
     await lambdaClient.send(
       new InvokeCommand({
-        FunctionName: `${process.env.FUNCTION_PREFIX || 'leadpulse-dev'}-fub_api_setup`,
+        FunctionName: `${process.env.FUNCTION_PREFIX || 'leadpulse-dev'}-fub_oauth_init`,
         InvocationType: 'Event',
         Payload: JSON.stringify({
           team_id: teamId,
@@ -174,7 +174,7 @@ export const handler = async (event) => {
         console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
       }
 
-      await triggerFubSetupEmail(teamId, userEmail, userName);
+      await triggerFubOnboardingEmail(teamId, userEmail, userName);
       return { statusCode: 200, body: 'provisioned' };
     }
 

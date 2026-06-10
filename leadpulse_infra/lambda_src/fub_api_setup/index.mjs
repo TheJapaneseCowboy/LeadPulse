@@ -1,3 +1,4 @@
+//TODO: NOT USED NOW - OAUTH takes priority. Needs to add this as fallback method. 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 

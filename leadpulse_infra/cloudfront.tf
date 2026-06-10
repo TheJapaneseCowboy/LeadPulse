@@ -61,8 +61,6 @@ resource "aws_cloudfront_distribution" "site" {
   aliases = [
     "appointmentturn.com",
     "www.appointmentturn.com",
-    "app.appointmentturn.com",
-    "api.appointmentturn.com",
   ]
 
   default_cache_behavior {

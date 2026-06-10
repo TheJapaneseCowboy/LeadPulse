@@ -23,7 +23,7 @@ resource "aws_dynamodb_table" "main" {
   billing_mode                = "PAY_PER_REQUEST"
   hash_key                    = "PK"
   range_key                   = "SK"
-
+  
   # Base keys
   attribute {
     name = "PK"

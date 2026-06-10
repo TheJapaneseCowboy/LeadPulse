@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Follow Up Boss — AppointmentTurn</title>
+<meta name="robots" content="noindex, nofollow" />
+<meta name="theme-color" content="#15161b" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --ink:#15161b; --ink-faint:#8a8b92; --cream:#f7f5f1;
+    --line:#2a2b33; --orange:#ff5a2c; --green:#1faa59; --red:#e04b4b;
+    --card:#1b1c23; --card-line:#2c2d36; --r:14px; --maxw:680px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,sans-serif;background:var(--ink);color:var(--cream);-webkit-font-smoothing:antialiased;min-height:100vh}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+  h1,h2{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;letter-spacing:-.02em}
+  a{color:var(--orange)}
+
+  header{border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .logo{display:flex;align-items:center;gap:9px;font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:19px;color:var(--cream);text-decoration:none}
+  .logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+  .back{color:var(--ink-faint);text-decoration:none;font-size:14.5px}
+
+  main{padding:48px 0 80px}
+  .crumb{font-size:13.5px;color:var(--ink-faint);margin-bottom:18px}
+  h1{font-size:28px;margin-bottom:8px}
+  .sub{color:var(--ink-faint);font-size:15.5px;margin-bottom:32px}
+
+  .card{background:var(--card);border:1px solid var(--card-line);border-radius:var(--r);padding:28px;margin-bottom:22px}
+  .card h2{font-size:18px;margin-bottom:14px}
+
+  .field{margin-bottom:18px}
+  label{display:block;font-size:14px;font-weight:600;margin-bottom:7px}
+  input[type=text]{width:100%;background:var(--ink);border:1px solid var(--card-line);border-radius:10px;padding:13px 15px;color:var(--cream);font-size:15px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  input[type=text]:focus{outline:none;border-color:var(--orange)}
+  .hint{font-size:13px;color:var(--ink-faint);margin-top:7px}
+
+  .btn{display:inline-block;font-weight:700;font-size:15px;padding:13px 26px;border-radius:10px;text-decoration:none;cursor:pointer;border:none;color:#fff;background:var(--orange)}
+  .btn:disabled{opacity:.55;cursor:not-allowed}
+
+  .msg{font-size:14.5px;margin-top:16px;padding:12px 15px;border-radius:10px;display:none}
+  .msg.show{display:block}
+  .msg.ok{background:rgba(31,170,89,.12);border:1px solid rgba(31,170,89,.3);color:#9fe7bd}
+  .msg.err{background:rgba(224,75,75,.12);border:1px solid rgba(224,75,75,.3);color:#f1bcbc}
+
+  .alt{font-size:14px;color:var(--ink-faint)}
+  footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px;text-align:center}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a href="/dashboard" class="logo"><span class="dot"></span>AppointmentTurn</a>
+    <a href="/dashboard" class="back">← Dashboard</a>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <div class="crumb">Dashboard › Integrations › Follow Up Boss</div>
+    <h1>Follow Up Boss</h1>
+    <p class="sub">Connect with an API key. Prefer one click? Use the <b>Connect Follow Up Boss</b> link in your welcome email instead.</p>
+
+    <div class="card">
+      <h2>Enter your API key</h2>
+      <div class="field">
+        <label for="key">Follow Up Boss API key</label>
+        <input type="text" id="key" placeholder="fka_..." autocomplete="off" spellcheck="false" />
+        <div class="hint">Find it in Follow Up Boss under <b>Admin → API</b>. Need help? See the
+          <a href="https://appointmentturn.com/tutorials/fub-api-key.html" target="_blank" rel="noopener">step-by-step tutorial</a>.</div>
+      </div>
+      <button class="btn" id="save">Connect</button>
+      <div class="msg" id="msg"></div>
+    </div>
+
+    <p class="alt">We verify the key with Follow Up Boss before saving it. Your key is stored
+      encrypted and is never shown again.</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">© <span id="yr"></span> AppointmentTurn · support@appointmentturn.com</div>
+</footer>
+
+<script>
+  document.getElementById('yr').textContent = new Date().getFullYear();
+
+  const API_BASE = 'https://api.appointmentturn.com';
+  const keyInput = document.getElementById('key');
+  const saveBtn  = document.getElementById('save');
+  const msg      = document.getElementById('msg');
+
+  function show(kind, text){
+    msg.className = 'msg show ' + kind;
+    msg.textContent = text;
+  }
+
+  // The dashboard authenticates via Cognito. The access token (JWT) must be
+  // available to call the protected endpoint. This page expects it in
+  // sessionStorage under 'at_access_token', set by the login flow.
+  // (Login/Cognito wiring is a separate task — see ENGINEERING_SPEC §Auth.)
+  function getToken(){
+    return sessionStorage.getItem('at_access_token');
+  }
+
+  saveBtn.addEventListener('click', async () => {
+    const api_key = keyInput.value.trim();
+    if (!api_key.startsWith('fka_')) {
+      return show('err', 'That doesn\u2019t look like a Follow Up Boss key. It should start with fka_.');
+    }
+
+    const token = getToken();
+    if (!token) {
+      return show('err', 'Your session has expired. Please log in again to connect Follow Up Boss.');
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Connecting\u2026';
+    msg.className = 'msg';
+
+    try {
+      const res = await fetch(`${API_BASE}/v1/integrations/fub/api-key`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({ api_key }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        show('ok', 'Follow Up Boss connected. Redirecting to your dashboard\u2026');
+        keyInput.value = '';
+        setTimeout(() => { window.location.href = '/dashboard?fub_connected=true'; }, 1400);
+      } else {
+        show('err', data.error || 'Could not connect. Please check the key and try again.');
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Connect';
+      }
+    } catch (e) {
+      show('err', 'Network error. Please try again.');
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Connect';
+    }
+  });
+</script>
+
+</body>
+</html>

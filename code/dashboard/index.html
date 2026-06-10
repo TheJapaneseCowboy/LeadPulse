@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dashboard — AppointmentTurn</title>
+<meta name="robots" content="noindex, nofollow" />
+<meta name="theme-color" content="#15161b" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --ink:#15161b; --ink-2:#1f2027; --ink-faint:#8a8b92;
+    --cream:#f7f5f1; --cream-2:#efece6; --line:#2a2b33;
+    --orange:#ff5a2c; --green:#1faa59; --red:#e04b4b;
+    --card:#1b1c23; --card-line:#2c2d36;
+    --r:14px; --maxw:1080px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    background:var(--ink); color:var(--cream); min-height:100vh;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+  h1,h2,h3{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;letter-spacing:-.02em;line-height:1.1}
+
+  /* Header */
+  header{border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(21,22,27,.86);backdrop-filter:blur(10px);z-index:10}
+  .nav{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .logo{display:flex;align-items:center;gap:9px;font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:19px;color:var(--cream);text-decoration:none}
+  .logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+  .nav-right{display:flex;align-items:center;gap:18px;font-size:14.5px}
+  .nav-right a{color:var(--ink-faint);text-decoration:none}
+  .nav-right a:hover{color:var(--cream)}
+
+  /* Layout */
+  main{padding:48px 0 80px}
+  .page-head{margin-bottom:28px}
+  .page-head h1{font-size:30px;margin-bottom:6px}
+  .page-head p{color:var(--ink-faint);font-size:15.5px}
+
+  /* Status banner */
+  .banner{border-radius:var(--r);padding:18px 22px;margin-bottom:28px;display:flex;align-items:center;gap:14px;font-size:15px;font-weight:500;border:1px solid transparent}
+  .banner .ico{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;font-weight:800}
+  .banner.ok{background:rgba(31,170,89,.10);border-color:rgba(31,170,89,.30);color:#bdf0d2}
+  .banner.ok .ico{background:var(--green);color:#fff}
+  .banner.err{background:rgba(224,75,75,.10);border-color:rgba(224,75,75,.30);color:#f3c4c4}
+  .banner.err .ico{background:var(--red);color:#fff}
+  .banner.hidden{display:none}
+
+  /* Cards */
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+  .card{background:var(--card);border:1px solid var(--card-line);border-radius:var(--r);padding:24px}
+  .card h3{font-size:17px;margin-bottom:6px;display:flex;align-items:center;gap:9px}
+  .card p{color:var(--ink-faint);font-size:14px;line-height:1.55;margin-bottom:16px}
+  .chip{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;letter-spacing:.02em}
+  .chip.connected{background:rgba(31,170,89,.16);color:#7fe0a6}
+  .chip.pending{background:rgba(255,90,44,.16);color:#ffb59c}
+
+  .btn{display:inline-block;font-weight:700;font-size:14.5px;padding:11px 20px;border-radius:10px;text-decoration:none;cursor:pointer;border:none;transition:transform .06s ease}
+  .btn:active{transform:translateY(1px)}
+  .btn-primary{background:var(--orange);color:#fff}
+  .btn-ghost{background:transparent;color:var(--cream);border:1px solid var(--card-line)}
+
+  footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px}
+  .foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+
+  @media(max-width:560px){.page-head h1{font-size:25px}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a href="/dashboard" class="logo"><span class="dot"></span>AppointmentTurn</a>
+    <div class="nav-right">
+      <a href="/dashboard/integrations">Integrations</a>
+      <a href="https://appointmentturn.com" target="_blank" rel="noopener">Help</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <!-- Dynamic status banner (set by JS from the OAuth redirect query) -->
+    <div class="banner hidden" id="banner">
+      <div class="ico" id="banner-ico">✓</div>
+      <div id="banner-msg"></div>
+    </div>
+
+    <div class="page-head">
+      <h1>Welcome to AppointmentTurn</h1>
+      <p>Your account is live. Connect your CRM to start turning leads into booked appointments.</p>
+    </div>
+
+    <div class="grid">
+      <!-- FUB card -->
+      <div class="card">
+        <h3>Follow Up Boss
+          <span class="chip pending" id="fub-chip">Not connected</span>
+        </h3>
+        <p>Sync leads and book appointments automatically into your Follow Up Boss account.</p>
+        <a class="btn btn-primary" id="fub-action" href="/dashboard/integrations/fub.html">Connect</a>
+      </div>
+
+      <!-- Placeholder for future integrations -->
+      <div class="card">
+        <h3>Twilio SMS <span class="chip pending">Setup</span></h3>
+        <p>Your dedicated number for instant lead conversations. Configured during onboarding.</p>
+        <a class="btn btn-ghost" href="mailto:support@appointmentturn.com">Contact setup</a>
+      </div>
+
+      <div class="card">
+        <h3>Calendar <span class="chip pending">Setup</span></h3>
+        <p>Connect Cal.com so the AI books showings directly onto your calendar.</p>
+        <a class="btn btn-ghost" href="mailto:support@appointmentturn.com">Contact setup</a>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>© <span id="yr"></span> AppointmentTurn. All rights reserved.</span>
+    <span>support@appointmentturn.com</span>
+  </div>
+</footer>
+
+<script>
+  document.getElementById('yr').textContent = new Date().getFullYear();
+
+  // Parse OAuth redirect result from the query string.
+  const q = new URLSearchParams(window.location.search);
+  const connected = q.get('fub_connected');
+  const err = q.get('fub_error');
+
+  const banner    = document.getElementById('banner');
+  const bannerIco = document.getElementById('banner-ico');
+  const bannerMsg = document.getElementById('banner-msg');
+  const chip      = document.getElementById('fub-chip');
+  const action    = document.getElementById('fub-action');
+
+  const ERR_COPY = {
+    denied:         "You declined the Follow Up Boss connection. You can try again anytime.",
+    invalid_state:  "That connection link was invalid or already used. Please start again from your welcome email.",
+    expired_state:  "That connection link expired. Request a fresh link or use the API-key method.",
+    missing_params: "Something went wrong with the connection. Please try again.",
+    token_exchange: "Follow Up Boss could not complete the connection. Please try again or use the API-key method.",
+    server_error:   "An unexpected error occurred. Please try again, or contact support@appointmentturn.com.",
+  };
+
+  if (connected === 'true') {
+    banner.classList.remove('hidden');
+    banner.classList.add('ok');
+    bannerIco.textContent = '✓';
+    bannerMsg.innerHTML = '<strong>Follow Up Boss connected.</strong> Incoming leads will now sync automatically.';
+    chip.className = 'chip connected';
+    chip.textContent = 'Connected';
+    action.textContent = 'Manage';
+    action.className = 'btn btn-ghost';
+  } else if (err) {
+    banner.classList.remove('hidden');
+    banner.classList.add('err');
+    bannerIco.textContent = '!';
+    bannerMsg.innerHTML = '<strong>Connection not completed.</strong> ' +
+      (ERR_COPY[err] || 'Please try again.');
+  }
+
+  // Clean the query string so a refresh doesn't replay the banner.
+  if (connected || err) {
+    window.history.replaceState({}, document.title, '/dashboard');
+  }
+</script>
+
+</body>
+</html>

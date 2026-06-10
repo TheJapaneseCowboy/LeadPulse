@@ -1,0 +1,11 @@
+{
+  "name": "leadpulse-fub_oauth_callback",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "index.handler",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.600.0",
+    "@aws-sdk/client-secrets-manager": "^3.600.0"
+  }
+}

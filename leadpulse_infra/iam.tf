@@ -273,7 +273,7 @@ resource "aws_iam_role_policy" "crm_sync" {
       {
         Sid      = "DynamoReadAndSyncLog"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = local.table_arn
       },
       {
@@ -476,7 +476,8 @@ resource "aws_iam_role_policy" "stripe_webhook_invoke_lambda" {
       {
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
-        Resource = aws_lambda_function.fn["fub_api_setup"].arn
+#       Resource = aws_lambda_function.fn["fub_api_setup"].arn
+        Resource = aws_lambda_function.fn["fub_oauth_init"].arn
       }
     ]
   })
@@ -670,6 +671,94 @@ resource "aws_iam_role_policy" "fub_api_key_store" {
           "dynamodb:UpdateItem",
         ]
         Resource = aws_dynamodb_table.main.arn
+      },
+    ]
+  })
+}
+
+# ── FUB OAuth Init Role ────────────────────────────────────────────────────────
+#  Needs: PutItem (STATE#<state>), GetSecretValue (client_id), KMS decrypt,
+#  SES SendEmail. No UpdateItem — it never touches TEAM METADATA.
+resource "aws_iam_role" "fub_oauth_init" {
+  name               = "${local.prefix}-fub-oauth-init"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "fub_oauth_init_basic" {
+  role       = aws_iam_role.fub_oauth_init.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "fub_oauth_init" {
+  name = "${local.prefix}-fub-oauth-init-policy"
+  role = aws_iam_role.fub_oauth_init.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoPutState"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid      = "ReadFubSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.crm_fub.arn
+      },
+      {
+        Sid      = "SendEmail"
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+        Resource = "*"
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ── FUB OAuth Callback Role ──────────────────────────────────────────────────
+#  Needs: GetItem (STATE lookup), UpdateItem (write TEAM tokens),
+#  DeleteItem (consume STATE), GetSecretValue (client_id+secret), KMS.
+resource "aws_iam_role" "fub_oauth_callback" {
+  name               = "${local.prefix}-fub-oauth-callback"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "fub_oauth_callback_basic" {
+  role       = aws_iam_role.fub_oauth_callback.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "fub_oauth_callback" {
+  name = "${local.prefix}-fub-oauth-callback-policy"
+  role = aws_iam_role.fub_oauth_callback.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoStateAndTokens"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid      = "ReadFubSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.crm_fub.arn
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
       },
     ]
   })
