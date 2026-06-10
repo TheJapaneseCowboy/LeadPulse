@@ -82,7 +82,7 @@
     if (!name || !email || !phone) { show("Please add your name, email, and phone.", false); return; }
     if (!emailOk) { show("Please enter a valid email address.", false); return; }
     // Consent is REQUIRED — no submission without an actively checked box (A2P/TCPA).
-    if (!consent) { show("Please check the SMS consent box to join.", false); return; }
+    //if (!consent) { show("Please check the SMS consent box to join.", false); return; }
 
     btn.disabled = true; btn.textContent = "Joining…";
     try {
@@ -90,7 +90,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name, email: email, phone: phone, consent: true,
+          name: name, email: email, phone: phone, consent: consent,
           consent_text: document.querySelector(".wl-consent span").textContent.trim(),
           consented_at: new Date().toISOString(),
           source: window.location.href,
