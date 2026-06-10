@@ -47,6 +47,8 @@ export const handler = async (event) => {
   try {
     const body = JSON.parse(event.body);
     const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"
+    const user_name = body.user_name || '';
+    const user_email = body.user_email;
 
     if (!PLAN_PRICE_KEYS[plan])
       return { statusCode: 400, body: JSON.stringify({ error: `Unknown plan: ${plan}` }) };
@@ -80,8 +82,6 @@ export const handler = async (event) => {
         metadata: {
           team_id: teamId,
           plan: plan,
-          user_name: "Appointment Peter",
-          user_email: "support@appointmentturn.com",
           max_agents: String(PLAN_MAX_AGENTS[plan]),
         },
       },

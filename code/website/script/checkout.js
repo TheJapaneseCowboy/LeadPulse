@@ -19,8 +19,9 @@
       if (data && data.url) { window.location.href = data.url; return; }
       throw new Error("no url");
     } catch (err) {
-      // Graceful fallback so buttons still work before the backend is live
-      window.location.href = APP_BASE + "/signup?plan=" + encodeURIComponent(plan);
+console.error("[checkout]", err);
+      alert("Checkout could not start. Please try again or contact support@appointmentturn.com");
+      console.error(err);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = original; }
     }

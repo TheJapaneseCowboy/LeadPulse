@@ -163,8 +163,11 @@ export const handler = async (event) => {
     if (stripeEvent.type === 'checkout.session.completed') {
       const session   = stripeEvent.data.object;
       const teamId    = session.metadata?.team_id;
-      const userEmail = session.customer_email || session.metadata?.user_email;
-      const userName  = session.metadata?.user_name || 'User';
+      await triggerFubSetupEmail(
+        teamId,
+        session.customer_details?.email,
+        session.customer_details?.name
+      );
 
       console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
 
