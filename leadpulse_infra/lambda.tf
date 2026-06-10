@@ -1,7 +1,4 @@
-# ─────────────────────────────────────────────────────────────────────────────
-# Lambda — 10 functions, each with its own execution role (iam.tf).
-# Source code lives under lambda_src/<name>/index.mjs and is zipped at plan time.
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 locals {
   functions = {
@@ -11,12 +8,15 @@ locals {
     escalation     = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync       = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
     dashboard      = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
-    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB." }
+    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
     nurture        = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken       = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer     = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
     waitlist       = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name } }
     checkout       = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
+    fub_api_setup = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
+    fub_api_key_store = { role = aws_iam_role.fub_api_key_store.arn, timeout = 10, memory = 256, description = "Dashboard endpoint: store FUB API key in DynamoDB", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
+
   }
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.

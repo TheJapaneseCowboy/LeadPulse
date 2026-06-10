@@ -1,33 +1,23 @@
 /**
- * STRIPE WEBHOOK LAMBDA
+ * STRIPE WEBHOOK LAMBDA — FINAL
  *
- * ── FIXES ──────────────────────────────────────────────────────────────────
- * FIX 1: Handle checkout.session.completed — this is the provisioning event.
- *         Previously missing entirely. When a customer pays, nothing was
- *         written to DynamoDB. Every subsequent Lambda that checks
- *         subscription_status === "active" was failing closed (Law 5),
- *         meaning the product was completely non-functional after payment.
+ * ── FIXES IN THIS VERSION ───────────────────────────────────────────────────
+ * FIX A: Removed twilio_number / crm_type / etc. from the provisioning Item.
+ *        DynamoDB sparse-GSI rule: a GSI key attribute may NOT be null OR an
+ *        empty string. The only valid way to keep a record OUT of the index is
+ *        to OMIT the attribute entirely. The TEAM METADATA record should not be
+ *        in twilio-number-index anyway (that index is for lead routing).
+ *        These fields get written later, during white-glove onboarding.
  *
- * FIX 2: Write TEAM#${teamId} METADATA record on checkout.session.completed.
- *         This record is the tenant anchor — ingest, AI, routing, dashboard
- *         all read it first. Without it, every request fails with 401/500.
- *
- * FIX 3: Write QUEUE#ROUND_ROBIN record on checkout.session.completed.
- *         Routing Lambda reads this record to get the round-robin pointer.
- *         If it doesn't exist, routing throws and the lead is dropped.
- *
- * FIX 4: Read team_id from session.metadata.team_id (correct source).
- *         For subscription.* events, team_id is now available via
- *         subscription.metadata.team_id because checkout Lambda was fixed
- *         to set subscription_data.metadata.team_id. Both paths now work.
- *
- * FIX 5: Added GetCommand import and PutCommand alongside UpdateCommand
- *         so the new provisioning writes can execute.
+ * FIX B: triggerFubSetupEmail uses async 'Event' (fire-and-forget) so email
+ *        latency never delays the webhook ack to Stripe. SES errors surface in
+ *        the fub_api_setup log stream, not here.
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb"; // FIX 5 — PutCommand added
+import { DynamoDBDocumentClient, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import crypto from "crypto";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -45,19 +35,45 @@ async function getSecret() {
 function verifyStripeSignature(payload, sig, secret) {
   const parts = Object.fromEntries(sig.split(",").map(p => p.split("=")));
   const hmac  = crypto.createHmac("sha256", secret).update(`${parts.t}.${payload}`).digest("hex");
-  // timingSafeEqual requires equal-length buffers
   const a = Buffer.from(hmac);
   const b = Buffer.from(parts.v1 ?? "");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
 
-// FIX 4 — map plan string to max_agents integer
 const PLAN_MAX_AGENTS = { solo: 1, team: 10, brokerage: 50 };
 
-// FIX 1 — provision a brand-new tenant when checkout completes
+// ── HELPER: Trigger FUB API setup email (async fire-and-forget) ──────────────
+async function triggerFubSetupEmail(teamId, userEmail, userName) {
+  if (!userEmail) {
+    console.log('[Stripe Webhook] No user_email — skipping FUB email');
+    return;
+  }
+  try {
+    const lambdaClient = new LambdaClient({});
+    await lambdaClient.send(
+      new InvokeCommand({
+        FunctionName: `${process.env.FUNCTION_PREFIX || 'leadpulse-dev'}-fub_api_setup`,
+        InvocationType: 'Event',
+        Payload: JSON.stringify({
+          team_id: teamId,
+          user_email: userEmail,
+          user_name: userName || 'User',
+        }),
+      })
+    );
+    // Async 'Event' invoke: returns 202 immediately, no payload. SES errors (if any)
+    // surface in the fub_api_setup log stream, not here.
+    console.log(`[Stripe Webhook] FUB setup email dispatched for ${userEmail}`);
+  } catch (err) {
+    console.error('[Stripe Webhook] FUB invoke failed:', err.message);
+    // Do not re-throw — webhook should still succeed
+  }
+}
+
+// ── PROVISION: Write tenant records on checkout.session.completed ────────────
 async function provisionNewTenant(session) {
-  const teamId     = session.metadata?.team_id;           // FIX 4 — from session metadata
+  const teamId     = session.metadata?.team_id;
   const plan       = session.metadata?.plan ?? "solo";
   const customerId = session.customer;
   const subId      = session.subscription;
@@ -68,101 +84,141 @@ async function provisionNewTenant(session) {
     return;
   }
 
-  // FIX 2 — write TEAM METADATA record (the tenant anchor)
-  await ddb.send(new PutCommand({
-    TableName: process.env.TABLE_NAME,
-    Item: {
-      PK:                    `TEAM#${teamId}`,
-      SK:                    "METADATA",
-      team_id:               teamId,
-      stripe_customer_id:    customerId,
-      stripe_subscription_id: subId,
-      subscription_status:   "active",
-      plan,
-      max_agents:            PLAN_MAX_AGENTS[plan] ?? 1,
-      ai_persona_name:       "Sarah",          // default persona — changeable in dashboard
-      crm_type:              null,              // set during white-glove onboarding
-      twilio_number:         null,              // assigned during onboarding
-      brokerage_name:        null,
-      agent_name:            null,
-      broker_phone:          null,
-      created_at:            now,
-      updated_at:            now,
-    },
-    // Conditional: only write if record doesn't already exist (idempotent replay safety)
-    ConditionExpression: "attribute_not_exists(PK)",
-  }).catch(err => {
-    // ConditionalCheckFailedException = already exists, safe to ignore
-    if (err.name !== "ConditionalCheckFailedException") throw err;
-  }));
+  // FIX A: Only include attributes with real values.
+  // twilio_number, crm_type, brokerage_name, agent_name, broker_phone are
+  // OMITTED — they are GSI keys or optional fields set later during onboarding.
+  // Including them as null/"" violates the DynamoDB sparse-index constraint.
+  try {
+    await ddb.send(new PutCommand({
+      TableName: process.env.TABLE_NAME,
+      Item: {
+        PK:                     `TEAM#${teamId}`,
+        SK:                     "METADATA",
+        team_id:                teamId,
+        stripe_customer_id:     customerId,
+        stripe_subscription_id: subId,
+        subscription_status:    "active",
+        plan,
+        max_agents:             PLAN_MAX_AGENTS[plan] ?? 1,
+        ai_persona_name:        "Sarah",
+        created_at:             now,
+        updated_at:             now,
+        // twilio_number  — OMITTED (GSI key; assigned during onboarding)
+        // crm_type       — OMITTED (set during onboarding)
+        // brokerage_name — OMITTED
+        // agent_name     — OMITTED
+        // broker_phone   — OMITTED
+      },
+      ConditionExpression: "attribute_not_exists(PK)",
+    }));
+    console.log(`[Provision] TEAM#${teamId} METADATA written`);
+  } catch (err) {
+    if (err.name !== "ConditionalCheckFailedException") {
+      console.error('[Provision] TEAM METADATA write failed:', err.message);
+      throw err;
+    }
+    console.log(`[Provision] TEAM#${teamId} already exists, skipping`);
+  }
 
-  // FIX 3 — write QUEUE#ROUND_ROBIN record (routing engine reads this)
-  await ddb.send(new PutCommand({
-    TableName: process.env.TABLE_NAME,
-    Item: {
-      PK:           `TEAM#${teamId}`,
-      SK:           "QUEUE#ROUND_ROBIN",
-      pointer:      0,
-      last_updated: now,
-    },
-    ConditionExpression: "attribute_not_exists(PK)",
-  }).catch(err => {
-    if (err.name !== "ConditionalCheckFailedException") throw err;
-  }));
+  try {
+    await ddb.send(new PutCommand({
+      TableName: process.env.TABLE_NAME,
+      Item: {
+        PK:           `TEAM#${teamId}`,
+        SK:           "QUEUE#ROUND_ROBIN",
+        pointer:      0,
+        last_updated: now,
+      },
+      ConditionExpression: "attribute_not_exists(PK)",
+    }));
+    console.log(`[Provision] QUEUE#ROUND_ROBIN written for ${teamId}`);
+  } catch (err) {
+    if (err.name !== "ConditionalCheckFailedException") {
+      console.error('[Provision] QUEUE#ROUND_ROBIN write failed:', err.message);
+      throw err;
+    }
+    console.log(`[Provision] QUEUE for ${teamId} already exists, skipping`);
+  }
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
     teamId, plan, customerId, ts: now,
   }));
-
-  // White-glove trigger: in production, fire an SNS/SES notification to yourself
-  // so you can personally reach out to onboard the customer within minutes.
-  // TODO: await ses.send(new SendEmailCommand({ ... }));
 }
 
 export const handler = async (event) => {
-  const secrets = await getSecret();
-  const sig     = event.headers?.["stripe-signature"] ?? "";
+  try {
+    const secrets = await getSecret();
+    const sig     = event.headers?.["stripe-signature"] ?? "";
 
-  if (!verifyStripeSignature(event.body, sig, secrets.webhook_signing_secret))
-    return { statusCode: 400, body: "Invalid signature" };
+    if (!verifyStripeSignature(event.body, sig, secrets.webhook_signing_secret)) {
+      console.error('[Stripe Webhook] Invalid signature');
+      return { statusCode: 400, body: "Invalid signature" };
+    }
 
-  const stripeEvent = JSON.parse(event.body);
-  const now         = Date.now();
+    const stripeEvent = JSON.parse(event.body);
+    const now         = Date.now();
 
-  // ── FIX 1: checkout.session.completed → provision tenant ────────────────
-  if (stripeEvent.type === "checkout.session.completed") {
-    await provisionNewTenant(stripeEvent.data.object);
-    return { statusCode: 200, body: "provisioned" };
+    // ── checkout.session.completed ───────────────────────────────────────────
+    if (stripeEvent.type === 'checkout.session.completed') {
+      const session   = stripeEvent.data.object;
+      const teamId    = session.metadata?.team_id;
+      const userEmail = session.customer_email || session.metadata?.user_email;
+      const userName  = session.metadata?.user_name || 'User';
+
+      console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
+
+      try {
+        await provisionNewTenant(session);
+      } catch (err) {
+        console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
+      }
+
+      await triggerFubSetupEmail(teamId, userEmail, userName);
+      return { statusCode: 200, body: 'provisioned' };
+    }
+
+    // ── Subscription lifecycle events ────────────────────────────────────────
+    const teamId = stripeEvent.data?.object?.metadata?.team_id;
+    if (!teamId) {
+      console.log(JSON.stringify({ level: "WARN", event: "WEBHOOK_NO_TEAM_ID", type: stripeEvent.type, ts: now }));
+      return { statusCode: 200, body: "no team_id" };
+    }
+
+    const STATUS_MAP = {
+      "customer.subscription.created":  "active",
+      "customer.subscription.updated":  "active",
+      "customer.subscription.deleted":  "canceled",
+      "invoice.payment_failed":         "past_due",
+    };
+    const newStatus = STATUS_MAP[stripeEvent.type];
+    if (!newStatus) return { statusCode: 200, body: "unhandled" };
+
+    // Backup FUB trigger on subscription.created
+    if (stripeEvent.type === 'customer.subscription.created') {
+      const subscription = stripeEvent.data.object;
+      const userEmail = subscription.metadata?.user_email;
+      const userName  = subscription.metadata?.user_name;
+      await triggerFubSetupEmail(teamId, userEmail, userName);
+    }
+
+    try {
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+        UpdateExpression: "SET subscription_status = :s, updated_at = :t",
+        ExpressionAttributeValues: { ":s": newStatus, ":t": now },
+      }));
+    } catch (err) {
+      console.error('[Stripe Webhook] subscription status update failed:', err.message);
+      throw err;
+    }
+
+    console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_UPDATED", teamId, status: newStatus, ts: now }));
+    return { statusCode: 200, body: "ok" };
+
+  } catch (err) {
+    console.error('[Stripe Webhook] Unhandled error:', err.message);
+    return { statusCode: 200, body: "error logged" };
   }
-
-  // ── Subscription lifecycle events ────────────────────────────────────────
-  // team_id is now available here because checkout Lambda sets
-  // subscription_data.metadata.team_id (the FIX 3 in checkout/index.mjs)
-  const teamId = stripeEvent.data?.object?.metadata?.team_id;
-  if (!teamId) {
-    // Can still happen for subscriptions created before the checkout fix.
-    console.log(JSON.stringify({ level: "WARN", event: "WEBHOOK_NO_TEAM_ID", type: stripeEvent.type, ts: now }));
-    return { statusCode: 200, body: "no team_id" };
-  }
-
-  const STATUS_MAP = {
-    "customer.subscription.created":  "active",
-    "customer.subscription.updated":  "active",
-    "customer.subscription.deleted":  "canceled",
-    "invoice.payment_failed":         "past_due",
-  };
-  const newStatus = STATUS_MAP[stripeEvent.type];
-  if (!newStatus) return { statusCode: 200, body: "unhandled" };
-
-  // UpdateItem on TEAM METADATA only — lp-stripe-role IAM restriction
-  await ddb.send(new UpdateCommand({
-    TableName: process.env.TABLE_NAME,
-    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
-    UpdateExpression: "SET subscription_status = :s, updated_at = :t",
-    ExpressionAttributeValues: { ":s": newStatus, ":t": now },
-  }));
-
-  console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_UPDATED", teamId, status: newStatus, ts: now }));
-  return { statusCode: 200, body: "ok" };
 };

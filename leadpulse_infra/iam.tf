@@ -467,6 +467,21 @@ resource "aws_iam_role_policy" "stripe_webhook" {
   })
 }
 
+resource "aws_iam_role_policy" "stripe_webhook_invoke_lambda" {
+  name   = "${local.prefix}-stripe-webhook-invoke-fub"
+  role   = aws_iam_role.stripe_webhook.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = aws_lambda_function.fn["fub_api_setup"].arn
+      }
+    ]
+  })
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 8. NURTURE LAMBDA  (lp-nurture-role)
 #    Query + UpdateItem (NURTURE), PutItem (CONV), SES SendEmail,
@@ -611,6 +626,51 @@ resource "aws_iam_role_policy" "waitlist" {
         # Restricts log stream writing exclusively to this Lambda function's log group
         Resource = "arn:aws:logs:*:*:log-group:/aws/lambda/${aws_iam_role.waitlist.name}:*"
       }
+    ]
+  })
+}
+
+# ── FUB API Setup Role ────────────────────────────────────────────────────
+resource "aws_iam_role" "fub_api_setup" {
+  name = "${local.prefix}-fub-api-setup-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy" "fub_api_setup" {
+  role   = aws_iam_role.fub_api_setup.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ses:SendEmail",
+          "ses:SendRawEmail",
+        ]
+        Resource = "*"
+      },
+    ]
+  })
+}
+
+# ── FUB API Key Store Role ────────────────────────────────────────────────
+resource "aws_iam_role" "fub_api_key_store" {
+  name = "${local.prefix}-fub-api-key-store-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy" "fub_api_key_store" {
+  role   = aws_iam_role.fub_api_key_store.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "dynamodb:UpdateItem",
+        ]
+        Resource = aws_dynamodb_table.main.arn
+      },
     ]
   })
 }

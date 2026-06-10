@@ -1,0 +1,8 @@
+{
+  "name": "fub-api-key-store",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.400.0"
+  }
+}

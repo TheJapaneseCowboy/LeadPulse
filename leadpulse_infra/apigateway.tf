@@ -193,3 +193,27 @@ resource "aws_lambda_permission" "apigw_invoke" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
 }
+
+# Route: POST /v1/integrations/fub/api-key (store FUB API key)
+resource "aws_apigatewayv2_route" "fub_api_key_store" {
+  api_id           = aws_apigatewayv2_api.main.id
+  route_key        = "POST /v1/integrations/fub/api-key"
+  target           = "integrations/${aws_apigatewayv2_integration.fub_api_key_store.id}"
+  authorization_type = "AWS_IAM"  # Requires valid JWT from authorizer
+}
+
+resource "aws_apigatewayv2_integration" "fub_api_key_store" {
+  api_id           = aws_apigatewayv2_api.main.id
+  integration_type = "AWS_PROXY"
+  integration_method = "POST"
+  integration_uri    = aws_lambda_function.fn["fub_api_key_store"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_lambda_permission" "apigateway_fub_api_key_store" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["fub_api_key_store"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}

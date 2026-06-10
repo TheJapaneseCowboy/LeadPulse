@@ -79,7 +79,9 @@ export const handler = async (event) => {
       subscription_data: {
         metadata: {
           team_id: teamId,
-          plan,
+          plan: plan,
+          user_name: "Appointment Peter",
+          user_email: "support@appointmentturn.com",
           max_agents: String(PLAN_MAX_AGENTS[plan]),
         },
       },
