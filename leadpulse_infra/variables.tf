@@ -59,7 +59,13 @@ variable "ses_from_address" {
 variable "broker_callback_urls" {
   description = "OAuth callback URLs for the broker dashboard application."
   type        = list(string)
-  default     = ["http://localhost:3000", "http://localhost:5173"]
+  default = [
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "https://app.appointmentturn.com/dashboard",
+    "https://app.appointmentturn.com",
+    "https://appointmentturn.com"
+  ]
 }
 
 variable "agent_callback_urls" {

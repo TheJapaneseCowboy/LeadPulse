@@ -34,6 +34,16 @@ resource "aws_cognito_user_pool" "brokers" {
     require_symbols   = local.password_policy.require_symbols
   }
 
+# Passkeys (WEB_AUTHN) require choice-based sign-in + at least one other factor.
+  sign_in_policy {
+    allowed_first_auth_factors = ["PASSWORD", "WEB_AUTHN", "EMAIL_OTP"]
+  }
+
+  web_authn_configuration {
+    relying_party_id  = "auth.appointmentturn.com"
+    user_verification = "preferred"
+  }
+
   # Immutable: set once at user creation, never changeable by the user.
   schema {
     name                     = "team_id"
@@ -75,6 +85,7 @@ resource "aws_cognito_user_pool" "brokers" {
   # V2_0 trigger: injects tenant_id + role into the access token.
   # Requires ESSENTIALS or PLUS tier.
   lambda_config {
+    pre_sign_up = aws_lambda_function.fn["presignup_link"].arn
     pre_token_generation_config {
       lambda_arn     = aws_lambda_function.fn["pretoken"].arn
       lambda_version = "V2_0"
@@ -90,7 +101,7 @@ resource "aws_cognito_user_pool_client" "broker_dashboard" {
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_scopes                 = ["email", "openid", "profile"]
-  supported_identity_providers         = ["COGNITO"]
+  supported_identity_providers         = ["COGNITO", "Google"]
 
   # Short token TTL limits blast radius of a stolen token.
   access_token_validity  = 60
@@ -104,8 +115,9 @@ resource "aws_cognito_user_pool_client" "broker_dashboard" {
 
   callback_urls = var.broker_callback_urls
   logout_urls   = var.broker_callback_urls
-
-  explicit_auth_flows = ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  
+  depends_on = [aws_cognito_identity_provider.google]
+  explicit_auth_flows = ["ALLOW_USER_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
 
   # Brokers may read their team_id; they cannot write it.
   read_attributes  = ["email", "custom:team_id", "custom:role"]

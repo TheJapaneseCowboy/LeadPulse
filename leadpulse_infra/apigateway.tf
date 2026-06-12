@@ -10,6 +10,7 @@ resource "aws_apigatewayv2_api" "main" {
     allow_origins = ["https://appointmentturn.com", "https://www.appointmentturn.com", "https://app.appointmentturn.com"]
     allow_methods = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
     allow_headers = ["content-type", "authorization"]
+    allow_credentials = true
   }
 }
 
@@ -71,11 +72,11 @@ resource "aws_apigatewayv2_authorizer" "jwt" {
   api_id                            = aws_apigatewayv2_api.main.id
   authorizer_type                   = "REQUEST"
   authorizer_uri                    = aws_lambda_function.fn["authorizer"].invoke_arn
-  identity_sources                  = ["$request.header.Authorization"]
+  identity_sources                  = []
   name                              = "${local.prefix}-jwt-authorizer"
   authorizer_payload_format_version = "2.0"
   enable_simple_responses           = true
-  authorizer_result_ttl_in_seconds  = 300
+  authorizer_result_ttl_in_seconds  = 0
 }
 
 # ── Integrations (The bridges to your Lambdas) ───────────────────────────────
@@ -160,6 +161,7 @@ locals {
     "PUT /v1/config/crm",
     "GET /v1/lpp/scores",
     "GET /v1/appointments",
+    "GET /v1/team/status"
   ]
 }
 
@@ -182,6 +184,8 @@ locals {
     stripe     = "stripe_webhook"
     checkout   = "checkout"
     waitlist   = "waitlist"
+    session_exchange = "session_exchange"
+    fub_oauth_init   = "fub_oauth_init"
   }
 }
 
@@ -242,4 +246,40 @@ resource "aws_lambda_permission" "apigw_fub_oauth_callback" {
   function_name = aws_lambda_function.fn["fub_oauth_callback"].function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+resource "aws_apigatewayv2_integration" "session_exchange" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["session_exchange"].invoke_arn
+  payload_format_version = "2.0"
+  }
+
+resource "aws_apigatewayv2_route" "session_exchange" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/session/exchange"
+  target    = "integrations/${aws_apigatewayv2_integration.session_exchange.id}"
+  # public route (no authorizer) — it IS the login exchange.
+}
+
+resource "aws_apigatewayv2_route" "session_logout" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/session/logout"
+  target    = "integrations/${aws_apigatewayv2_integration.session_exchange.id}"
+  # public — it only clears a cookie + signs out.
+}
+
+resource "aws_apigatewayv2_integration" "fub_oauth_init" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["fub_oauth_init"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "fub_oauth_start" {
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "GET /v1/crm/fub/oauth/start"
+  target             = "integrations/${aws_apigatewayv2_integration.fub_oauth_init.id}"
+  authorization_type = "CUSTOM"
+  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
 }

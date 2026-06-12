@@ -1,27 +1,36 @@
 /**
- * STRIPE WEBHOOK LAMBDA — FINAL
+ * STRIPE WEBHOOK LAMBDA — Phase 2
  *
- * ── FIXES IN THIS VERSION ───────────────────────────────────────────────────
- * FIX A: Removed twilio_number / crm_type / etc. from the provisioning Item.
- *        DynamoDB sparse-GSI rule: a GSI key attribute may NOT be null OR an
- *        empty string. The only valid way to keep a record OUT of the index is
- *        to OMIT the attribute entirely. The TEAM METADATA record should not be
- *        in twilio-number-index anyway (that index is for lead routing).
- *        These fields get written later, during white-glove onboarding.
+ * ── CHANGES IN THIS VERSION ─────────────────────────────────────────────────
+ * P2-1: provisionNewTenant now creates the broker's Cognito user (AdminCreateUser)
+ *       with custom:team_id + custom:role=broker, then AdminSetUserPassword
+ *       (random, permanent) to clear FORCE_CHANGE_PASSWORD so Google / email-OTP /
+ *       passkey first sign-in works. MessageAction=SUPPRESS — we send our own
+ *       branded welcome email (Phase 3), not Cognito's default invite.
+ * P2-2: DELETED the dead line `await triggerFubOnboardingEmail(...)` — that
+ *       function never existed (real name is triggerFubSetupEmail, already called
+ *       on checkout.session.completed) and it threw on every checkout.
+ * P2-3: Pool ID is read from SECRET_COGNITO (already in env) — no new env var.
  *
- * FIX B: triggerFubSetupEmail uses async 'Event' (fire-and-forget) so email
- *        latency never delays the webhook ack to Stripe. SES errors surface in
- *        the fub_api_setup log stream, not here.
+ * ── PRIOR FIXES (unchanged) ─────────────────────────────────────────────────
+ * FIX A: provisioning Item omits null/empty GSI-key attributes (sparse index).
+ * FIX B: triggerFubSetupEmail uses async 'Event' (fire-and-forget).
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+import {
+  CognitoIdentityProviderClient,
+  AdminCreateUserCommand,
+  AdminSetUserPasswordCommand,
+} from "@aws-sdk/client-cognito-identity-provider";   // P2-1
 import crypto from "crypto";
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const sm  = new SecretsManagerClient({});
+const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sm      = new SecretsManagerClient({});
+const cognito = new CognitoIdentityProviderClient({});   // P2-1
 
 let _sec = {}, _exp = 0;
 async function getSecret() {
@@ -30,6 +39,22 @@ async function getSecret() {
   _sec = JSON.parse(r.SecretString);
   _exp = Date.now() + 300_000;
   return _sec;
+}
+
+// P2-3: Broker pool ID, read from SECRET_COGNITO (5-min cache). Prefers an
+// explicit broker_pool_id key; otherwise derives it from the issuer URL
+// (pool ID is the final path segment of the issuer).
+let _poolId = null, _poolExp = 0;
+async function getBrokerPoolId() {
+  if (Date.now() < _poolExp && _poolId) return _poolId;
+  const r   = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_COGNITO }));
+  const cfg = JSON.parse(r.SecretString);
+  const poolId = cfg.broker_pool_id
+    || (cfg.broker_issuer ? cfg.broker_issuer.split("/").pop() : null);
+  if (!poolId) throw new Error("broker pool id not found in SECRET_COGNITO");
+  _poolId  = poolId;
+  _poolExp = Date.now() + 300_000;
+  return _poolId;
 }
 
 function verifyStripeSignature(payload, sig, secret) {
@@ -43,7 +68,7 @@ function verifyStripeSignature(payload, sig, secret) {
 
 const PLAN_MAX_AGENTS = { solo: 1, team: 10, brokerage: 50 };
 
-// ── HELPER: Trigger FUB API setup email (async fire-and-forget) ──────────────
+// ── HELPER: Trigger FUB setup email (async fire-and-forget) ──────────────────
 async function triggerFubSetupEmail(teamId, userEmail, userName) {
   if (!userEmail) {
     console.log('[Stripe Webhook] No user_email — skipping FUB email');
@@ -62,12 +87,60 @@ async function triggerFubSetupEmail(teamId, userEmail, userName) {
         }),
       })
     );
-    // Async 'Event' invoke: returns 202 immediately, no payload. SES errors (if any)
-    // surface in the fub_api_setup log stream, not here.
     console.log(`[Stripe Webhook] FUB setup email dispatched for ${userEmail}`);
   } catch (err) {
     console.error('[Stripe Webhook] FUB invoke failed:', err.message);
-    // Do not re-throw — webhook should still succeed
+  }
+}
+
+// ── P2-1 HELPER: Create the broker's Cognito user ────────────────────────────
+// Non-fatal: a failure logs ERROR but does not break provisioning or the 200 ack.
+async function createBrokerUser(teamId, email, name) {
+  if (!email) {
+    console.log(JSON.stringify({ level: "ERROR", event: "USER_CREATE_NO_EMAIL", teamId, ts: Date.now() }));
+    return;
+  }
+  // ADD — emails are case-insensitive; store canonical form
+  email = email.toLowerCase(); 
+
+  let poolId;
+  try {
+    poolId = await getBrokerPoolId();
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "POOL_ID_LOOKUP_FAILED", teamId, error: err.message, ts: Date.now() }));
+    return;
+  }
+
+  try {
+    await cognito.send(new AdminCreateUserCommand({
+      UserPoolId:    poolId,
+      Username:      email,
+      MessageAction: "SUPPRESS",                  // we send our own branded welcome email
+      UserAttributes: [
+        { Name: "email",          Value: email },
+        { Name: "email_verified", Value: "true" },
+        { Name: "name",           Value: name || "Broker" },
+        { Name: "custom:team_id", Value: teamId },
+        { Name: "custom:role",    Value: "broker" },
+      ],
+    }));
+
+    // Clear FORCE_CHANGE_PASSWORD so Google / email-OTP / passkey first sign-in
+    // works. Random permanent password the user never learns.
+    await cognito.send(new AdminSetUserPasswordCommand({
+      UserPoolId: poolId,
+      Username:   email,
+      Password:   crypto.randomBytes(24).toString("base64") + "Aa1!",
+      Permanent:  true,
+    }));
+
+    console.log(JSON.stringify({ level: "INFO", event: "BROKER_USER_CREATED", teamId, email, ts: Date.now() }));
+  } catch (err) {
+    if (err.name === "UsernameExistsException") {
+      console.log(JSON.stringify({ level: "INFO", event: "BROKER_USER_EXISTS", teamId, email, ts: Date.now() }));
+      return;
+    }
+    console.error(JSON.stringify({ level: "ERROR", event: "BROKER_USER_CREATE_FAILED", teamId, email, error: err.message, ts: Date.now() }));
   }
 }
 
@@ -84,10 +157,6 @@ async function provisionNewTenant(session) {
     return;
   }
 
-  // FIX A: Only include attributes with real values.
-  // twilio_number, crm_type, brokerage_name, agent_name, broker_phone are
-  // OMITTED — they are GSI keys or optional fields set later during onboarding.
-  // Including them as null/"" violates the DynamoDB sparse-index constraint.
   try {
     await ddb.send(new PutCommand({
       TableName: process.env.TABLE_NAME,
@@ -103,11 +172,6 @@ async function provisionNewTenant(session) {
         ai_persona_name:        "Sarah",
         created_at:             now,
         updated_at:             now,
-        // twilio_number  — OMITTED (GSI key; assigned during onboarding)
-        // crm_type       — OMITTED (set during onboarding)
-        // brokerage_name — OMITTED
-        // agent_name     — OMITTED
-        // broker_phone   — OMITTED
       },
       ConditionExpression: "attribute_not_exists(PK)",
     }));
@@ -140,6 +204,9 @@ async function provisionNewTenant(session) {
     console.log(`[Provision] QUEUE for ${teamId} already exists, skipping`);
   }
 
+  // P2-1: create the broker login account (non-fatal).
+  await createBrokerUser(teamId, session.customer_details?.email, session.customer_details?.name);
+
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
     teamId, plan, customerId, ts: now,
@@ -161,8 +228,9 @@ export const handler = async (event) => {
 
     // ── checkout.session.completed ───────────────────────────────────────────
     if (stripeEvent.type === 'checkout.session.completed') {
-      const session   = stripeEvent.data.object;
-      const teamId    = session.metadata?.team_id;
+      const session = stripeEvent.data.object;
+      const teamId  = session.metadata?.team_id;
+
       await triggerFubSetupEmail(
         teamId,
         session.customer_details?.email,
@@ -177,7 +245,7 @@ export const handler = async (event) => {
         console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
       }
 
-      await triggerFubOnboardingEmail(teamId, userEmail, userName);
+      // P2-2: removed dead `triggerFubOnboardingEmail(...)` call that threw here.
       return { statusCode: 200, body: 'provisioned' };
     }
 

@@ -17,7 +17,11 @@ locals {
     fub_api_setup  = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     fub_api_key_store = { role = aws_iam_role.fub_api_key_store.arn, timeout = 10, memory = 256, description = "Dashboard endpoint: store FUB API key in DynamoDB", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     fub_oauth_init = { role        = aws_iam_role.fub_oauth_init.arn, timeout     = 15, memory      = 256, description = "Sends OAuth-first FUB welcome email; mints opaque CSRF state with TTL.", env = { FUB_OAUTH_REDIRECT_URI = "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect" }}
-    fub_oauth_callback = { role        = aws_iam_role.fub_oauth_callback.arn, timeout     = 15, memory      = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect", DASHBOARD_URL = "https://app.appointmentturn.com/dashboard" }}  }
+    fub_oauth_callback = { role        = aws_iam_role.fub_oauth_callback.arn, timeout     = 15, memory      = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect", DASHBOARD_URL = "https://app.appointmentturn.com/dashboard" }}  
+    presignup_link = {role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers."}
+    session_exchange = {role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie."}
+    }
+
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.
   # All secrets (API keys) are fetched from Secrets Manager at cold start.

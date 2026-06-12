@@ -1,0 +1,10 @@
+{
+  "name": "session_exchange",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Cognito OAuth code exchange + logout (cookie + global signout).",
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.600.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.600.0"
+  }
+}

@@ -1,1 +1,1 @@
-{"name":"stripe_webhook", "version":"1.0.0", "dependencies":{}}
+{"name":"stripe_webhook","version":"1.0.0","dependencies":{"@aws-sdk/client-cognito-identity-provider":"^3.1067.0"}}

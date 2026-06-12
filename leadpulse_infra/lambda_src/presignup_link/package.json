@@ -1,0 +1,9 @@
+{
+  "name": "presignup_link",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Cognito pre-sign-up trigger: links Google identity to native broker user.",
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.600.0"
+  }
+}

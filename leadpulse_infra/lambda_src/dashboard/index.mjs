@@ -56,7 +56,8 @@ function verifyClaimToken(token, secret) {
 
 function getClaims(event) {
   const ctx = event.requestContext?.authorizer?.lambda ?? {};
-  return { teamId: ctx.team_id, role: ctx.role, sub: ctx.sub };
+  const email = event.requestContext?.authorizer?.lambda?.email ?? "";
+  return { teamId: ctx.team_id, role: ctx.role, sub: ctx.sub, email };
 }
 
 async function tenantClient(teamId) {
@@ -85,7 +86,7 @@ function json(status, body) {
 }
 
 export const handler = async (event) => {
-  const { teamId, role, sub } = getClaims(event);
+  const { teamId, role, sub, email } = getClaims(event);
   if (!teamId) return json(403, { error: "no tenant context" });
 
   const route = event.requestContext?.routeKey ?? `${event.httpMethod} ${event.path}`;
@@ -164,6 +165,27 @@ export const handler = async (event) => {
 
       console.log(JSON.stringify({ level: "INFO", event: "LEAD_CLAIMED", teamId, leadId: leadSK, agentSub: sub, ts: now }));
       return json(200, { claimed: true, lead_id: leadSK });
+    }
+
+//It reads the team metadata and returns only the fields the dashboard needs    
+    // ── Broker: GET /v1/team/status ─────────────────────────────────────────
+    if (route === "GET /v1/team/status") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const res = await doc.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      }));
+      if (!res.Item) return json(404, { error: "team not found" });
+      assertOwnership([res.Item], teamId);
+      const m = res.Item;
+      return json(200, {
+        team_id:             m.team_id,
+        plan:                m.plan,
+        subscription_status: m.subscription_status,
+        fub_auth_method:     m.fub_auth_method ?? null,
+        fub_connected_at:    m.fub_connected_at ?? null,
+        email,
+      });
     }
 
     // ── Agent: GET /v1/dashboard/me ─────────────────────────────────────────

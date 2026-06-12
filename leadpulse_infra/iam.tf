@@ -463,6 +463,21 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Action   = local.kms_use_actions
         Resource = aws_kms_key.main.arn
       },
+      {
+  "Sid": "CognitoCreateBroker",
+  "Effect": "Allow",
+  "Action": [
+    "cognito-idp:AdminCreateUser",
+    "cognito-idp:AdminSetUserPassword"
+  ],
+  "Resource": "arn:aws:cognito-idp:us-east-1:761103827023:userpool/us-east-1_08wgmsq4E"
+},
+{
+  "Sid": "ReadCognitoSecret",
+  "Effect": "Allow",
+  "Action": "secretsmanager:GetSecretValue",
+  "Resource": "arn:aws:secretsmanager:us-east-1:761103827023:secret:leadpulse/cognito/main-G5NEuS"
+}
     ]
   })
 }

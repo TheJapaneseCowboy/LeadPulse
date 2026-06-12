@@ -1,9 +1,10 @@
 {
-  "name": "leadpulse-authorizer",
+  "name": "authorizer",
   "version": "1.0.0",
   "type": "module",
-  "description": "Lambda authorizer — validates JWTs from either Cognito pool.",
+  "description": "JWT request authorizer for the LeadPulse API.",
   "dependencies": {
-    "jose": "^5.9.6"
+    "jose": "^5.9.6",
+    "@aws-sdk/client-secrets-manager": "^3.600.0"
   }
 }
