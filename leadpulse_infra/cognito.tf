@@ -91,6 +91,19 @@ resource "aws_cognito_user_pool" "brokers" {
       lambda_version = "V2_0"
     }
   }
+
+#E-MAIL OTP Verification 
+verification_message_template {
+    default_email_option = "CONFIRM_WITH_CODE"
+    email_subject        = "Your AppointmentTurn verification code"
+    email_message        = "Your AppointmentTurn code is {####}. It expires shortly. If you didn't request this, you can ignore this email."
+  }
+
+email_configuration {
+    email_sending_account  = "DEVELOPER"
+    from_email_address     = "AppointmentTurn <no-reply@appointmentturn.com>"
+    source_arn             = "arn:aws:ses:us-east-1:761103827023:identity/appointmentturn.com"
+  }
 }
 
 resource "aws_cognito_user_pool_client" "broker_dashboard" {

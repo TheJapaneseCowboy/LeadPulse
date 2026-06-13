@@ -80,10 +80,9 @@ console.error("[checkout]", err);
     var consent = document.getElementById("wl-consent").checked;
 
     var emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-    if (!name || !email || !phone) { show("Please add your name, email, and phone.", false); return; }
+if (!name || !email) { show("Please add your name and email.", false); return; }
     if (!emailOk) { show("Please enter a valid email address.", false); return; }
-    // Consent is REQUIRED — no submission without an actively checked box (A2P/TCPA).
-    //if (!consent) { show("Please check the SMS consent box to join.", false); return; }
+    if (consent && !phone) { show("Add your mobile number to receive SMS, or uncheck the SMS box to join without it.", false); return; }
 
     btn.disabled = true; btn.textContent = "Joining…";
     try {

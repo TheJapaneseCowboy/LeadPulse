@@ -58,7 +58,8 @@ resource "aws_route53_record" "turn_www" {
   }
 }
 
-resource "aws_route53_record" "api_custom_domain" {
+# api.appointmentturn.com → API Gateway v2 regional custom domain
+resource "aws_route53_record" "turn_api" {
   zone_id = aws_route53_zone.turn.zone_id
   name    = "api.appointmentturn.com"
   type    = "A"
@@ -66,7 +67,7 @@ resource "aws_route53_record" "api_custom_domain" {
   alias {
     name                   = aws_apigatewayv2_domain_name.api.domain_name_configuration[0].target_domain_name
     zone_id                = aws_apigatewayv2_domain_name.api.domain_name_configuration[0].hosted_zone_id
-    evaluate_target_health = true
+    evaluate_target_health = false
   }
 }
 
@@ -144,4 +145,9 @@ resource "aws_route53_record" "dmarc" {
   type    = "TXT"
   ttl     = 300
   records = ["v=DMARC1; p=none; rua=mailto:support@appointmentturn.com"]
+}
+
+moved {
+  from = aws_route53_record.api_custom_domain
+  to   = aws_route53_record.turn_api
 }

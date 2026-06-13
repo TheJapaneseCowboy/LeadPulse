@@ -1,12 +1,13 @@
-// functions/waitlist/index.mjs  (handler = index.handler)
-// Stores a waitlist / SMS opt-in contact + its consent audit trail in the
-// dedicated waitlist table. Run `npm install @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb`
-// in this folder so the SDK ships in the bundle.
+// lambda_src/waitlist/index.mjs  (handler = index.handler)
+// Stores a waitlist contact + optional SMS-consent audit trail.
+// SMS consent is OPTIONAL and never required to join — required only to enable SMS.
 
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
+  marshallOptions: { removeUndefinedValues: true },
+});
 
 const reply = (statusCode, body) => ({
   statusCode,
@@ -14,36 +15,44 @@ const reply = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const handler = async (event) => {
   try {
     const b = JSON.parse(event.body ?? "{}");
+    const name = (b.name || "").trim();
     const email = (b.email || "").trim().toLowerCase();
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    const phone = (b.phone || "").trim();
+    const consent = b.consent === true;
 
-    // Require all fields AND an affirmative consent flag (no consent -> no record).
-    if (!b.name || !emailOk || !b.phone || b.consent !== true) {
-      return reply(400, { error: "Name, valid email, phone, and consent are required" });
+    // Service requires only name + valid email. Consent is NOT a condition.
+    if (!name || !EMAIL_RE.test(email)) {
+      return reply(400, { error: "Name and a valid email are required." });
+    }
+    // A phone number is only needed when the user opted into SMS.
+    if (consent && !phone) {
+      return reply(400, { error: "A mobile number is required to receive SMS." });
     }
 
     const now = new Date().toISOString();
     await ddb.send(new PutCommand({
       TableName: process.env.TABLE_NAME,
       Item: {
-        email,                                  // partition key (one record per contact)
-        gsi_all: "CONTACT",                     // shared GSI partition for time-ordered export
-        created_at: now,                        // GSI sort key
-        name: b.name,
-        phone: b.phone,
-        status: "subscribed",
-        // --- consent audit trail (TCPA proof) ---
-        consent: true,
-        consent_text: b.consent_text,
-        consented_at: b.consented_at || now,
+        email,                       // PK — one record per contact (re-signup refreshes)
+        gsi_all: "CONTACT",          // GSI partition for time-ordered export
+        created_at: now,             // GSI sort key
+        name,
+        phone: phone || undefined,   // dropped if empty (removeUndefinedValues)
+        status: consent ? "sms_opted_in" : "waitlist_only",
+        sms_consent: consent,        // always stored, true or false
+        // consent audit trail — only when they actually opted in (TCPA proof)
+        consent_text: consent ? b.consent_text : undefined,
+        consented_at: consent ? (b.consented_at || now) : undefined,
         source: b.source,
         ip: event.requestContext?.http?.sourceIp,
         user_agent: event.headers?.["user-agent"],
+        updated_at: now,
       },
-      // Re-signup with the same email overwrites (refreshes) the record — idempotent.
     }));
 
     return reply(200, { ok: true });
