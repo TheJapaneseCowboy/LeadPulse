@@ -67,7 +67,7 @@ resource "aws_secretsmanager_secret" "crm_fub" {
 
 resource "aws_secretsmanager_secret_version" "crm_fub" {
   secret_id     = aws_secretsmanager_secret.crm_fub.id
-  secret_string = jsonencode({ api_key = "fka_0m1cGaPBzn3BUph7U35RHM8oZMkJiODkz4", oauth_client_secret = "REPLACE_ME" })
+  secret_string = jsonencode({ api_key = "REPLACE_ME", oauth_client_secret = "REPLACE_ME" })
   lifecycle { ignore_changes = [secret_string] }
 }
 

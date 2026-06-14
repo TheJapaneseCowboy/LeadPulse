@@ -46,12 +46,10 @@ resource "aws_cloudwatch_log_group" "apigw" {
 }
 
 # ── Custom Domain & API Mapping ──────────────────────────────────────────────
-data "aws_acm_certificate" "api_cert" {
-  domain      = "appointmentturn.com"
-  statuses    = ["ISSUED"]
-  most_recent = true
-}
-
+# (Removed the dead `data "aws_acm_certificate" "api_cert"` lookup — it was never
+# referenced and it requires an already-ISSUED cert, which fails a fresh build
+# where the managed cert is still validating. The domain below uses the managed
+# aws_acm_certificate(_validation).cert resource directly.)
 resource "aws_apigatewayv2_domain_name" "api" {
   domain_name = local.api_host # prod: api.appointmentturn.com ; staging: api.staging.appointmentturn.com
   domain_name_configuration {

@@ -1,0 +1,39 @@
+version: 0.2
+
+# One buildspec for every stage. Behaviour is driven by the env vars the
+# CodeBuild project sets: TF_COMMAND (validate|apply-auto|plan), TF_BACKEND_CONFIG,
+# TF_VAR_FILE. Secret TF_VARs (google creds, dev basic-auth pw) are injected by
+# CodeBuild from Secrets Manager as TF_VAR_* env vars, so terraform reads them
+# automatically.
+
+phases:
+  install:
+    commands:
+      - echo "Installing Terraform ${TF_VERSION}"
+      - curl -fsSL -o /tmp/tf.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
+      - unzip -o /tmp/tf.zip -d /usr/local/bin
+      - terraform version
+      - node --version
+  build:
+    commands:
+      - cd "${INFRA_DIR}"
+      - |
+        set -euo pipefail
+        case "${TF_COMMAND}" in
+          validate)
+            terraform fmt -check -recursive
+            terraform init -backend=false -input=false
+            terraform validate
+            if [ -d tests ]; then ( cd tests && node --test ); fi
+            ;;
+          apply-auto)
+            terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
+            terraform apply -input=false -auto-approve -var-file="${TF_VAR_FILE}"
+            ;;
+          plan)
+            terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
+            terraform plan  -input=false -var-file="${TF_VAR_FILE}"
+            ;;
+          *)
+            echo "Unknown TF_COMMAND: ${TF_COMMAND}"; exit 1 ;;
+        esac

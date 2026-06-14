@@ -2,8 +2,8 @@
 # Usage: terraform init -reconfigure -backend-config=backend-prod.s3.tfbackend
 # Replace ACCOUNT_ID with your 12-digit AWS account id (matches state_backend.tf:
 #   bucket = "leadpulse-tfstate-<ACCOUNT_ID>", table = "leadpulse-tf-locks").
-bucket         = "leadpulse-tfstate-761103827023"
-key            = "env/prod/terraform.tfstate"
-region         = "us-east-1"
-dynamodb_table = "leadpulse-tf-locks"
-encrypt        = true
+bucket       = "leadpulse-tfstate-761103827023"
+key          = "env/prod/terraform.tfstate"
+region       = "us-east-1"
+use_lockfile = true
+encrypt      = true
