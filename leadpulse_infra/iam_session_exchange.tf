@@ -15,24 +15,26 @@ resource "aws_iam_role_policy" "session_exchange" {
         Action = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "arn:aws:logs:${var.aws_region}:*:log-group:/aws/lambda/${local.prefix}-session_exchange:*"
       },
+      # De-hard-coded → per-env resources (the literals targeted the pre-rename
+      # cognito secret / KMS key / broker pool, which differ per environment).
       {
-        Sid    = "ReadCognitoSecret"
-        Effect = "Allow"
-        Action = "secretsmanager:GetSecretValue"
-        Resource = "arn:aws:secretsmanager:us-east-1:761103827023:secret:leadpulse/cognito/main-G5NEuS"
+        Sid      = "ReadCognitoSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.cognito.arn
       },
       {
-        Sid    = "KMSDecrypt"
-        Effect = "Allow"
-        Action = ["kms:Decrypt"]
-        Resource = "arn:aws:kms:us-east-1:761103827023:key/a7579e31-e12f-4541-a8ca-81b6cbeb162f"
+        Sid      = "KMSDecrypt"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = aws_kms_key.main.arn
       },
       {
-  "Sid": "GlobalSignOut",
-  "Effect": "Allow",
-  "Action": "cognito-idp:AdminUserGlobalSignOut",
-  "Resource": "arn:aws:cognito-idp:us-east-1:761103827023:userpool/us-east-1_08wgmsq4E"
-}
+        Sid      = "GlobalSignOut"
+        Effect   = "Allow"
+        Action   = "cognito-idp:AdminUserGlobalSignOut"
+        Resource = aws_cognito_user_pool.brokers.arn
+      }
     ]
   })
 }

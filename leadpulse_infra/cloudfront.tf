@@ -6,12 +6,22 @@
 # ── CLOUDFRONT: ORIGIN ACCESS CONTROL ────────────────────────────────────────
 # OAC (Origin Access Control) restricts S3 access to CloudFront only.
 # No public URLs, no presigned links needed.
+# MULTI-ENV: the marketing site (OAC + redirect function + distribution) is
+# PROD-ONLY (local.manage_shared_dns). Staging is dashboard-only. Names are kept
+# as literals so the prod plan stays zero-diff; `moved` blocks migrate the
+# existing prod state into the count form with no destroy.
 resource "aws_cloudfront_origin_access_control" "site" {
+  count                             = local.manage_shared_dns ? 1 : 0
   name                              = "appointmentturn-oac"
   description                       = "OAC for appointmentturn.com marketing site"
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
+}
+
+moved {
+  from = aws_cloudfront_origin_access_control.site
+  to   = aws_cloudfront_origin_access_control.site[0]
 }
 
 # ── CLOUDFRONT: CACHE POLICY (MANAGED) ───────────────────────────────────────
@@ -22,6 +32,7 @@ data "aws_cloudfront_cache_policy" "optimized" {
 # ── CLOUDFRONT: REDIRECT FUNCTION (LEGAL PAGE) ───────────────────────────────
 # Redirects /legal.html → /subpages/legal.html
 resource "aws_cloudfront_function" "legal_redirect" {
+  count   = local.manage_shared_dns ? 1 : 0
   name    = "RedirectLegal"
   runtime = "cloudfront-js-1.0"
   comment = "Redirects /legal.html to /subpages/legal.html"
@@ -44,23 +55,29 @@ resource "aws_cloudfront_function" "legal_redirect" {
   EOT
 }
 
-# ── CLOUDFRONT: DISTRIBUTION ────────────────────────────────────────────────
-# Serves appointmentturn.com and all subdomains over HTTPS with global CDN.
+moved {
+  from = aws_cloudfront_function.legal_redirect
+  to   = aws_cloudfront_function.legal_redirect[0]
+}
+
+# ── CLOUDFRONT: DISTRIBUTION (marketing site, prod-only) ─────────────────────
+# Serves appointmentturn.com + www over HTTPS with global CDN.
 # Custom error handling for SPA routing (404 → index.html).
 resource "aws_cloudfront_distribution" "site" {
+  count               = local.manage_shared_dns ? 1 : 0
   enabled             = true
   default_root_object = "index.html"
   price_class         = "PriceClass_100" # US, EU, Asia, Australia
 
   origin {
-    domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
+    domain_name              = aws_s3_bucket.site[0].bucket_regional_domain_name
     origin_id                = "s3-site"
-    origin_access_control_id = aws_cloudfront_origin_access_control.site.id
+    origin_access_control_id = aws_cloudfront_origin_access_control.site[0].id
   }
 
   aliases = [
-    "appointmentturn.com",
-    "www.appointmentturn.com",
+    local.site_host, # appointmentturn.com
+    local.www_host,  # www.appointmentturn.com
   ]
 
   default_cache_behavior {
@@ -74,7 +91,7 @@ resource "aws_cloudfront_distribution" "site" {
     # Attach legal redirect function
     function_association {
       event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.legal_redirect.arn
+      function_arn = aws_cloudfront_function.legal_redirect[0].arn
     }
   }
 
@@ -107,4 +124,9 @@ resource "aws_cloudfront_distribution" "site" {
   tags = {
     Name = "appointmentturn-distribution"
   }
+}
+
+moved {
+  from = aws_cloudfront_distribution.site
+  to   = aws_cloudfront_distribution.site[0]
 }

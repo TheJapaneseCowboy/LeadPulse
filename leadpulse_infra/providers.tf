@@ -4,7 +4,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project     = "leadpulse"
-      Environment = var.environment
+      Environment = local.is_canonical ? "prod" : var.environment
       ManagedBy   = "terraform"
     }
   }
@@ -18,7 +18,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project     = "leadpulse"
-      Environment = var.environment
+      Environment = local.is_canonical ? "prod" : var.environment
       ManagedBy   = "terraform"
     }
   }

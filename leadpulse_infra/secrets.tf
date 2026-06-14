@@ -11,11 +11,17 @@ locals {
     kms_key_id           = aws_kms_key.main.arn
     recovery_window_days = 30
   }
+
+  # Separate secrets per environment. The canonical (prod) env keeps its EXISTING
+  # fixed names (e.g. leadpulse/twilio/main) so prod is zero-diff; every other env
+  # gets an env-scoped namespace (e.g. leadpulse/dev/twilio/main) so it holds its
+  # OWN values and can't collide with prod.
+  secret_ns = local.is_canonical ? "leadpulse" : "leadpulse/${var.environment}"
 }
 
 # ── Twilio ────────────────────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "twilio" {
-  name        = "leadpulse/twilio/main"
+  name        = "${local.secret_ns}/twilio/main"
   description = "Twilio account SID, auth token, messaging service SID."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -28,7 +34,7 @@ resource "aws_secretsmanager_secret_version" "twilio" {
 
 # ── Anthropic ─────────────────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "anthropic" {
-  name        = "leadpulse/anthropic/main"
+  name        = "${local.secret_ns}/anthropic/main"
   description = "Anthropic API key. Accessible by AI Lambda only."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -41,7 +47,7 @@ resource "aws_secretsmanager_secret_version" "anthropic" {
 
 # ── Stripe ────────────────────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "stripe" {
-  name        = "leadpulse/stripe/main"
+  name        = "${local.secret_ns}/stripe/main"
   description = "Stripe secret key and webhook signing secret."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -54,7 +60,7 @@ resource "aws_secretsmanager_secret_version" "stripe" {
 
 # ── CRM — Follow Up Boss ──────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "crm_fub" {
-  name        = "leadpulse/crm/followupboss"
+  name        = "${local.secret_ns}/crm/followupboss"
   description = "Follow Up Boss API key and OAuth client secret."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -67,7 +73,7 @@ resource "aws_secretsmanager_secret_version" "crm_fub" {
 
 # ── CRM — Sierra Interactive ──────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "crm_sierra" {
-  name        = "leadpulse/crm/sierra"
+  name        = "${local.secret_ns}/crm/sierra"
   description = "Sierra Interactive API key and webhook secret."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -82,7 +88,7 @@ resource "aws_secretsmanager_secret_version" "crm_sierra" {
 # Signs the tap-to-claim link tokens sent to agents (Master Doc §8 LPP system).
 # Used by Routing Lambda (sign) and Escalation Lambda (verify).
 resource "aws_secretsmanager_secret" "jwt_signing" {
-  name        = "leadpulse/jwt/signing"
+  name        = "${local.secret_ns}/jwt/signing"
   description = "HMAC secret for signing agent claim-link JWTs (3-minute expiry)."
   kms_key_id  = aws_kms_key.main.arn
 }
@@ -95,7 +101,7 @@ resource "aws_secretsmanager_secret_version" "jwt_signing" {
 
 # ── Cognito pool IDs (non-secret, but stored here for consistent access) ──────
 resource "aws_secretsmanager_secret" "cognito" {
-  name        = "leadpulse/cognito/main"
+  name        = "${local.secret_ns}/cognito/main"
   description = "Cognito user pool IDs and client IDs for the Lambda authorizer."
   kms_key_id  = aws_kms_key.main.arn
 }

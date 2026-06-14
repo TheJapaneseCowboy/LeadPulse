@@ -165,7 +165,7 @@ export const handler = async (event) => {
 export const twilioHandler = async (event) => {
   try {
     // FIX 2 — validate Twilio signature before processing any message content
-    const twilioSecrets = await getSecret("leadpulse/twilio/main");
+    const twilioSecrets = await getSecret(process.env.SECRET_TWILIO);  // env-scoped ARN (per-environment secret)
     const authToken     = twilioSecrets.authToken;   // KEEP — inbound validation uses Auth Token, not API key
 
     const sig     = event.headers?.["x-twilio-signature"] ?? event.headers?.["X-Twilio-Signature"] ?? "";

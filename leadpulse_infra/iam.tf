@@ -463,21 +463,23 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Action   = local.kms_use_actions
         Resource = aws_kms_key.main.arn
       },
+      # De-hard-coded: reference the per-env pool + cognito secret (the old literal
+      # pointed at the pre-rename pool us-east-1_08wgmsq4E, which no longer exists).
       {
-  "Sid": "CognitoCreateBroker",
-  "Effect": "Allow",
-  "Action": [
-    "cognito-idp:AdminCreateUser",
-    "cognito-idp:AdminSetUserPassword"
-  ],
-  "Resource": "arn:aws:cognito-idp:us-east-1:761103827023:userpool/us-east-1_08wgmsq4E"
-},
-{
-  "Sid": "ReadCognitoSecret",
-  "Effect": "Allow",
-  "Action": "secretsmanager:GetSecretValue",
-  "Resource": "arn:aws:secretsmanager:us-east-1:761103827023:secret:leadpulse/cognito/main-G5NEuS"
-}
+        Sid    = "CognitoCreateBroker"
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:AdminCreateUser",
+          "cognito-idp:AdminSetUserPassword"
+        ]
+        Resource = aws_cognito_user_pool.brokers.arn
+      },
+      {
+        Sid      = "ReadCognitoSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.cognito.arn
+      }
     ]
   })
 }

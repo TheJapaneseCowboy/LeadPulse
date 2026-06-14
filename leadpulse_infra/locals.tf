@@ -14,8 +14,10 @@ locals {
     aws_iam_role.nurture.arn,
   ]
 
-  # Toggle SES only when a domain is provided.
-  ses_enabled = var.ses_domain != ""
+  # Toggle SES only when a domain is provided AND this env owns shared DNS/SES.
+  # The SES domain identity is account-global, so only the shared-DNS owner (prod)
+  # may create it — this prevents staging from colliding on the same identity.
+  ses_enabled = var.ses_domain != "" && var.manage_shared_dns
 
   # Cognito JWKS issuer URLs used by the Lambda authorizer.
   broker_issuer = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.brokers.id}"

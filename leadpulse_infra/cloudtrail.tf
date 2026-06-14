@@ -7,7 +7,7 @@
 # Security Spec §12: "CloudTrail enabled — all API calls logged for audit."
 resource "aws_s3_bucket" "trail" {
   bucket        = "${local.prefix}-cloudtrail-${local.account_id}"
-  force_destroy = false
+  force_destroy = true # allow Terraform to empty + replace the bucket on env rename (logs are disposable)
 }
 
 resource "aws_s3_bucket_public_access_block" "trail" {

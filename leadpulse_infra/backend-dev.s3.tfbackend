@@ -1,0 +1,8 @@
+# Per-environment backend config for DEV state (same bucket, different key).
+# Usage: terraform init -reconfigure -backend-config=backend-dev.s3.tfbackend
+# Replace ACCOUNT_ID with 761103827023.
+bucket         = "leadpulse-tfstate-761103827023"
+key            = "env/dev/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "leadpulse-tf-locks"
+encrypt        = true
