@@ -19,9 +19,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # -----------------------------------------------------------------------------
 echo "==> Deploying marketing site (appointmentturn.com)…"
 cd "$SCRIPT_DIR/../code/website"
-aws s3 sync . s3://appointmentturn-site/ --delete \
-  --exclude ".*" --exclude "*.DS_Store" --exclude "test_scripts_tools/*"
-aws cloudfront create-invalidation --distribution-id E6P3EAUHZCYDW --paths "/*"
+aws s3 sync . s3://appointmentturn-site/ --delete  --exclude ".*" --exclude "*.DS_Store" --exclude "test_scripts_tools/*"
+aws cloudfront create-invalidation --distribution-id EBSMIR89TLH10 --paths "/*"
 echo "    Marketing site deployed."
 
 # -----------------------------------------------------------------------------
@@ -32,9 +31,8 @@ echo "    Marketing site deployed."
 # -----------------------------------------------------------------------------
 echo "==> Deploying dashboard (app.appointmentturn.com)…"
 cd "$SCRIPT_DIR/../code/dashboard"
-aws s3 sync . s3://leadpulse-dev-app-dashboard/dashboard/ --delete \
-  --exclude ".*" --exclude "*.DS_Store"
-aws cloudfront create-invalidation --distribution-id E12GV60KU6J9PX --paths "/*"
+aws s3 sync . s3://leadpulse-dev-app-dashboard/dashboard/ --delete  --exclude ".*" --exclude "*.DS_Store"
+aws cloudfront create-invalidation --distribution-id E14E3E8GR6B6QP --paths "/*"
 echo "    Dashboard deployed."
 
 echo "==> Both sites deployed."

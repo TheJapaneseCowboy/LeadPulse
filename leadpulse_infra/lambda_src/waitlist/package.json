@@ -1,1 +1,9 @@
-{"name":"waitlist", "version":"1.0.0", "dependencies":{}}
+{
+  "name": "waitlist",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1063.0",
+    "@aws-sdk/lib-dynamodb": "^3.1063.0"
+  }
+}

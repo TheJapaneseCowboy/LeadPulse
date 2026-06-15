@@ -16,15 +16,3 @@ variable "hosted_zone_id" {
   type        = string
   default     = "Z013783230ZQNM4TSV68L"
 }
-
-variable "google_client_id" {
-  description = "Google OAuth 2.0 client ID. Supply via TF_VAR_google_client_id."
-  type        = string
-  sensitive   = true
-}
-
-variable "google_client_secret" {
-  description = "Google OAuth 2.0 client secret. Supply via TF_VAR_google_client_secret."
-  type        = string
-  sensitive   = true
-}

@@ -1,17 +1,14 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # s3_site.tf — Marketing site S3 bucket (private, OAC-only) and its bucket policy.
-# Reorganized only — no resource changed.
+#
+# MULTI-ENV: the public marketing site is PROD-ONLY (local.manage_shared_dns).
+# Staging is a dashboard-only environment, so it creates none of these. `moved`
+# blocks migrate the existing prod state into the count form with no destroy.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ─────────────────────────────────────────────────────────────────────────────
-# create_website_buckets.tf
-# Marketing site infrastructure: S3 (private) + CloudFront + ACM + Route 53
-# Security Spec §10: HTTPS-only, TLS 1.2 minimum, OAC (no public bucket access)
-# ─────────────────────────────────────────────────────────────────────────────
-
-# ── S3 BUCKET: MARKETING SITE (PRIVATE) ──────────────────────────────────────
-# Served exclusively through CloudFront via OAC. No public access.
+# ── S3 BUCKET: MARKETING SITE (PRIVATE, prod-only) ───────────────────────────
 resource "aws_s3_bucket" "site" {
+  count  = local.manage_shared_dns ? 1 : 0
   bucket = "appointmentturn-site"
 
   tags = {
@@ -19,18 +16,29 @@ resource "aws_s3_bucket" "site" {
   }
 }
 
+moved {
+  from = aws_s3_bucket.site
+  to   = aws_s3_bucket.site[0]
+}
+
 resource "aws_s3_bucket_public_access_block" "site" {
-  bucket                  = aws_s3_bucket.site.id
+  count                   = local.manage_shared_dns ? 1 : 0
+  bucket                  = aws_s3_bucket.site[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
 
-# ── S3 BUCKET POLICY: OAC-ONLY ACCESS ────────────────────────────────────────
-# Restrict bucket access to CloudFront via OAC. No public reads.
+moved {
+  from = aws_s3_bucket_public_access_block.site
+  to   = aws_s3_bucket_public_access_block.site[0]
+}
+
+# ── S3 BUCKET POLICY: OAC-ONLY ACCESS (prod-only) ────────────────────────────
 resource "aws_s3_bucket_policy" "site" {
-  bucket = aws_s3_bucket.site.id
+  count  = local.manage_shared_dns ? 1 : 0
+  bucket = aws_s3_bucket.site[0].id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -40,13 +48,18 @@ resource "aws_s3_bucket_policy" "site" {
         Effect    = "Allow"
         Principal = { Service = "cloudfront.amazonaws.com" }
         Action    = "s3:GetObject"
-        Resource  = "${aws_s3_bucket.site.arn}/*"
+        Resource  = "${aws_s3_bucket.site[0].arn}/*"
         Condition = {
           StringEquals = {
-            "AWS:SourceArn" = aws_cloudfront_distribution.site.arn
+            "AWS:SourceArn" = aws_cloudfront_distribution.site[0].arn
           }
         }
       }
     ]
   })
+}
+
+moved {
+  from = aws_s3_bucket_policy.site
+  to   = aws_s3_bucket_policy.site[0]
 }

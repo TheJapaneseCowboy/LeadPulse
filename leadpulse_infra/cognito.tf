@@ -40,7 +40,7 @@ resource "aws_cognito_user_pool" "brokers" {
   }
 
   web_authn_configuration {
-    relying_party_id  = "auth.appointmentturn.com"
+    relying_party_id  = local.auth_host # prod: auth.appointmentturn.com ; staging: auth.staging.appointmentturn.com
     user_verification = "preferred"
   }
 
@@ -99,10 +99,14 @@ verification_message_template {
     email_message        = "Your AppointmentTurn code is {####}. It expires shortly. If you didn't request this, you can ignore this email."
   }
 
-email_configuration {
-    email_sending_account  = "DEVELOPER"
-    from_email_address     = "AppointmentTurn <no-reply@appointmentturn.com>"
-    source_arn             = "arn:aws:ses:us-east-1:761103827023:identity/appointmentturn.com"
+  # prod sends via the verified SES domain identity (DEVELOPER mode); the ARN is
+  # now derived from account/region/domain — for prod it resolves to the exact
+  # original literal (zero-diff). staging uses Cognito's default email sender
+  # (COGNITO) so it needs no SES identity or sending-authorization policy.
+  email_configuration {
+    email_sending_account = local.is_canonical ? "DEVELOPER" : "COGNITO_DEFAULT"
+    from_email_address    = local.is_canonical ? "AppointmentTurn <no-reply@${var.domain_root}>" : null
+    source_arn            = local.is_canonical ? "arn:aws:ses:${local.region}:${local.account_id}:identity/${var.domain_root}" : null
   }
 }
 
@@ -243,4 +247,11 @@ resource "aws_lambda_permission" "cognito_pretoken_agents" {
   function_name = aws_lambda_function.fn["pretoken"].function_name
   principal     = "cognito-idp.amazonaws.com"
   source_arn    = aws_cognito_user_pool.agents.arn
+}
+
+data "aws_secretsmanager_secret_version" "google_oauth" {
+  secret_id = "${local.secret_ns}/google/oauth"   # leadpulse[/dev]/google/oauth
+}
+locals {
+  google_oauth = jsondecode(data.aws_secretsmanager_secret_version.google_oauth.secret_string)
 }

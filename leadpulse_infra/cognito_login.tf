@@ -13,7 +13,7 @@
 # Prereq satisfied: apex appointmentturn.com already resolves (CloudFront alias),
 # which Cognito requires before it will create a custom auth subdomain.
 resource "aws_cognito_user_pool_domain" "auth" {
-  domain                = var.auth_domain        # auth.appointmentturn.com
+  domain                = local.auth_host        # prod: auth.appointmentturn.com ; staging: auth.staging.appointmentturn.com
   user_pool_id          = aws_cognito_user_pool.brokers.id
   certificate_arn       = aws_acm_certificate_validation.auth.certificate_arn
   managed_login_version = 2                       # 2 = new Managed Login (passkeys, branding)
@@ -26,8 +26,8 @@ resource "aws_cognito_user_pool_domain" "auth" {
 # Route 53 A-alias → the CloudFront distribution Cognito provisions for the domain.
 # Z2FDTNDATAQYW2 is CloudFront's fixed global hosted-zone ID (constant, not ours).
 resource "aws_route53_record" "auth" {
-  zone_id = var.hosted_zone_id
-  name    = var.auth_domain
+  zone_id = local.zone_id
+  name    = local.auth_host
   type    = "A"
 
   alias {
@@ -47,8 +47,8 @@ resource "aws_cognito_identity_provider" "google" {
   provider_type = "Google"
 
   provider_details = {
-    client_id        = var.google_client_id
-    client_secret    = var.google_client_secret
+    client_id     = local.google_oauth.client_id
+    client_secret = local.google_oauth.client_secret
     authorize_scopes = "openid email profile"
   }
 
@@ -127,6 +127,6 @@ output "broker_issuer" {
 }
 
 output "managed_login_url" {
-  description = "Base authorize URL for the broker dashboard."
-  value       = "https://${var.auth_domain}/oauth2/authorize?client_id=${aws_cognito_user_pool_client.broker_dashboard.id}&response_type=code&scope=openid+email+profile&redirect_uri=https://app.appointmentturn.com/dashboard"
+  description = "Base authorize URL for the broker dashboard (env-correct)."
+  value       = "https://${local.auth_host}/oauth2/authorize?client_id=${aws_cognito_user_pool_client.broker_dashboard.id}&response_type=code&scope=openid+email+profile&redirect_uri=${local.dashboard_url}"
 }

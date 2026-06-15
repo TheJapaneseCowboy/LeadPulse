@@ -7,20 +7,17 @@
 # Covers: appointmentturn.com, www.appointmentturn.com, app.appointmentturn.com, api.appointmentturn.com
 resource "aws_acm_certificate" "cert" {
   provider          = aws.us_east_1
-  domain_name       = "appointmentturn.com"
+  domain_name       = local.cert_sans[0] # prod: appointmentturn.com ; staging: staging.appointmentturn.com
   validation_method = "DNS"
 
-  subject_alternative_names = [
-    "appointmentturn.com",
-    "www.appointmentturn.com",
-    "app.appointmentturn.com",
-    "api.appointmentturn.com",
-  ]
+  # Env-derived SANs (environments.tf). prod resolves to the original 4-SAN set
+  # verbatim, so the cert is not replaced; staging covers only its own hosts.
+  subject_alternative_names = local.cert_sans
 
   lifecycle { create_before_destroy = true }
 
   tags = {
-    Name = "appointmentturn-main-cert"
+    Name = "appointmentturn-main-cert" # unchanged literal — keep prod plan zero-diff
   }
 }
 

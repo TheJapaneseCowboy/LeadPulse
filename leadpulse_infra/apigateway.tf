@@ -7,9 +7,9 @@ resource "aws_apigatewayv2_api" "main" {
   protocol_type = "HTTP"
   description   = "LeadPulse AI — webhook receiver + dashboard data API."
   cors_configuration {
-    allow_origins = ["https://appointmentturn.com", "https://www.appointmentturn.com", "https://app.appointmentturn.com"]
-    allow_methods = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
-    allow_headers = ["content-type", "authorization"]
+    allow_origins     = local.cors_origins # prod: 3 origins (unchanged); staging: its own dashboard origin
+    allow_methods     = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
+    allow_headers     = ["content-type", "authorization"]
     allow_credentials = true
   }
 }
@@ -46,16 +46,16 @@ resource "aws_cloudwatch_log_group" "apigw" {
 }
 
 # ── Custom Domain & API Mapping ──────────────────────────────────────────────
-data "aws_acm_certificate" "api_cert" {
-  domain      = "appointmentturn.com"
-  statuses    = ["ISSUED"]
-  most_recent = true
-}
-
+# (Removed the dead `data "aws_acm_certificate" "api_cert"` lookup — it was never
+# referenced and it requires an already-ISSUED cert, which fails a fresh build
+# where the managed cert is still validating. The domain below uses the managed
+# aws_acm_certificate(_validation).cert resource directly.)
 resource "aws_apigatewayv2_domain_name" "api" {
-  domain_name = "api.appointmentturn.com"
+  domain_name = local.api_host # prod: api.appointmentturn.com ; staging: api.staging.appointmentturn.com
   domain_name_configuration {
-    certificate_arn = aws_acm_certificate.cert.arn
+    # validated ARN == .cert.arn (prod zero-diff) but forces DNS validation to
+    # finish first, which matters on staging's first apply.
+    certificate_arn = aws_acm_certificate_validation.cert.certificate_arn
     endpoint_type   = "REGIONAL"
     security_policy = "TLS_1_2"
   }

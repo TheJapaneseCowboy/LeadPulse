@@ -13,7 +13,7 @@
 # =============================================================================
 
 resource "aws_acm_certificate" "auth" {
-  domain_name       = var.auth_domain          # auth.appointmentturn.com
+  domain_name       = local.auth_host          # prod: auth.appointmentturn.com ; staging: auth.staging.appointmentturn.com
   validation_method = "DNS"
 
   lifecycle {
@@ -37,7 +37,7 @@ resource "aws_route53_record" "auth_cert_validation" {
     }
   }
 
-  zone_id         = var.hosted_zone_id          # Z013783230ZQNM4TSV68L
+  zone_id         = local.zone_id               # managed zone in prod; data lookup in staging
   name            = each.value.name
   type            = each.value.type
   records         = [each.value.record]

@@ -16,8 +16,10 @@ locals {
     checkout       = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
     fub_api_setup  = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     fub_api_key_store = { role = aws_iam_role.fub_api_key_store.arn, timeout = 10, memory = 256, description = "Dashboard endpoint: store FUB API key in DynamoDB", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
-    fub_oauth_init = { role        = aws_iam_role.fub_oauth_init.arn, timeout     = 15, memory      = 256, description = "Sends OAuth-first FUB welcome email; mints opaque CSRF state with TTL.", env = { FUB_OAUTH_REDIRECT_URI = "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect" }}
-    fub_oauth_callback = { role        = aws_iam_role.fub_oauth_callback.arn, timeout     = 15, memory      = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect", DASHBOARD_URL = "https://app.appointmentturn.com/dashboard" }}  
+    # env URLs derived from locals (environments.tf): prod resolves to the exact
+    # original literals (zero-diff); staging gets api.staging./staging. URLs.
+    fub_oauth_init = { role        = aws_iam_role.fub_oauth_init.arn, timeout     = 15, memory      = 256, description = "Sends OAuth-first FUB welcome email; mints opaque CSRF state with TTL.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri }}
+    fub_oauth_callback = { role        = aws_iam_role.fub_oauth_callback.arn, timeout     = 15, memory      = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri, DASHBOARD_URL = local.dashboard_url }}
     presignup_link = {role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers."}
     session_exchange = {role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie."}
     }
@@ -25,7 +27,7 @@ locals {
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.
   # All secrets (API keys) are fetched from Secrets Manager at cold start.
-  common_env = {
+  common_env = merge({
     ENVIRONMENT             = var.environment
     REGION                  = local.region
     TABLE_NAME              = aws_dynamodb_table.main.name
@@ -48,7 +50,16 @@ locals {
     SECRET_CRM_SIERRA = aws_secretsmanager_secret.crm_sierra.arn
     SECRET_JWT        = aws_secretsmanager_secret.jwt_signing.arn
     SECRET_COGNITO    = aws_secretsmanager_secret.cognito.arn
-  }
+    },
+    # Non-prod environments get explicit public base URLs so claim/redirect links
+    # are env-correct once the application code reads them (APP_BASE_URL etc.).
+    # prod is intentionally omitted — its Lambda code defaults already point at the
+    # prod hosts — so the prod Lambda environment stays byte-identical (zero-diff).
+    local.is_canonical ? {} : {
+      APP_BASE_URL  = local.app_base_url
+      API_BASE_URL  = local.api_base_url
+      DASHBOARD_URL = local.dashboard_url
+  })
 }
 # 1. Automate npm install for all functions defined in local.functions
 resource "null_resource" "install_dependencies" {
@@ -85,6 +96,13 @@ resource "aws_lambda_function" "fn" {
   source_code_hash = data.archive_file.fn[each.key].output_base64sha256
   timeout          = each.value.timeout
   memory_size      = each.value.memory
+
+  # Encrypt environment variables with the project CMK (Security Spec §10).
+  # The execution roles are granted kms:Decrypt on this key (iam.tf + kms.tf),
+  # and the live waitlist function was already switched to this key out-of-band;
+  # declaring it here keeps that fix and prevents apply from reverting to the
+  # default aws/lambda key (which the roles cannot decrypt → cold-start failure).
+  kms_key_arn = aws_kms_key.main.arn
 
   environment {
     # This merges common variables AND the Account ID, 

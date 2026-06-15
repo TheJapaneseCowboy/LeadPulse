@@ -1,27 +1,40 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# route53.tf — Route 53 hosted zone, cert-validation records, apex and www aliases.
-# Reorganized only — no resource changed.
+# route53.tf — hosted zone, cert-validation records, apex/www/api aliases, email.
+#
+# MULTI-ENV (see environments.tf):
+#   • The hosted ZONE and the apex EMAIL records (MX/SPF/DMARC/DKIM) are
+#     account-global singletons → created ONLY by the environment that owns the
+#     shared DNS (prod; local.manage_shared_dns = true). `moved` blocks migrate
+#     the pre-existing prod state addresses into the count form with NO destroy.
+#   • The apex + www aliases point at the marketing CloudFront, which is also
+#     prod-only.
+#   • The API alias + ACM validation records are created in EVERY environment,
+#     writing into local.zone_id (the managed zone in prod, a data lookup in
+#     staging) and using the env-derived hostnames from environments.tf.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ── ROUTE 53 HOSTED ZONE ─────────────────────────────────────────────────────
-# Primary zone for appointmentturn.com. Redirect domains (robin, round) deleted.
+# ── ROUTE 53 HOSTED ZONE (shared, prod-owned) ────────────────────────────────
 resource "aws_route53_zone" "turn" {
-  name = "appointmentturn.com"
+  count = local.manage_shared_dns ? 1 : 0
+  name  = var.domain_root
 
   tags = {
     Name = "appointmentturn-zone"
   }
 }
 
-# ── ACM CERTIFICATE VALIDATION: DNS HANDSHAKE ────────────────────────────────
-# Extracts validation CNAME records from ACM and creates them in Route 53.
-# allow_overwrite = true adopts existing records if manually created.
+moved {
+  from = aws_route53_zone.turn
+  to   = aws_route53_zone.turn[0]
+}
+
+# ── ACM CERTIFICATE VALIDATION: DNS HANDSHAKE (every env) ────────────────────
 resource "aws_route53_record" "cert_validation" {
   for_each = {
     for dvo in aws_acm_certificate.cert.domain_validation_options : dvo.domain_name => dvo
   }
 
-  zone_id = aws_route53_zone.turn.zone_id
+  zone_id = local.zone_id
   name    = each.value.resource_record_name
   type    = each.value.resource_record_type
   records = [each.value.resource_record_value]
@@ -30,38 +43,48 @@ resource "aws_route53_record" "cert_validation" {
   allow_overwrite = true
 }
 
-# ── ROUTE 53: APEX RECORD ────────────────────────────────────────────────────
-# appointmentturn.com → CloudFront distribution
+# ── APEX + WWW → marketing CloudFront (prod-only) ────────────────────────────
 resource "aws_route53_record" "turn_apex" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = local.site_host
   type    = "A"
 
   alias {
-    name                   = aws_cloudfront_distribution.site.domain_name
-    zone_id                = aws_cloudfront_distribution.site.hosted_zone_id
+    name                   = aws_cloudfront_distribution.site[0].domain_name
+    zone_id                = aws_cloudfront_distribution.site[0].hosted_zone_id
     evaluate_target_health = false
   }
 }
 
-# ── ROUTE 53: WWW RECORD ─────────────────────────────────────────────────────
-# www.appointmentturn.com → CloudFront distribution
+moved {
+  from = aws_route53_record.turn_apex
+  to   = aws_route53_record.turn_apex[0]
+}
+
 resource "aws_route53_record" "turn_www" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "www.appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = local.www_host
   type    = "A"
 
   alias {
-    name                   = aws_cloudfront_distribution.site.domain_name
-    zone_id                = aws_cloudfront_distribution.site.hosted_zone_id
+    name                   = aws_cloudfront_distribution.site[0].domain_name
+    zone_id                = aws_cloudfront_distribution.site[0].hosted_zone_id
     evaluate_target_health = false
   }
 }
 
-# api.appointmentturn.com → API Gateway v2 regional custom domain
+moved {
+  from = aws_route53_record.turn_www
+  to   = aws_route53_record.turn_www[0]
+}
+
+# ── API custom domain alias (every env) ──────────────────────────────────────
+# prod → api.appointmentturn.com ; staging → api.staging.appointmentturn.com
 resource "aws_route53_record" "turn_api" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "api.appointmentturn.com"
+  zone_id = local.zone_id
+  name    = local.api_host
   type    = "A"
 
   alias {
@@ -72,13 +95,15 @@ resource "aws_route53_record" "turn_api" {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# EMAIL AUTHENTICATION — iCloud (mailbox) + Amazon SES (transactional sending)
+# EMAIL AUTHENTICATION — apex records for appointmentturn.com. Account-global,
+# so prod-only (local.manage_shared_dns). Staging reuses the same verified
+# sending domain; it creates no apex email records of its own.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ── iCLOUD MX (mailbox hosting) ──────────────────────────────────────────────
 resource "aws_route53_record" "icloud_mx" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = var.domain_root
   type    = "MX"
   ttl     = 300
   records = [
@@ -87,17 +112,15 @@ resource "aws_route53_record" "icloud_mx" {
   ]
 }
 
-# ── iCLOUD DOMAIN VERIFICATION ───────────────────────────────────────────────
-# Apple's ownership-verification token. Lives alongside SPF in the apex TXT set.
-# NOTE: combined with SPF below into a single apex TXT resource — see spf_apex.
-# (Apple's apple-domain token and the SPF string can coexist as two strings in
-#  the same TXT record set, but SPF MUST remain the only v=spf1 string.)
+moved {
+  from = aws_route53_record.icloud_mx
+  to   = aws_route53_record.icloud_mx[0]
+}
 
-# ── APEX TXT: SPF (merged iCloud + SES) + Apple verification ─────────────────
-# Only ONE v=spf1 record allowed. Both senders merged into one include chain.
 resource "aws_route53_record" "spf_apex" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = var.domain_root
   type    = "TXT"
   ttl     = 300
   records = [
@@ -106,19 +129,26 @@ resource "aws_route53_record" "spf_apex" {
   ]
 }
 
-# ── iCLOUD DKIM ──────────────────────────────────────────────────────────────
+moved {
+  from = aws_route53_record.spf_apex
+  to   = aws_route53_record.spf_apex[0]
+}
+
 resource "aws_route53_record" "icloud_dkim" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "sig1._domainkey.appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = "sig1._domainkey.${var.domain_root}"
   type    = "CNAME"
   ttl     = 300
-  records = ["sig1.dkim.appointmentturn.com.at.icloudmailadmin.com."]
+  records = ["sig1.dkim.${var.domain_root}.at.icloudmailadmin.com."]
+}
+
+moved {
+  from = aws_route53_record.icloud_dkim
+  to   = aws_route53_record.icloud_dkim[0]
 }
 
 # ── SES DKIM (3 CNAME records) ───────────────────────────────────────────────
-# From: aws ses verify-domain-dkim --domain appointmentturn.com
-# ── SES DKIM (3 CNAME records) ───────────────────────────────────────────────
-# From: aws ses get-identity-dkim-attributes --identities appointmentturn.com
 locals {
   ses_dkim_tokens = [
     "4s2kcalcnlgyyh4zjqvszjg2wunxl4jx",
@@ -128,25 +158,30 @@ locals {
 }
 
 resource "aws_route53_record" "ses_dkim" {
-  count   = length(local.ses_dkim_tokens)
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "${local.ses_dkim_tokens[count.index]}._domainkey.appointmentturn.com"
+  count   = local.manage_shared_dns ? length(local.ses_dkim_tokens) : 0
+  zone_id = local.zone_id
+  name    = "${local.ses_dkim_tokens[count.index]}._domainkey.${var.domain_root}"
   type    = "CNAME"
   ttl     = 300
   records = ["${local.ses_dkim_tokens[count.index]}.dkim.amazonses.com"]
 }
 
 # ── DMARC ─────────────────────────────────────────────────────────────────────
-# Start in monitoring mode (p=none). Tighten to quarantine/reject after you
-# confirm aggregate reports show only legitimate iCloud + SES traffic.
 resource "aws_route53_record" "dmarc" {
-  zone_id = aws_route53_zone.turn.zone_id
-  name    = "_dmarc.appointmentturn.com"
+  count   = local.manage_shared_dns ? 1 : 0
+  zone_id = local.zone_id
+  name    = "_dmarc.${var.domain_root}"
   type    = "TXT"
   ttl     = 300
-  records = ["v=DMARC1; p=none; rua=mailto:support@appointmentturn.com"]
+  records = ["v=DMARC1; p=none; rua=mailto:support@${var.domain_root}"]
 }
 
+moved {
+  from = aws_route53_record.dmarc
+  to   = aws_route53_record.dmarc[0]
+}
+
+# Pre-existing rename (kept).
 moved {
   from = aws_route53_record.api_custom_domain
   to   = aws_route53_record.turn_api

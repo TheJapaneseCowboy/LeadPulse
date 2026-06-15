@@ -17,13 +17,14 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 
 locals {
-  app_domain        = "app.appointmentturn.com"
-  app_bucket_name   = "${local.prefix}-app-dashboard"
+  app_domain      = local.dashboard_host # prod: app.appointmentturn.com ; staging: staging.appointmentturn.com
+  app_bucket_name = "${local.prefix}-app-dashboard"
 }
 
 # ── Private S3 bucket ─────────────────────────────────────────────────────────
 resource "aws_s3_bucket" "app" {
-  bucket = local.app_bucket_name
+  bucket        = local.app_bucket_name
+  force_destroy = true # versioned bucket of rebuildable dashboard assets — allow empty+replace on rename
 }
 
 resource "aws_s3_bucket_public_access_block" "app" {
@@ -52,6 +53,36 @@ resource "aws_cloudfront_origin_access_control" "app" {
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
+}
+
+# ── Optional edge Basic-Auth lock (staging) ──────────────────────────────────
+# Keeps the staging dashboard SHELL non-public. The dashboard DATA is always
+# Cognito-protected at the API layer; this is an extra gate so the staging site
+# isn't crawlable/visitable by the public. Disabled in prod (enable_site_basic_auth
+# = false) → no function_association is emitted, so the prod plan is zero-diff.
+# NOTE: CloudFront Functions can't read secrets at runtime, so the credential is
+# embedded (base64) at build time — fine for a staging gate, not a prod control.
+resource "aws_cloudfront_function" "dash_basic_auth" {
+  count   = var.enable_site_basic_auth ? 1 : 0
+  name    = "${local.prefix}-dash-basic-auth"
+  runtime = "cloudfront-js-2.0"
+  comment = "HTTP Basic Auth gate for the ${var.environment} dashboard shell"
+  publish = true
+  code    = <<-EOT
+    function handler(event) {
+      var request = event.request;
+      var headers = request.headers;
+      var expected = "Basic ${base64encode("${var.site_basic_auth_user}:${var.site_basic_auth_password}")}";
+      if (!headers.authorization || headers.authorization.value !== expected) {
+        return {
+          statusCode: 401,
+          statusDescription: "Unauthorized",
+          headers: { "www-authenticate": { value: "Basic realm=\"staging\"" } }
+        };
+      }
+      return request;
+    }
+  EOT
 }
 
 # ── Security response headers ────────────────────────────────────────────────
@@ -102,6 +133,15 @@ resource "aws_cloudfront_distribution" "app" {
     # AWS managed CachingOptimized policy
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"
     response_headers_policy_id = aws_cloudfront_response_headers_policy.app_security.id
+
+    # Optional staging Basic-Auth gate (no-op in prod).
+    dynamic "function_association" {
+      for_each = var.enable_site_basic_auth ? [1] : []
+      content {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.dash_basic_auth[0].arn
+      }
+    }
   }
 
   # SPA-style routing: serve index.html for /dashboard, /dashboard?fub_connected=...
@@ -124,7 +164,9 @@ resource "aws_cloudfront_distribution" "app" {
   }
 
   viewer_certificate {
-    acm_certificate_arn      = aws_acm_certificate.cert.arn
+    # Use the VALIDATED cert ARN (same value as .cert.arn, so prod stays zero-diff,
+    # but staging waits for DNS validation before attaching).
+    acm_certificate_arn      = aws_acm_certificate_validation.cert.certificate_arn
     ssl_support_method       = "sni-only"
     minimum_protocol_version = "TLSv1.2_2021"
   }
@@ -152,7 +194,7 @@ resource "aws_s3_bucket_policy" "app" {
 
 # ── Route 53 alias → CloudFront ──────────────────────────────────────────────
 resource "aws_route53_record" "app" {
-  zone_id = aws_route53_zone.turn.zone_id
+  zone_id = local.zone_id
   name    = local.app_domain
   type    = "A"
   alias {
@@ -163,7 +205,7 @@ resource "aws_route53_record" "app" {
 }
 
 resource "aws_route53_record" "app_aaaa" {
-  zone_id = aws_route53_zone.turn.zone_id
+  zone_id = local.zone_id
   name    = local.app_domain
   type    = "AAAA"
   alias {
