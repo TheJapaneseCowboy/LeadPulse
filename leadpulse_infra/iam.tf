@@ -650,7 +650,7 @@ resource "aws_iam_role_policy" "waitlist" {
 
 # ── FUB API Setup Role ────────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_setup" {
-  name               = "${local.prefix}-fub-api-setup-role"
+  name = "${local.prefix}-fub-api-setup-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
@@ -673,7 +673,7 @@ resource "aws_iam_role_policy" "fub_api_setup" {
 
 # ── FUB API Key Store Role ────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_key_store" {
-  name               = "${local.prefix}-fub-api-key-store-role"
+  name = "${local.prefix}-fub-api-key-store-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
