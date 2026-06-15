@@ -13,10 +13,10 @@
 # Prereq satisfied: apex appointmentturn.com already resolves (CloudFront alias),
 # which Cognito requires before it will create a custom auth subdomain.
 resource "aws_cognito_user_pool_domain" "auth" {
-  domain                = local.auth_host        # prod: auth.appointmentturn.com ; staging: auth.staging.appointmentturn.com
+  domain                = local.auth_host # prod: auth.appointmentturn.com ; staging: auth.staging.appointmentturn.com
   user_pool_id          = aws_cognito_user_pool.brokers.id
   certificate_arn       = aws_acm_certificate_validation.auth.certificate_arn
-  managed_login_version = 2                       # 2 = new Managed Login (passkeys, branding)
+  managed_login_version = 2 # 2 = new Managed Login (passkeys, branding)
 
   depends_on = [aws_acm_certificate_validation.auth]
 }
@@ -47,8 +47,8 @@ resource "aws_cognito_identity_provider" "google" {
   provider_type = "Google"
 
   provider_details = {
-    client_id     = local.google_oauth.client_id
-    client_secret = local.google_oauth.client_secret
+    client_id        = local.google_oauth.client_id
+    client_secret    = local.google_oauth.client_secret
     authorize_scopes = "openid email profile"
   }
 
@@ -59,10 +59,10 @@ resource "aws_cognito_identity_provider" "google" {
     username       = "sub"
   }
 
-    lifecycle {
+  lifecycle {
     ignore_changes = [provider_details]
   }
-  
+
 }
 
 # ── Pre-sign-up linking Lambda: IAM ──────────────────────────────────────────

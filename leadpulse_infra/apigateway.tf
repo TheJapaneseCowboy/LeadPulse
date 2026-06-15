@@ -178,12 +178,12 @@ resource "aws_apigatewayv2_route" "dashboard" {
 locals {
   # Map integration names to their corresponding Lambda function keys
   apigw_lambdas = {
-    authorizer = "authorizer"
-    ingest     = "ingest"
-    dashboard  = "dashboard"
-    stripe     = "stripe_webhook"
-    checkout   = "checkout"
-    waitlist   = "waitlist"
+    authorizer       = "authorizer"
+    ingest           = "ingest"
+    dashboard        = "dashboard"
+    stripe           = "stripe_webhook"
+    checkout         = "checkout"
+    waitlist         = "waitlist"
     session_exchange = "session_exchange"
     fub_oauth_init   = "fub_oauth_init"
   }
@@ -200,20 +200,20 @@ resource "aws_lambda_permission" "apigw_invoke" {
 
 # Route: POST /v1/integrations/fub/api-key (store FUB API key)
 resource "aws_apigatewayv2_route" "fub_api_key_store" {
-  api_id           = aws_apigatewayv2_api.main.id
-  route_key        = "POST /v1/integrations/fub/api-key"
-  target           = "integrations/${aws_apigatewayv2_integration.fub_api_key_store.id}"
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "POST /v1/integrations/fub/api-key"
+  target             = "integrations/${aws_apigatewayv2_integration.fub_api_key_store.id}"
   authorization_type = "CUSTOM"
   authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
 }
 
 resource "aws_apigatewayv2_integration" "fub_api_key_store" {
-  api_id           = aws_apigatewayv2_api.main.id
-  integration_type = "AWS_PROXY"
-  integration_method = "POST"
-  integration_uri    = aws_lambda_function.fn["fub_api_key_store"].invoke_arn
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.fn["fub_api_key_store"].invoke_arn
   payload_format_version = "2.0"
-  timeout_milliseconds = 10000
+  timeout_milliseconds   = 10000
 }
 
 resource "aws_lambda_permission" "apigateway_fub_api_key_store" {
@@ -230,7 +230,7 @@ resource "aws_apigatewayv2_integration" "fub_oauth_callback" {
   integration_method     = "POST"
   integration_uri        = aws_lambda_function.fn["fub_oauth_callback"].invoke_arn
   payload_format_version = "2.0"
-  timeout_milliseconds   = 15000   # correct attribute name (NOT timeout_in_millis)
+  timeout_milliseconds   = 15000 # correct attribute name (NOT timeout_in_millis)
 }
 
 resource "aws_apigatewayv2_route" "fub_oauth_callback" {
@@ -253,7 +253,7 @@ resource "aws_apigatewayv2_integration" "session_exchange" {
   integration_type       = "AWS_PROXY"
   integration_uri        = aws_lambda_function.fn["session_exchange"].invoke_arn
   payload_format_version = "2.0"
-  }
+}
 
 resource "aws_apigatewayv2_route" "session_exchange" {
   api_id    = aws_apigatewayv2_api.main.id

@@ -41,8 +41,8 @@ locals {
   env_apex = local.is_canonical ? var.domain_root : "${var.environment}.${var.domain_root}"
 
   # Public marketing site (apex + www). Prod only — staging is dashboard-only.
-  site_host = var.domain_root             # appointmentturn.com (prod)
-  www_host  = "www.${var.domain_root}"    # www.appointmentturn.com (prod)
+  site_host = var.domain_root          # appointmentturn.com (prod)
+  www_host  = "www.${var.domain_root}" # www.appointmentturn.com (prod)
 
   # Cognito-protected dashboard.
   #   prod    → app.appointmentturn.com
@@ -70,10 +70,10 @@ locals {
   ]
 
   # Public base URLs used by Lambdas for claim links / redirects (env-correct).
-  app_base_url       = "https://${local.dashboard_host}"
-  api_base_url       = "https://${local.api_host}"
-  dashboard_url      = "https://${local.dashboard_host}/dashboard"
-  fub_redirect_uri   = "https://${local.api_host}/v1/crm/fub/oauth/redirect"
+  app_base_url     = "https://${local.dashboard_host}"
+  api_base_url     = "https://${local.api_host}"
+  dashboard_url    = "https://${local.dashboard_host}/dashboard"
+  fub_redirect_uri = "https://${local.api_host}/v1/crm/fub/oauth/redirect"
 
   # ACM SANs for this environment's edge certificate (us-east-1, used by
   # CloudFront + API Gateway). Prod keeps its original 4-SAN set verbatim.

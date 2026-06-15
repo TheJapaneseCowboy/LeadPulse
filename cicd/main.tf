@@ -79,13 +79,11 @@ resource "aws_s3_bucket_public_access_block" "artifacts" {
 # ── CI secret: the TF_VARs the deploys need (fill once, post-apply) ───────────
 resource "aws_secretsmanager_secret" "cicd" {
   name        = "leadpulse/cicd/secrets"
-  description = "TF_VARs the pipeline injects into terraform apply (google creds, dev basic-auth pw)."
+  description = "TF_VARs the pipeline injects into terraform apply (dev/staging basic-auth pw)."
 }
 resource "aws_secretsmanager_secret_version" "cicd" {
   secret_id = aws_secretsmanager_secret.cicd.id
   secret_string = jsonencode({
-    google_client_id         = "REPLACE_ME"
-    google_client_secret     = "REPLACE_ME"
     site_basic_auth_password = "REPLACE_ME"
   })
   lifecycle { ignore_changes = [secret_string] }
@@ -182,8 +180,10 @@ resource "aws_iam_role_policy" "codepipeline" {
 # One reusable buildspec (cicd/buildspec.yml); behaviour is driven by env vars.
 locals {
   tf_secret_envs = [
-    { name = "TF_VAR_google_client_id", value = "${local.tf_secret}:google_client_id", type = "SECRETS_MANAGER" },
-    { name = "TF_VAR_google_client_secret", value = "${local.tf_secret}:google_client_secret", type = "SECRETS_MANAGER" },
+    # Google OAuth creds are read by the infra directly from Secrets Manager
+    # (leadpulse[/dev]/google/oauth) via a data source — the CodeBuild role's
+    # AdministratorAccess can read them — so they are NOT injected as TF_VARs.
+    # Only the dev/staging edge Basic-Auth password is still a TF_VAR.
     { name = "TF_VAR_site_basic_auth_password", value = "${local.tf_secret}:site_basic_auth_password", type = "SECRETS_MANAGER" },
   ]
 }
