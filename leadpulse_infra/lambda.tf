@@ -2,27 +2,27 @@
 
 locals {
   functions = {
-    ingest         = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
-    ai             = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
-    routing        = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
-    escalation     = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
-    crm_sync       = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
-    dashboard      = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
-    stripe_webhook = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
-    nurture        = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
-    pretoken       = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
-    authorizer     = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
-    waitlist       = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name } }
-    checkout       = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
-    fub_api_setup  = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
+    ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
+    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
+    routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
+    escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
+    crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
+    dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
+    stripe_webhook    = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
+    nurture           = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
+    pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
+    authorizer        = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
+    waitlist          = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name } }
+    checkout          = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
+    fub_api_setup     = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     fub_api_key_store = { role = aws_iam_role.fub_api_key_store.arn, timeout = 10, memory = 256, description = "Dashboard endpoint: store FUB API key in DynamoDB", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     # env URLs derived from locals (environments.tf): prod resolves to the exact
     # original literals (zero-diff); staging gets api.staging./staging. URLs.
-    fub_oauth_init = { role        = aws_iam_role.fub_oauth_init.arn, timeout     = 15, memory      = 256, description = "Sends OAuth-first FUB welcome email; mints opaque CSRF state with TTL.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri }}
-    fub_oauth_callback = { role        = aws_iam_role.fub_oauth_callback.arn, timeout     = 15, memory      = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri, DASHBOARD_URL = local.dashboard_url }}
-    presignup_link = {role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers."}
-    session_exchange = {role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie."}
-    }
+    fub_oauth_init     = { role = aws_iam_role.fub_oauth_init.arn, timeout = 15, memory = 256, description = "Sends OAuth-first FUB welcome email; mints opaque CSRF state with TTL.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri } }
+    fub_oauth_callback = { role = aws_iam_role.fub_oauth_callback.arn, timeout = 15, memory = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri, DASHBOARD_URL = local.dashboard_url } }
+    presignup_link     = { role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers." }
+    session_exchange   = { role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie." }
+  }
 
 
   # Non-sensitive config in env vars is fine per Security Spec Law 3.

@@ -34,7 +34,7 @@ resource "aws_cognito_user_pool" "brokers" {
     require_symbols   = local.password_policy.require_symbols
   }
 
-# Passkeys (WEB_AUTHN) require choice-based sign-in + at least one other factor.
+  # Passkeys (WEB_AUTHN) require choice-based sign-in + at least one other factor.
   sign_in_policy {
     allowed_first_auth_factors = ["PASSWORD", "WEB_AUTHN", "EMAIL_OTP"]
   }
@@ -92,8 +92,8 @@ resource "aws_cognito_user_pool" "brokers" {
     }
   }
 
-#E-MAIL OTP Verification 
-verification_message_template {
+  #E-MAIL OTP Verification 
+  verification_message_template {
     default_email_option = "CONFIRM_WITH_CODE"
     email_subject        = "Your AppointmentTurn verification code"
     email_message        = "Your AppointmentTurn code is {####}. It expires shortly. If you didn't request this, you can ignore this email."
@@ -132,8 +132,8 @@ resource "aws_cognito_user_pool_client" "broker_dashboard" {
 
   callback_urls = var.broker_callback_urls
   logout_urls   = var.broker_callback_urls
-  
-  depends_on = [aws_cognito_identity_provider.google]
+
+  depends_on          = [aws_cognito_identity_provider.google]
   explicit_auth_flows = ["ALLOW_USER_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
 
   # Brokers may read their team_id; they cannot write it.
@@ -250,7 +250,7 @@ resource "aws_lambda_permission" "cognito_pretoken_agents" {
 }
 
 data "aws_secretsmanager_secret_version" "google_oauth" {
-  secret_id = "${local.secret_ns}/google/oauth"   # leadpulse[/dev]/google/oauth
+  secret_id = "${local.secret_ns}/google/oauth" # leadpulse[/dev]/google/oauth
 }
 locals {
   google_oauth = jsondecode(data.aws_secretsmanager_secret_version.google_oauth.secret_string)

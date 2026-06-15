@@ -485,15 +485,15 @@ resource "aws_iam_role_policy" "stripe_webhook" {
 }
 
 resource "aws_iam_role_policy" "stripe_webhook_invoke_lambda" {
-  name   = "${local.prefix}-stripe-webhook-invoke-fub"
-  role   = aws_iam_role.stripe_webhook.id
+  name = "${local.prefix}-stripe-webhook-invoke-fub"
+  role = aws_iam_role.stripe_webhook.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-#       Resource = aws_lambda_function.fn["fub_api_setup"].arn
+        Effect = "Allow"
+        Action = ["lambda:InvokeFunction"]
+        #       Resource = aws_lambda_function.fn["fub_api_setup"].arn
         Resource = aws_lambda_function.fn["fub_oauth_init"].arn
       }
     ]
@@ -650,12 +650,12 @@ resource "aws_iam_role_policy" "waitlist" {
 
 # ── FUB API Setup Role ────────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_setup" {
-  name = "${local.prefix}-fub-api-setup-role"
+  name               = "${local.prefix}-fub-api-setup-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
 resource "aws_iam_role_policy" "fub_api_setup" {
-  role   = aws_iam_role.fub_api_setup.id
+  role = aws_iam_role.fub_api_setup.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -673,12 +673,12 @@ resource "aws_iam_role_policy" "fub_api_setup" {
 
 # ── FUB API Key Store Role ────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_key_store" {
-  name = "${local.prefix}-fub-api-key-store-role"
+  name               = "${local.prefix}-fub-api-key-store-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
 resource "aws_iam_role_policy" "fub_api_key_store" {
-  role   = aws_iam_role.fub_api_key_store.id
+  role = aws_iam_role.fub_api_key_store.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
