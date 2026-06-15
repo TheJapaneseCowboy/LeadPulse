@@ -248,3 +248,10 @@ resource "aws_lambda_permission" "cognito_pretoken_agents" {
   principal     = "cognito-idp.amazonaws.com"
   source_arn    = aws_cognito_user_pool.agents.arn
 }
+
+data "aws_secretsmanager_secret_version" "google_oauth" {
+  secret_id = "${local.secret_ns}/google/oauth"   # leadpulse[/dev]/google/oauth
+}
+locals {
+  google_oauth = jsondecode(data.aws_secretsmanager_secret_version.google_oauth.secret_string)
+}

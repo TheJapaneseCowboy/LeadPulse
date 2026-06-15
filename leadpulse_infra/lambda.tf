@@ -97,6 +97,13 @@ resource "aws_lambda_function" "fn" {
   timeout          = each.value.timeout
   memory_size      = each.value.memory
 
+  # Encrypt environment variables with the project CMK (Security Spec §10).
+  # The execution roles are granted kms:Decrypt on this key (iam.tf + kms.tf),
+  # and the live waitlist function was already switched to this key out-of-band;
+  # declaring it here keeps that fix and prevents apply from reverting to the
+  # default aws/lambda key (which the roles cannot decrypt → cold-start failure).
+  kms_key_arn = aws_kms_key.main.arn
+
   environment {
     # This merges common variables AND the Account ID, 
     # then adds any function-specific overrides (like waitlist table).

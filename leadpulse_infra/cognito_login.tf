@@ -47,8 +47,8 @@ resource "aws_cognito_identity_provider" "google" {
   provider_type = "Google"
 
   provider_details = {
-    client_id        = var.google_client_id
-    client_secret    = var.google_client_secret
+    client_id     = local.google_oauth.client_id
+    client_secret = local.google_oauth.client_secret
     authorize_scopes = "openid email profile"
   }
 
