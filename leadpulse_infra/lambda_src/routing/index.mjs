@@ -24,7 +24,8 @@ import { DynamoDBDocumentClient, QueryCommand, GetCommand, TransactWriteCommand,
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
-import crypto from "crypto";
+import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
+import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -40,13 +41,6 @@ async function getSecrets() {
   _sec = { twilio: JSON.parse(t.SecretString), jwt: JSON.parse(j.SecretString) };
   _exp = Date.now() + 300_000;
   return _sec;
-}
-
-function signClaimToken(payload, secret) {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body   = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig    = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  return `${header}.${body}.${sig}`;
 }
 
 export const handler = async (event) => {
@@ -65,7 +59,7 @@ export const handler = async (event) => {
 
   // D-3: use the canonical lead_id threaded from ingest → ai; never re-mint.
   // Deterministic phone-derived fallback keeps it consistent if the field is absent.
-  const leadId = lead_id ?? `LEAD#${lead.phone}`;
+  const leadId = lead_id ?? leadIdFor(lead.phone);
 
   // FIX 2 — fetch team METADATA to get twilio_number for the From field
   const teamRes = await ddb.send(new GetCommand({
@@ -216,7 +210,7 @@ async function runWeeklyDecay() {
     for (const a of page.Items ?? []) {
       scanned++;
       const score = typeof a.lpp_score === "number" ? a.lpp_score : 5.0;
-      const next  = Math.round((score + (5.0 - score) * 0.05) * 100) / 100; // 5% toward 5.0
+      const next  = decayScore(score);
       if (next === score) continue;
       await ddb.send(new UpdateCommand({
         TableName:                 process.env.TABLE_NAME,
