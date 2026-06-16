@@ -27,6 +27,7 @@ import {
   AdminSetUserPasswordCommand,
 } from "@aws-sdk/client-cognito-identity-provider";   // P2-1
 import crypto from "crypto";
+import twilio from "twilio";   // D-2: number provisioning
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
@@ -39,6 +40,49 @@ async function getSecret() {
   _sec = JSON.parse(r.SecretString);
   _exp = Date.now() + 300_000;
   return _sec;
+}
+
+// D-2: Twilio secret (separate 5-min cache from the Stripe one).
+let _twilio = null, _twilioExp = 0;
+async function getTwilioSecret() {
+  if (Date.now() < _twilioExp && _twilio) return _twilio;
+  const r    = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO }));
+  _twilio    = JSON.parse(r.SecretString);
+  _twilioExp = Date.now() + 300_000;
+  return _twilio;
+}
+
+// ── D-2: provision a Twilio number for the tenant + point its inbound SMS
+// webhook at our /v1/webhook/twilio route, then store the number on TEAM METADATA
+// (the twilio-number-index GSI projects it, so inbound replies resolve to the team).
+// NON-FATAL: requires a live, funded Twilio account with creds in SECRET_TWILIO
+// and — for US SMS — an approved A2P 10DLC campaign. A failure logs ERROR and does
+// NOT block tenant provisioning or the 200 ack.
+async function provisionAndStoreTwilioNumber(teamId) {
+  try {
+    const t       = await getTwilioSecret();
+    const client  = twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
+    const webhook = process.env.TWILIO_INBOUND_WEBHOOK_URL; // https://api[.dev].appointmentturn.com/v1/webhook/twilio
+    const [avail] = await client.availablePhoneNumbers("US").local.list({ smsEnabled: true, limit: 1 });
+    if (!avail) {
+      console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_NO_NUMBER_AVAILABLE", teamId, ts: Date.now() }));
+      return;
+    }
+    const purchased = await client.incomingPhoneNumbers.create({
+      phoneNumber: avail.phoneNumber,
+      smsMethod:   "POST",
+      smsUrl:      webhook,
+    });
+    await ddb.send(new UpdateCommand({
+      TableName:                 process.env.TABLE_NAME,
+      Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      UpdateExpression:          "SET twilio_number = :n, twilio_number_sid = :s, updated_at = :t",
+      ExpressionAttributeValues: { ":n": purchased.phoneNumber, ":s": purchased.sid, ":t": Date.now() },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "TWILIO_NUMBER_PROVISIONED", teamId, number: `***${purchased.phoneNumber.slice(-4)}`, ts: Date.now() }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "TWILIO_PROVISION_FAILED", teamId, error: err.message, ts: Date.now() }));
+  }
 }
 
 // P2-3: Broker pool ID, read from SECRET_COGNITO (5-min cache). Prefers an
@@ -206,6 +250,9 @@ async function provisionNewTenant(session) {
 
   // P2-1: create the broker login account (non-fatal).
   await createBrokerUser(teamId, session.customer_details?.email, session.customer_details?.name);
+
+  // D-2: provision + store the tenant's Twilio number (non-fatal; needs live Twilio + A2P).
+  await provisionAndStoreTwilioNumber(teamId);
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",

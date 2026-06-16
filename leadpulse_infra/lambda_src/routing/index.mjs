@@ -20,11 +20,12 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, TransactWriteCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
-import crypto from "crypto";
+import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
+import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -42,16 +43,23 @@ async function getSecrets() {
   return _sec;
 }
 
-function signClaimToken(payload, secret) {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body   = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig    = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  return `${header}.${body}.${sig}`;
-}
-
 export const handler = async (event) => {
-  const { teamId, lead } = event;
+  // ── D-5: weekly LPP decay (EventBridge) ──────────────────────────────────
+  // The lpp-decay rule sends {action:"lpp_decay"} on cron(Mon 00:00 UTC). This is
+  // an ADMIN SWEEP across ALL teams — a documented Law-2 exception (not a
+  // tenant-scoped request; see runWeeklyDecay below).
+  if (event?.action === "lpp_decay"
+      || event?.["detail-type"] === "Scheduled Event"
+      || event?.source === "aws.events") {
+    return runWeeklyDecay();
+  }
+
+  const { teamId, lead, lead_id } = event;
   if (!teamId) throw new Error("No teamId — failing closed");
+
+  // D-3: use the canonical lead_id threaded from ingest → ai; never re-mint.
+  // Deterministic phone-derived fallback keeps it consistent if the field is absent.
+  const leadId = lead_id ?? leadIdFor(lead.phone);
 
   // FIX 2 — fetch team METADATA to get twilio_number for the From field
   const teamRes = await ddb.send(new GetCommand({
@@ -85,7 +93,7 @@ export const handler = async (event) => {
     console.log(JSON.stringify({ level: "WARN", event: "ALL_AGENTS_RED_ZONE", teamId, ts: Date.now() }));
 
     // Blast every agent regardless of score as emergency fallback
-    await blastAllAgents(agentsRes.Items ?? [], teamId, lead, teamRes.Item);
+    await blastAllAgents(agentsRes.Items ?? [], teamId, lead, teamRes.Item, leadId);
     return { ok: true, failover: true };
   }
 
@@ -105,9 +113,8 @@ export const handler = async (event) => {
   }));
 
   const secrets = await getSecrets();
-  const leadId  = `LEAD#${Date.now()}#${lead.phone}`;
 
-  // Sign one-time claim JWT (3-min expiry).
+  // Sign one-time claim JWT (3-min expiry). leadId is the canonical id from above.
   const agentId    = selected.SK.replace("AGENT#", "");
   const claimToken = signClaimToken(
     { lead_id: leadId, team_id: teamId, agent_id: agentId, exp: Math.floor(Date.now() / 1000) + 180 },
@@ -154,7 +161,7 @@ export const handler = async (event) => {
 };
 
 // Emergency blast to ALL agents when entire pool is in Red Zone
-async function blastAllAgents(agents, teamId, lead, team) {
+async function blastAllAgents(agents, teamId, lead, team, leadId) {
   const secrets = await getSecrets();
   const client  = twilio(
     secrets.twilio.apiKeySid,
@@ -163,7 +170,6 @@ async function blastAllAgents(agents, teamId, lead, team) {
   );
 
   const agentId    = "FAILOVER";
-  const leadId     = `LEAD#${Date.now()}#${lead.phone}`;
   const stealToken = signClaimToken(
     { lead_id: leadId, team_id: teamId, agent_id: agentId, exp: Math.floor(Date.now() / 1000) + 180 },
     secrets.jwt.private_key,
@@ -184,4 +190,38 @@ async function blastAllAgents(agents, teamId, lead, team) {
     }).catch(err => console.log(JSON.stringify({ level: "WARN", event: "BLAST_SMS_FAIL", agentSK: a.SK, error: err.message }))));
 
   await Promise.all(sends);
+}
+
+// ── D-5: weekly LPP score decay ──────────────────────────────────────────────
+// Drift every agent's lpp_score toward the 5.0 baseline by 5% of the gap, once a
+// week (Master Doc §8). LAW-2 EXCEPTION (documented): this is an account-wide
+// admin sweep, not a tenant-scoped request, so it Scans across all teams rather
+// than querying a single PK. The routing role is granted dynamodb:Scan for this.
+async function runWeeklyDecay() {
+  let scanned = 0, updated = 0, ExclusiveStartKey;
+  do {
+    const page = await ddb.send(new ScanCommand({
+      TableName:                 process.env.TABLE_NAME,
+      FilterExpression:          "begins_with(SK, :a)",
+      ExpressionAttributeValues: { ":a": "AGENT#" },
+      ProjectionExpression:      "PK, SK, lpp_score",
+      ExclusiveStartKey,
+    }));
+    for (const a of page.Items ?? []) {
+      scanned++;
+      const score = typeof a.lpp_score === "number" ? a.lpp_score : 5.0;
+      const next  = decayScore(score);
+      if (next === score) continue;
+      await ddb.send(new UpdateCommand({
+        TableName:                 process.env.TABLE_NAME,
+        Key:                       { PK: a.PK, SK: a.SK },
+        UpdateExpression:          "SET lpp_score = :v, last_decay_at = :t",
+        ExpressionAttributeValues: { ":v": next, ":t": Date.now() },
+      }));
+      updated++;
+    }
+    ExclusiveStartKey = page.LastEvaluatedKey;
+  } while (ExclusiveStartKey);
+  console.log(JSON.stringify({ level: "INFO", event: "LPP_DECAY_SWEEP", scanned, updated, ts: Date.now() }));
+  return { ok: true, decay: true, scanned, updated };
 }

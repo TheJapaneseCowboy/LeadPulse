@@ -172,9 +172,10 @@ resource "aws_iam_role_policy" "routing" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "DynamoAgentQueue"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+        Sid    = "DynamoAgentQueue"
+        Effect = "Allow"
+        # dynamodb:Scan added for the D-5 weekly LPP-decay admin sweep (Law-2 exception).
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems", "dynamodb:Scan"]
         Resource = local.table_arn
       },
       {
@@ -452,10 +453,13 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Resource = local.table_arn
       },
       {
-        Sid      = "Secrets"
-        Effect   = "Allow"
-        Action   = "secretsmanager:GetSecretValue"
-        Resource = aws_secretsmanager_secret.stripe.arn
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.stripe.arn,
+          aws_secretsmanager_secret.twilio.arn, # D-2: number provisioning at signup
+        ]
       },
       {
         Sid      = "KMS"
@@ -650,7 +654,7 @@ resource "aws_iam_role_policy" "waitlist" {
 
 # ── FUB API Setup Role ────────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_setup" {
-  name = "${local.prefix}-fub-api-setup-role"
+  name               = "${local.prefix}-fub-api-setup-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
@@ -673,7 +677,7 @@ resource "aws_iam_role_policy" "fub_api_setup" {
 
 # ── FUB API Key Store Role ────────────────────────────────────────────────
 resource "aws_iam_role" "fub_api_key_store" {
-  name = "${local.prefix}-fub-api-key-store-role"
+  name               = "${local.prefix}-fub-api-key-store-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 

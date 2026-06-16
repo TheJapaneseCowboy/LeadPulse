@@ -130,9 +130,41 @@ export const handler = async (event) => {
       Item: { PK: dedupPK, SK: "DEDUP", expires_at: Math.floor(Date.now() / 1000) + 172_800 },
     }));
 
+    // ── D-3: persist the canonical LEAD record ───────────────────────────────
+    // lead_id is DETERMINISTIC from the phone, so every downstream stage
+    // (ai → routing → escalation → dashboard claim) derives the SAME key without
+    // having to carry the id through the reply path (Twilio replies don't carry it).
+    // PK/SK match the existing read sites: escalation GetCommand + dashboard
+    // claim/list (PK = TEAM#<id>#LEAD, SK = LEAD#<phone>, status = routing_status).
+    const nowIso = new Date().toISOString();
+    const leadId = `LEAD#${payload.phone}`;
+    await ddb.send(new PutCommand({
+      TableName: process.env.TABLE_NAME,
+      Item: {
+        PK:               `TEAM#${teamId}#LEAD`,
+        SK:               leadId,
+        lead_id:          leadId,
+        team_id:          teamId,
+        phone:            payload.phone,
+        name:             payload.name             ?? null,
+        email:            payload.email            ?? null,
+        source:           payload.source           ?? "unknown",
+        property_address: payload.property_address ?? null,
+        price:            payload.price            ?? null,
+        routing_status:   "PENDING",
+        created_at:       nowIso,
+        updated_at:       nowIso,
+        // lead-status-index (gsi1): per-team recency feed; previously inert.
+        gsi1pk:           `TEAM#${teamId}#LEAD`,
+        gsi1sk:           nowIso,
+        expires_at:       Math.floor(Date.now() / 1000) + 7_776_000, // 90-day TTL
+      },
+    }));
+
     // Enqueue — team_id from path, body team_id ignored (Law 1)
     const normalized = {
       team_id:          teamId,
+      lead_id:          leadId,                 // D-3: canonical id carried to ai
       phone:            payload.phone,
       name:             payload.name            ?? null,
       email:            payload.email           ?? null,

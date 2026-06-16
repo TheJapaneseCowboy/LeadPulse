@@ -28,15 +28,18 @@ locals {
   # Non-sensitive config in env vars is fine per Security Spec Law 3.
   # All secrets (API keys) are fetched from Secrets Manager at cold start.
   common_env = merge({
-    ENVIRONMENT             = var.environment
-    REGION                  = local.region
-    TABLE_NAME              = aws_dynamodb_table.main.name
-    LEAD_QUEUE_URL          = aws_sqs_queue.lead_queue.url
-    ESCALATION_QUEUE_URL    = aws_sqs_queue.escalation_queue.url
-    ANTHROPIC_MODEL_QUALIFY = var.anthropic_model_qualify
-    ANTHROPIC_MODEL_COMPLEX = var.anthropic_model_complex
-    SES_FROM_ADDRESS        = var.ses_from_address
-    TENANT_ROLE_ARN         = aws_iam_role.tenant_data.arn
+    ENVIRONMENT          = var.environment
+    REGION               = local.region
+    TABLE_NAME           = aws_dynamodb_table.main.name
+    LEAD_QUEUE_URL       = aws_sqs_queue.lead_queue.url
+    ESCALATION_QUEUE_URL = aws_sqs_queue.escalation_queue.url
+    # D-2: inbound-SMS webhook the stripe_webhook Lambda sets on a newly provisioned
+    # Twilio number. Env-correct (api.appointmentturn.com / api.dev.appointmentturn.com).
+    TWILIO_INBOUND_WEBHOOK_URL = "${local.api_base_url}/v1/webhook/twilio"
+    ANTHROPIC_MODEL_QUALIFY    = var.anthropic_model_qualify
+    ANTHROPIC_MODEL_COMPLEX    = var.anthropic_model_complex
+    SES_FROM_ADDRESS           = var.ses_from_address
+    TENANT_ROLE_ARN            = aws_iam_role.tenant_data.arn
     # BROKER_ISSUER and AGENT_ISSUER are intentionally omitted here.
     # The authorizer Lambda reads them at cold start from SECRET_COGNITO
     # (leadpulse/cognito/main), which avoids a dependency cycle:
