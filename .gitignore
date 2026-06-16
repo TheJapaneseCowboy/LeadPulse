@@ -29,6 +29,13 @@ crash.*.log
 # Exclude all .tfvars files as they usually contain secrets/credentials
 *.tfvars
 *.tfvars.json
+# ...except these env-config tfvars — they hold NO secrets (the basic-auth password
+# is a TF_VAR from leadpulse/cicd/secrets; Google/Stripe creds live in Secrets
+# Manager) and CI/CD must read them to plan & apply.
+!leadpulse_infra/dev.tfvars
+!leadpulse_infra/prod.tfvars
+!leadpulse_infra/staging.tfvars
+!cicd/cicd.tfvars
 
 # Ignore override files if they contain local-specific settings
 override.tf

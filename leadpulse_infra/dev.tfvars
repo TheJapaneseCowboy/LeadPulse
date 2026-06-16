@@ -1,0 +1,53 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# dev.tfvars — DEV environment (dev.appointmentturn.com), SECONDARY/non-canonical.
+# Usage: terraform plan -var-file=dev.tfvars   (under the dev backend)
+#
+#   • environment=dev            → resources named leadpulse-dev-*
+#   • manage_shared_dns=false    → does NOT own the zone/email/SES/marketing/state
+#                                  bucket; data-looks-up the appointmentturn.com
+#                                  zone and adds only dev.* records.
+#   • dashboard=dev.appointmentturn.com, api=api.dev., auth=auth.dev.
+#
+# Secrets are env-scoped: dev creates its OWN containers under leadpulse/dev/*
+# (twilio, anthropic, stripe, crm/followupboss, crm/sierra, jwt/signing,
+# cognito). Fill them with TEST values post-apply (see `terraform output
+# secret_arns`). Prod's leadpulse/* secrets are untouched.
+# ─────────────────────────────────────────────────────────────────────────────
+
+project     = "leadpulse"
+environment = "dev"
+aws_region  = "us-east-1"
+
+domain_root       = "appointmentturn.com"
+manage_shared_dns = false
+
+# Keep the dev shell private (edge Basic-Auth). export TF_VAR_site_basic_auth_password=...
+enable_site_basic_auth = true
+site_basic_auth_user   = "dev"
+
+broker_callback_urls = [
+  "https://dev.appointmentturn.com/dashboard",
+  "https://dev.appointmentturn.com",
+]
+agent_callback_urls = [
+  "https://dev.appointmentturn.com/dashboard",
+  "https://dev.appointmentturn.com",
+]
+
+ses_domain       = ""
+ses_from_address = ""
+
+cognito_user_pool_tier         = "ESSENTIALS"
+cognito_advanced_security_mode = "OFF"
+enable_dashboard_hosting       = true
+
+alert_email           = ""
+budget_thresholds_usd = [25, 50]
+
+anthropic_model_qualify = "claude-haiku-4-5-20251001"
+anthropic_model_complex = "claude-sonnet-4-6"
+nurture_schedule        = "rate(1 hour)"
+lpp_decay_schedule      = "cron(0 0 ? * MON *)"
+
+# Google: supply via TF_VAR_google_client_id / TF_VAR_google_client_secret, and
+# register https://auth.dev.appointmentturn.com/oauth2/idpresponse in the Google client.
