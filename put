@@ -1,0 +1,5 @@
+Terraform v1.15.5
+on darwin_arm64
+
+Your version of Terraform is out of date! The latest version
+is 1.15.6. You can update by downloading from https://developer.hashicorp.com/terraform/install
