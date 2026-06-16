@@ -1,6 +1,6 @@
 # Backend for the CI/CD pipeline's OWN state (separate from prod/dev).
 bucket         = "leadpulse-tfstate-761103827023"
 key            = "cicd/terraform.tfstate"
-region         = "us-east-1"
-dynamodb_table = "leadpulse-tf-locks"
-encrypt        = true
+region       = "us-east-1"
+use_lockfile = true
+encrypt      = true
