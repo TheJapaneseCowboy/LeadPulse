@@ -1,0 +1,46 @@
+name: validate
+
+# PR validation — same checks as the pipeline's Validate stage, but on GitHub's
+# runners. Read-only and entirely offline (terraform init -backend=false), so it
+# needs no AWS credentials, no connection, and no webhook. Deploys still happen
+# only via CodePipeline on push to main.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: fmt + validate + tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: leadpulse_infra
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.6.6"
+          terraform_wrapper: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive
+
+      - name: terraform init (no backend)
+        run: terraform init -backend=false -input=false
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: unit tests (node --test)
+        run: if [ -d tests ]; then ( cd tests && node --test ); fi
