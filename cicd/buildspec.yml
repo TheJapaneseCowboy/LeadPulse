@@ -19,6 +19,21 @@ phases:
       - cd "${INFRA_DIR}"
       - |
         set -eu
+
+        # Bundle Lambda dependencies on THIS runner. The null_resource.install_dependencies
+        # local-exec in lambda.tf does NOT run in CI: its trigger (package.json sha1) is
+        # unchanged, so on an ephemeral CodeBuild box node_modules is never created and the
+        # archive_file data source zips dep-less source -> Lambda ERR_MODULE_NOT_FOUND for
+        # any non-@aws-sdk package (stripe, twilio, lib-dynamodb, ...). Install here, BEFORE
+        # terraform reads archive_file, so the zip (and its source_code_hash) include deps.
+        install_lambda_deps() {
+          for d in lambda_src/*/ ; do
+            [ -f "${d}package.json" ] || continue
+            echo "npm install --omit=dev in ${d}"
+            ( cd "$d" && npm install --omit=dev --no-audit --no-fund )
+          done
+        }
+
         case "${TF_COMMAND}" in
           validate)
             terraform fmt -check -recursive
@@ -27,10 +42,12 @@ phases:
             if [ -d tests ]; then ( cd tests && node --test ); fi
             ;;
           apply-auto)
+            install_lambda_deps
             terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
             terraform apply -input=false -auto-approve -var-file="${TF_VAR_FILE}"
             ;;
           plan)
+            install_lambda_deps
             terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
             terraform plan  -input=false -var-file="${TF_VAR_FILE}"
             ;;
