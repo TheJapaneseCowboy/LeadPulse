@@ -174,7 +174,8 @@ resource "aws_iam_role_policy" "routing" {
       {
         Sid      = "DynamoAgentQueue"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+        # dynamodb:Scan added for the D-5 weekly LPP-decay admin sweep (Law-2 exception).
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems", "dynamodb:Scan"]
         Resource = local.table_arn
       },
       {
@@ -455,7 +456,10 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Sid      = "Secrets"
         Effect   = "Allow"
         Action   = "secretsmanager:GetSecretValue"
-        Resource = aws_secretsmanager_secret.stripe.arn
+        Resource = [
+          aws_secretsmanager_secret.stripe.arn,
+          aws_secretsmanager_secret.twilio.arn, # D-2: number provisioning at signup
+        ]
       },
       {
         Sid      = "KMS"

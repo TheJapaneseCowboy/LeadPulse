@@ -227,10 +227,13 @@ export const handler = async (event) => {
       // Trigger routing when qualification is complete.
       if (aiRaw.includes("QUALIFICATION_COMPLETE:")) {
         const fnPrefix = process.env.TABLE_NAME.replace("-master", "");
+        // D-3: canonical lead_id. New-lead messages carry lead.lead_id; replies
+        // don't, so derive it deterministically from the phone (the formula ingest used).
+        const leadId = lead.lead_id ?? `LEAD#${lead.phone}`;
         await lam.send(new InvokeCommand({
           FunctionName:   `${fnPrefix}-routing`,
           InvocationType: "Event",
-          Payload: Buffer.from(JSON.stringify({ teamId, lead, aiText: aiRaw })),
+          Payload: Buffer.from(JSON.stringify({ teamId, lead, lead_id: leadId, aiText: aiRaw })),
         }));
         await lam.send(new InvokeCommand({
           FunctionName:   `${fnPrefix}-crm_sync`,

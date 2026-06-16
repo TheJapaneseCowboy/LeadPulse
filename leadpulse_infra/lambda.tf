@@ -33,6 +33,9 @@ locals {
     TABLE_NAME              = aws_dynamodb_table.main.name
     LEAD_QUEUE_URL          = aws_sqs_queue.lead_queue.url
     ESCALATION_QUEUE_URL    = aws_sqs_queue.escalation_queue.url
+    # D-2: inbound-SMS webhook the stripe_webhook Lambda sets on a newly provisioned
+    # Twilio number. Env-correct (api.appointmentturn.com / api.dev.appointmentturn.com).
+    TWILIO_INBOUND_WEBHOOK_URL = "${local.api_base_url}/v1/webhook/twilio"
     ANTHROPIC_MODEL_QUALIFY = var.anthropic_model_qualify
     ANTHROPIC_MODEL_COMPLEX = var.anthropic_model_complex
     SES_FROM_ADDRESS        = var.ses_from_address
