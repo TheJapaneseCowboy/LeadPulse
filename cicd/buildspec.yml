@@ -18,7 +18,7 @@ phases:
     commands:
       - cd "${INFRA_DIR}"
       - |
-        set -euo pipefail
+        set -eu
         case "${TF_COMMAND}" in
           validate)
             terraform fmt -check -recursive
