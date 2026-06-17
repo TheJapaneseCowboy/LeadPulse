@@ -72,6 +72,15 @@ function log(level, event, data = {}) {
 
 // ── MAIN WEBHOOK HANDLER (external lead sources: Zillow, Facebook, website) ──
 export const handler = async (event) => {
+  // D-1 — inbound Twilio SMS replies arrive on POST /v1/webhook/twilio, which has
+  // NO {teamId} path param. Without this branch they fall through to the lead-source
+  // path below, fail the teamId check, and 401 — silently dropping every lead reply.
+  // Route-key match is exact; rawPath is the fallback for direct invokes.
+  if (event.routeKey === "POST /v1/webhook/twilio" ||
+      event.rawPath?.endsWith("/v1/webhook/twilio")) {
+    return twilioHandler(event);
+  }
+
   try {
     // Law 1: team_id from URL path ONLY
     const teamId = event.pathParameters?.teamId;
