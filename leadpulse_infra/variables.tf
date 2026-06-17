@@ -109,6 +109,20 @@ variable "enable_dashboard_hosting" {
   default     = true
 }
 
+# ── Marketing site (per-env opt-in) ───────────────────────────────────────────
+variable "enable_marketing_site" {
+  description = <<-EOT
+    Give THIS environment a prod-like host split: a public marketing site at the
+    env apex (e.g. dev.appointmentturn.com) and the dashboard moved to app.<apex>
+    (e.g. app.dev.appointmentturn.com). Prod already gets the marketing site by
+    owning the shared DNS (manage_shared_dns=true); this flag lets a NON-canonical
+    env (dev) opt in WITHOUT owning the zone/SES/email. Leave false for staging so
+    it stays dashboard-only on its apex. Prod ignores this (driven by manage_shared_dns).
+  EOT
+  type        = bool
+  default     = false
+}
+
 # ── Monitoring ────────────────────────────────────────────────────────────────
 variable "alert_email" {
   description = "Email for budget over-run + Lambda error alerts. Leave empty to skip."

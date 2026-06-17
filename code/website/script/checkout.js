@@ -1,8 +1,10 @@
 /* AppointmentTurn — shared client behaviour for pricing subpages */
 (function () {
-  // ---- Config: point these at your real endpoints ----
-  var API_BASE = "https://api.appointmentturn.com"; // your API Gateway (the checkout route)
-  var APP_BASE = "https://app.appointmentturn.com";  // fallback if the API isn't reachable yet
+  // ---- Config: host-aware so dev.appointmentturn.com hits the dev API ----
+  // Matches dev.appointmentturn.com, www.dev.* and app.dev.* ; prod stays prod.
+  var IS_DEV   = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  var API_BASE = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
+  var APP_BASE = IS_DEV ? "https://app.dev.appointmentturn.com" : "https://app.appointmentturn.com";
 
   // ---- Secure Stripe checkout: browser only sends a plan name ----
   async function startCheckout(plan, btn) {
@@ -66,7 +68,8 @@ console.error("[checkout]", err);
 (function () {
   var form = document.getElementById("waitlistForm");
   if (!form) return;
-  var WAITLIST_ENDPOINT = "https://api.appointmentturn.com/v1/waitlist"; // or a Formspree URL for a no-backend launch
+  var WL_IS_DEV = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  var WAITLIST_ENDPOINT = (WL_IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com") + "/v1/waitlist";
   var msg = document.getElementById("wl-msg");
   var btn = document.getElementById("wl-submit");
 

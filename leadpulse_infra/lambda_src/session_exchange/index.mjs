@@ -15,8 +15,11 @@ import { CognitoIdentityProviderClient, AdminUserGlobalSignOutCommand } from "@a
 const sm      = new SecretsManagerClient({});
 const cognito = new CognitoIdentityProviderClient({});
 
-const TOKEN_ENDPOINT  = "https://auth.appointmentturn.com/oauth2/token";
-const REDIRECT_URI    = "https://app.appointmentturn.com/dashboard";
+// Env-aware. prod injects neither var (lambda.tf) → fallbacks resolve to the
+// original prod literals (zero-diff); dev injects auth.dev / app.dev hosts so the
+// hosted-UI code exchange targets the correct environment.
+const TOKEN_ENDPOINT  = `${process.env.AUTH_BASE_URL ?? "https://auth.appointmentturn.com"}/oauth2/token`;
+const REDIRECT_URI    = process.env.DASHBOARD_URL ?? "https://app.appointmentturn.com/dashboard";
 const COOKIE_DOMAIN   = ".appointmentturn.com";
 const SESSION_MAX_AGE = 3600;
 

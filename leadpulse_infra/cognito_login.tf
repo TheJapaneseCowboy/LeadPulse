@@ -21,6 +21,18 @@ resource "aws_cognito_user_pool_domain" "auth" {
   depends_on = [aws_acm_certificate_validation.auth]
 }
 
+# ── Managed Login branding (REQUIRED for managed_login_version = 2) ───────────
+# Without a published branding style per app client, the hosted login page shows
+# "Login pages unavailable. Please contact an administrator."
+#
+# NOTE: not managed in Terraform — the pinned aws provider in this workspace does
+# not expose aws_cognito_managed_login_branding. Create it once per non-prod pool
+# with Cognito's default style via the CLI (see runbook), e.g.:
+#   aws cognito-idp create-managed-login-branding \
+#     --user-pool-id <broker_pool_id> --client-id <broker_client_id> \
+#     --use-cognito-provided-values --region us-east-1
+# prod's branding is managed out-of-band (console).
+
 
 
 # Route 53 A-alias → the CloudFront distribution Cognito provisions for the domain.

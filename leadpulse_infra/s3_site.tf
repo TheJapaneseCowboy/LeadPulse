@@ -8,8 +8,10 @@
 
 # ── S3 BUCKET: MARKETING SITE (PRIVATE, prod-only) ───────────────────────────
 resource "aws_s3_bucket" "site" {
-  count  = local.manage_shared_dns ? 1 : 0
-  bucket = "appointmentturn-site"
+  count = local.marketing_enabled ? 1 : 0
+  # Canonical keeps the existing global name (prod zero-diff); a non-canonical
+  # marketing env gets an env-scoped name so it never collides with prod's bucket.
+  bucket = local.is_canonical ? "appointmentturn-site" : "${local.prefix}-site"
 
   tags = {
     Name = "appointmentturn-marketing-site"
@@ -22,7 +24,7 @@ moved {
 }
 
 resource "aws_s3_bucket_public_access_block" "site" {
-  count                   = local.manage_shared_dns ? 1 : 0
+  count                   = local.marketing_enabled ? 1 : 0
   bucket                  = aws_s3_bucket.site[0].id
   block_public_acls       = true
   block_public_policy     = true
@@ -37,7 +39,7 @@ moved {
 
 # ── S3 BUCKET POLICY: OAC-ONLY ACCESS (prod-only) ────────────────────────────
 resource "aws_s3_bucket_policy" "site" {
-  count  = local.manage_shared_dns ? 1 : 0
+  count  = local.marketing_enabled ? 1 : 0
   bucket = aws_s3_bucket.site[0].id
 
   policy = jsonencode({

@@ -211,6 +211,7 @@ async function provisionNewTenant(session) {
         stripe_customer_id:     customerId,
         stripe_subscription_id: subId,
         subscription_status:    "active",
+        onboarding_complete:    false,   // gate: cleared by /v1/onboarding/complete
         plan,
         max_agents:             PLAN_MAX_AGENTS[plan] ?? 1,
         ai_persona_name:        "Sarah",
@@ -248,8 +249,12 @@ async function provisionNewTenant(session) {
     console.log(`[Provision] QUEUE for ${teamId} already exists, skipping`);
   }
 
-  // P2-1: create the broker login account (non-fatal).
-  await createBrokerUser(teamId, session.customer_details?.email, session.customer_details?.name);
+  // NOTE: the broker Cognito account is NO LONGER created here. The post-checkout
+  // onboarding screen lets the customer choose their OWN login email (username ==
+  // email is immutable in Cognito), so /v1/onboarding/complete creates the user
+  // with the chosen email + password. Pre-creating with the checkout email here
+  // would collide (UsernameExists) when the chosen email matches. createBrokerUser
+  // is retained as a helper for ops/backfill but is intentionally not called.
 
   // D-2: provision + store the tenant's Twilio number (non-fatal; needs live Twilio + A2P).
   await provisionAndStoreTwilioNumber(teamId);

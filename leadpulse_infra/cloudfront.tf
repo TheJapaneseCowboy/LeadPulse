@@ -11,8 +11,8 @@
 # as literals so the prod plan stays zero-diff; `moved` blocks migrate the
 # existing prod state into the count form with no destroy.
 resource "aws_cloudfront_origin_access_control" "site" {
-  count                             = local.manage_shared_dns ? 1 : 0
-  name                              = "appointmentturn-oac"
+  count                             = local.marketing_enabled ? 1 : 0
+  name                              = local.is_canonical ? "appointmentturn-oac" : "${local.prefix}-oac"
   description                       = "OAC for appointmentturn.com marketing site"
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
@@ -32,8 +32,8 @@ data "aws_cloudfront_cache_policy" "optimized" {
 # ── CLOUDFRONT: REDIRECT FUNCTION (LEGAL PAGE) ───────────────────────────────
 # Redirects /legal.html → /subpages/legal.html
 resource "aws_cloudfront_function" "legal_redirect" {
-  count   = local.manage_shared_dns ? 1 : 0
-  name    = "RedirectLegal"
+  count   = local.marketing_enabled ? 1 : 0
+  name    = local.is_canonical ? "RedirectLegal" : "RedirectLegal-${local.prefix}"
   runtime = "cloudfront-js-1.0"
   comment = "Redirects /legal.html to /subpages/legal.html"
   publish = true
@@ -60,11 +60,20 @@ moved {
   to   = aws_cloudfront_function.legal_redirect[0]
 }
 
-# ── CLOUDFRONT: DISTRIBUTION (marketing site, prod-only) ─────────────────────
-# Serves appointmentturn.com + www over HTTPS with global CDN.
+locals {
+  # CloudFront allows ONE viewer-request function per behavior. On a Basic-Auth
+  # env (dev) the auth gate takes that slot so the apex (dev.appointmentturn.com)
+  # prompts for the same dev/<password> as the dashboard; otherwise the legal
+  # redirect keeps the slot. prod (enable_site_basic_auth=false) → legal redirect,
+  # identical to before → zero-diff. one() yields null when a count-gated fn is absent.
+  site_viewer_request_fn = var.enable_site_basic_auth ? one(aws_cloudfront_function.dash_basic_auth[*].arn) : one(aws_cloudfront_function.legal_redirect[*].arn)
+}
+
+# ── CLOUDFRONT: DISTRIBUTION (marketing site) ────────────────────────────────
+# Serves the apex + www over HTTPS with global CDN.
 # Custom error handling for SPA routing (404 → index.html).
 resource "aws_cloudfront_distribution" "site" {
-  count               = local.manage_shared_dns ? 1 : 0
+  count               = local.marketing_enabled ? 1 : 0
   enabled             = true
   default_root_object = "index.html"
   price_class         = "PriceClass_100" # US, EU, Asia, Australia
@@ -88,10 +97,13 @@ resource "aws_cloudfront_distribution" "site" {
     compress               = true
     cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
 
-    # Attach legal redirect function
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.legal_redirect[0].arn
+    # Viewer-request slot: Basic-Auth gate on dev, legal redirect otherwise.
+    dynamic "function_association" {
+      for_each = local.site_viewer_request_fn != null ? [1] : []
+      content {
+        event_type   = "viewer-request"
+        function_arn = local.site_viewer_request_fn
+      }
     }
   }
 

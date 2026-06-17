@@ -123,6 +123,49 @@
   </div>
 </div></div>
 
+<!-- Post-checkout onboarding (shown only when the success URL carries ?session_id=) -->
+<style>
+  #onboarding .ob-card{max-width:520px;margin:48px auto;background:#fffdf9;border:1px solid rgba(21,22,27,.12);border-radius:18px;padding:32px;box-shadow:0 12px 40px -16px rgba(21,22,27,.18)}
+  #onboarding h1{font-size:26px;margin:0 0 6px}
+  #onboarding .sub{color:#6f727b;margin:0 0 22px;font-size:15px}
+  #onboarding form{display:flex;flex-direction:column;gap:13px}
+  #onboarding .fld{display:flex;flex-direction:column;gap:5px}
+  #onboarding label{font-weight:700;font-size:12.5px;color:#43464f}
+  #onboarding input{font:inherit;font-size:16px;padding:12px 14px;border:1.5px solid rgba(21,22,27,.16);border-radius:11px;background:#fff;color:#15161b;width:100%}
+  #onboarding input:focus{outline:none;border-color:#ff5a2c;box-shadow:0 0 0 3px rgba(255,90,44,.15)}
+  #onboarding .ob-row{display:flex;gap:13px}
+  #onboarding .ob-row .fld{flex:1}
+  #onboarding button{margin-top:6px;padding:14px;border:0;border-radius:999px;background:#ff5a2c;color:#fff;font:inherit;font-weight:700;font-size:16px;cursor:pointer}
+  #onboarding button:disabled{opacity:.55;cursor:not-allowed}
+  #onboarding .ob-msg{min-height:18px;font-size:14px;font-weight:600;margin:2px 0 0;text-align:center}
+  #onboarding .hint{font-size:12px;color:#6f727b}
+  @media(max-width:520px){#onboarding .ob-row{flex-direction:column}}
+</style>
+<div class="wrap" id="onboarding" style="display:none">
+  <div class="ob-card">
+    <h1>Set up your account</h1>
+    <p class="sub" id="ob-sub">Almost there — create your login to access the dashboard.</p>
+    <form id="ob-form" novalidate>
+      <div class="ob-row">
+        <div class="fld"><label for="ob-email">Email</label><input id="ob-email" type="email" autocomplete="email" required></div>
+        <div class="fld"><label for="ob-email2">Confirm email</label><input id="ob-email2" type="email" required></div>
+      </div>
+      <div class="fld"><label for="ob-name">Full name</label><input id="ob-name" type="text" autocomplete="name" required></div>
+      <div class="ob-row">
+        <div class="fld"><label for="ob-phone">Phone number</label><input id="ob-phone" type="tel" autocomplete="tel" required></div>
+        <div class="fld"><label for="ob-phone2">Confirm phone</label><input id="ob-phone2" type="tel" required></div>
+      </div>
+      <div class="ob-row">
+        <div class="fld"><label for="ob-pass">Password</label><input id="ob-pass" type="password" autocomplete="new-password" required></div>
+        <div class="fld"><label for="ob-pass2">Confirm password</label><input id="ob-pass2" type="password" required></div>
+      </div>
+      <span class="hint">Password must be at least 12 characters, with upper- and lower-case letters and a number.</span>
+      <button type="submit" id="ob-submit">Create account &amp; continue</button>
+      <p class="ob-msg" id="ob-msg" role="status" aria-live="polite"></p>
+    </form>
+  </div>
+</div>
+
 <main id="app" class="hidden">
   <div class="wrap">
 
@@ -170,14 +213,17 @@
 </footer>
 
 <script>
-  // ── Config ────────────────────────────────────────────────────────────────
-  const API_BASE    = "https://api.appointmentturn.com";
-  const AUTH_DOMAIN = "https://auth.appointmentturn.com";
-  const CLIENT_ID   = "romaiiush37ftu8ar3ndpe19b";        // broker_dashboard client (public)
-  const REDIRECT    = "https://app.appointmentturn.com/dashboard";
-  const MARKETING   = "https://appointmentturn.com";
+  // ── Config (host-aware: app.dev.* → dev backend, prod → prod) ───────────────
+  const IS_DEV      = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  const API_BASE    = IS_DEV ? "https://api.dev.appointmentturn.com"  : "https://api.appointmentturn.com";
+  const AUTH_DOMAIN = IS_DEV ? "https://auth.dev.appointmentturn.com" : "https://auth.appointmentturn.com";
+  const CLIENT_ID   = IS_DEV ? "1b7p2h6hveahp7fngn0p5qnu5j"           : "romaiiush37ftu8ar3ndpe19b";  // broker_dashboard client (public)
+  const REDIRECT    = IS_DEV ? "https://app.dev.appointmentturn.com/dashboard" : "https://app.appointmentturn.com/dashboard";
+  const MARKETING   = IS_DEV ? "https://dev.appointmentturn.com"      : "https://appointmentturn.com";
 
   document.getElementById('yr').textContent = new Date().getFullYear();
+  // FUB connect is a plain href hardcoded to prod in markup — repoint per env.
+  (function () { var f = document.getElementById('fub-action'); if (f) f.href = API_BASE + "/v1/crm/fub/oauth/start"; })();
 
   const gate    = document.getElementById('gate');
   const gateMsg = document.getElementById('gate-msg');
@@ -273,6 +319,11 @@
     const fubConnected = q.get('fub_connected');
     const fubError = q.get('fub_error');
 
+    // Post-checkout: Stripe success URL lands here with ?session_id=. Run the
+    // one-time account-setup screen instead of the normal login gate.
+    const sessionId = q.get('session_id');
+    if (sessionId) { return startOnboarding(sessionId); }
+
     if (code) {
       gateMsg.textContent = 'Signing you in…';
       try {
@@ -293,6 +344,105 @@
 
     gateMsg.textContent = 'Loading your dashboard…';
     await loadStatus();
+  }
+
+  // ── Post-checkout onboarding (email/name/phone/password → auto-login) ────────
+  let obToken = null;
+  function obMsg(t, ok) {
+    const m = document.getElementById('ob-msg');
+    m.textContent = t || '';
+    m.style.color = ok ? '#0d7d6c' : '#df3f0e';
+  }
+
+  async function startOnboarding(sessionId) {
+    gate.classList.add('hidden');
+    app.classList.add('hidden');
+    document.getElementById('onboarding').style.display = 'block';
+    const sub = document.getElementById('ob-sub');
+    const deadline = Date.now() + 30000;
+
+    async function attempt() {
+      let res;
+      try {
+        res = await fetch(`${API_BASE}/v1/onboarding/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId }),
+        });
+      } catch { obMsg('Network error — please refresh.'); return; }
+
+      if (res.status === 202) {                                   // webhook still provisioning
+        if (Date.now() < deadline) { sub.textContent = 'Setting up your account…'; setTimeout(attempt, 2000); }
+        else { obMsg('Still setting up — refresh in a moment.'); }
+        return;
+      }
+      if (res.status === 409) { window.location.href = '/dashboard'; return; }  // already onboarded → login
+      if (!res.ok) { obMsg('Could not start setup. Contact support@appointmentturn.com.'); return; }
+
+      const data = await res.json();
+      obToken = data.token;
+      if (data.email) document.getElementById('ob-email').value = data.email;
+      if (data.name)  document.getElementById('ob-name').value  = data.name;
+      sub.textContent = 'Create your login to access the dashboard.';
+      wireOnboardingForm();
+    }
+    attempt();
+  }
+
+  function wireOnboardingForm() {
+    const form = document.getElementById('ob-form');
+    if (form.dataset.wired) return;
+    form.dataset.wired = '1';
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email  = document.getElementById('ob-email').value.trim();
+      const email2 = document.getElementById('ob-email2').value.trim();
+      const name   = document.getElementById('ob-name').value.trim();
+      const phone  = document.getElementById('ob-phone').value.trim();
+      const phone2 = document.getElementById('ob-phone2').value.trim();
+      const pass   = document.getElementById('ob-pass').value;
+      const pass2  = document.getElementById('ob-pass2').value;
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return obMsg('Enter a valid email.');
+      if (email !== email2)                          return obMsg('Emails do not match.');
+      if (!name)                                     return obMsg('Enter your name.');
+      if (phone.replace(/\D/g, '').length < 10)      return obMsg('Enter a valid phone number.');
+      if (phone !== phone2)                          return obMsg('Phone numbers do not match.');
+      if (pass.length < 12)                          return obMsg('Password must be at least 12 characters.');
+      if (pass !== pass2)                            return obMsg('Passwords do not match.');
+
+      const btn = document.getElementById('ob-submit');
+      btn.disabled = true; btn.textContent = 'Creating your account…'; obMsg('');
+
+      let res;
+      try {
+        res = await fetch(`${API_BASE}/v1/onboarding/complete`, {
+          method: 'POST',
+          credentials: 'include',                                 // receive the session cookies
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: obToken, email, name, phone, password: pass }),
+        });
+      } catch {
+        btn.disabled = false; btn.textContent = 'Create account & continue';
+        return obMsg('Network error — try again.');
+      }
+
+      if (res.ok) { window.location.href = '/dashboard'; return; }  // cookies set → auto-login
+
+      let err = {};
+      try { err = await res.json(); } catch {}
+      btn.disabled = false; btn.textContent = 'Create account & continue';
+      const COPY = {
+        email_in_use:             'That email is already registered. Use another, or log in.',
+        weak_password:            'Password needs 12+ characters with mixed case and a number.',
+        invalid_email:            'Enter a valid email.',
+        invalid_phone:            'Enter a valid phone number.',
+        invalid_or_expired_token: 'This setup link expired. Re-open it from your receipt or contact support.',
+        already_onboarded:        'This account is already set up — please log in.',
+      };
+      obMsg(COPY[err.error] || 'Could not complete setup. Please try again.');
+      if (err.error === 'already_onboarded') setTimeout(() => { window.location.href = '/dashboard'; }, 1500);
+    });
   }
 
   init();

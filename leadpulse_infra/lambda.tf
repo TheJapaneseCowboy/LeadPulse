@@ -13,7 +13,8 @@ locals {
     pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer        = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
     waitlist          = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name } }
-    checkout          = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions" }
+    checkout          = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions", env = { SECRET_STRIPE_PRICES = "${local.secret_ns}/stripe/prices" } }
+    onboarding        = { role = aws_iam_role.onboarding.arn, timeout = 15, memory = 256, description = "Post-checkout account setup: create broker user, set password, auto-login." }
     fub_api_setup     = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     fub_api_key_store = { role = aws_iam_role.fub_api_key_store.arn, timeout = 10, memory = 256, description = "Dashboard endpoint: store FUB API key in DynamoDB", env = { TABLE_NAME = aws_dynamodb_table.main.name } }
     # env URLs derived from locals (environments.tf): prod resolves to the exact
@@ -59,9 +60,11 @@ locals {
     # prod is intentionally omitted — its Lambda code defaults already point at the
     # prod hosts — so the prod Lambda environment stays byte-identical (zero-diff).
     local.is_canonical ? {} : {
-      APP_BASE_URL  = local.app_base_url
-      API_BASE_URL  = local.api_base_url
-      DASHBOARD_URL = local.dashboard_url
+      APP_BASE_URL       = local.app_base_url
+      API_BASE_URL       = local.api_base_url
+      DASHBOARD_URL      = local.dashboard_url
+      MARKETING_BASE_URL = "https://${local.site_host}"
+      AUTH_BASE_URL      = "https://${local.auth_host}"
   })
 }
 # 1. Automate npm install for all functions defined in local.functions

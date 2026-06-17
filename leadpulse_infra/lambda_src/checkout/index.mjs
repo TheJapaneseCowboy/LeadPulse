@@ -16,7 +16,9 @@ async function getResources() {
 
   const [stripeSecretRes, configRes] = await Promise.all([
     smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE })),
-    smClient.send(new GetSecretValueCommand({ SecretId: "leadpulse/stripe/prices" })),
+    // Env-scoped prices secret. prod injects nothing → falls back to the original
+    // literal (zero-diff); dev injects leadpulse/dev/stripe/prices (test price IDs).
+    smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE_PRICES ?? "leadpulse/stripe/prices" })),
   ]);
 
   const stripeKey = JSON.parse(stripeSecretRes.SecretString).secret_key;
@@ -66,8 +68,11 @@ export const handler = async (event) => {
       payment_method_types: ["card"],
       line_items: [{ price: priceId, quantity: 1 }],
       mode: "subscription",
-      success_url: "https://app.appointmentturn.com/dashboard?session_id={CHECKOUT_SESSION_ID}",
-      cancel_url:  "https://appointmentturn.com/pricing",
+      // Env-correct redirects. prod injects NO base-url envs (lambda.tf), so the
+      // ?? fallbacks resolve to the exact original prod literals → prod byte-identical.
+      // dev gets APP_BASE_URL / MARKETING_BASE_URL pointing at app.dev / dev hosts.
+      success_url: `${process.env.APP_BASE_URL       ?? "https://app.appointmentturn.com"}/dashboard?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url:  `${process.env.MARKETING_BASE_URL ?? "https://appointmentturn.com"}/pricing`,
 
       // FIX 2 — session-level metadata: readable inside checkout.session.completed
       metadata: {

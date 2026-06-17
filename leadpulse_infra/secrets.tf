@@ -22,13 +22,17 @@ locals {
 # ── Twilio ────────────────────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "twilio" {
   name        = "${local.secret_ns}/twilio/main"
-  description = "Twilio account SID, auth token, messaging service SID."
+  description = "Twilio creds. Keys MUST match the code: accountSid, authToken (inbound sig validation), apiKeySid + apiKeySecret (outbound send via scoped API key)."
   kms_key_id  = aws_kms_key.main.arn
 }
 
+# NOTE: key NAMES here are the contract the Lambdas read (ai/routing/escalation/
+# nurture/stripe_webhook use accountSid/apiKeySid/apiKeySecret; ingest inbound uses
+# authToken). ignore_changes means this seed only applies at CREATE — fill real
+# values post-apply with: aws secretsmanager put-secret-value (see Twilio runbook).
 resource "aws_secretsmanager_secret_version" "twilio" {
   secret_id     = aws_secretsmanager_secret.twilio.id
-  secret_string = jsonencode({ account_sid_api = "REPLACE_ME", api_token = "REPLACE_ME", messaging_service_sid = "REPLACE_ME" })
+  secret_string = jsonencode({ accountSid = "REPLACE_ME", authToken = "REPLACE_ME", apiKeySid = "REPLACE_ME", apiKeySecret = "REPLACE_ME" })
   lifecycle { ignore_changes = [secret_string] }
 }
 

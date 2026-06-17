@@ -2,10 +2,13 @@
  * `at_auth` flag cookie set at login. The real session cookie (at_session) is
  * HttpOnly and unreadable here; this flag only signals logged-in / logged-out. */
 (function () {
-  var CLIENT_ID = "romaiiush37ftu8ar3ndpe19b";
-  var API_BASE  = "https://api.appointmentturn.com";
-  var AUTH      = "https://auth.appointmentturn.com";
-  var MARKETING = "https://appointmentturn.com";
+  // Host-aware: dev.* uses the dev Cognito client + dev API/auth hosts.
+  var IS_DEV    = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  var CLIENT_ID = IS_DEV ? "1b7p2h6hveahp7fngn0p5qnu5j"           : "romaiiush37ftu8ar3ndpe19b";
+  var API_BASE  = IS_DEV ? "https://api.dev.appointmentturn.com"  : "https://api.appointmentturn.com";
+  var AUTH      = IS_DEV ? "https://auth.dev.appointmentturn.com" : "https://auth.appointmentturn.com";
+  var APP       = IS_DEV ? "https://app.dev.appointmentturn.com"  : "https://app.appointmentturn.com";
+  var MARKETING = IS_DEV ? "https://dev.appointmentturn.com"      : "https://appointmentturn.com";
 
   function getCookie(name) {
     var m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
@@ -16,7 +19,17 @@
   if (!el) return;
 
   var loggedIn = getCookie("at_auth") === "1";
-  if (!loggedIn) return; // leave the link as "Log in" with its auth href
+  if (!loggedIn) {
+    // Not logged in: the HTML href is hardcoded to prod Cognito. On dev, repoint
+    // it at the dev hosted-UI so "Log in" works against the dev pool.
+    if (IS_DEV) {
+      el.setAttribute("href",
+        AUTH + "/oauth2/authorize?client_id=" + CLIENT_ID +
+        "&response_type=code&scope=openid+email+profile" +
+        "&redirect_uri=" + encodeURIComponent(APP + "/dashboard"));
+    }
+    return;
+  }
 
   // Logged in → turn the link into "Log out".
   el.textContent = "Log out";
