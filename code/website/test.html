@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Internal Lead Test — AppointmentTurn</title>
+<meta name="robots" content="noindex, nofollow" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --ink:#15161b; --ink-soft:#43464f; --ink-faint:#6f727b;
+  --cream:#faf6ef; --cream-2:#f2eae0; --card:#fffdf9;
+  --orange:#ff5a2c; --orange-deep:#df3f0e;
+  --teal:#0d7d6c; --teal-soft:#e3f1ee;
+  --line:rgba(21,22,27,.10); --line-strong:rgba(21,22,27,.16);
+  --shadow:0 1px 2px rgba(21,22,27,.04), 0 12px 40px -16px rgba(21,22,27,.18);
+  --radius:18px; --maxw:1080px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink);background:var(--cream);line-height:1.6;font-size:17px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden}
+h1,h2,h3{font-family:"Bricolage Grotesque",sans-serif;line-height:1.06;letter-spacing:-.02em;font-weight:700}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+.eyebrow{font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--orange-deep);display:inline-flex;align-items:center;gap:8px}
+.eyebrow::before{content:"";width:22px;height:2px;background:var(--orange);display:inline-block}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:14px 26px;border-radius:999px;font-weight:700;font-size:16px;border:1.5px solid transparent;cursor:pointer;transition:transform .15s ease,box-shadow .2s ease,background .2s ease;font-family:inherit}
+.btn-primary{background:var(--orange);color:#fff;box-shadow:0 8px 22px -8px rgba(255,90,44,.7)}
+.btn-primary:hover{background:var(--orange-deep);transform:translateY(-2px)}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed;transform:none;box-shadow:none;background:var(--ink-faint)}
+
+header{position:sticky;top:0;z-index:50;background:rgba(250,246,239,.82);backdrop-filter:saturate(150%) blur(12px);-webkit-backdrop-filter:saturate(150%) blur(12px);border-bottom:1px solid var(--line)}
+.nav{display:flex;align-items:center;justify-content:space-between;height:70px}
+.logo{font-family:"Bricolage Grotesque";font-weight:800;font-size:21px;letter-spacing:-.03em;display:flex;align-items:center;gap:9px}
+.logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+.tag-test{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--teal);background:var(--teal-soft);padding:6px 12px;border-radius:999px}
+
+.testbar{background:var(--ink);color:var(--cream);font-size:13.5px;text-align:center;padding:9px 24px;font-weight:600}
+.testbar b{color:#ff8a63}
+
+.phero{position:relative;padding:48px 0 30px;overflow:hidden}
+.phero::before{content:"";position:absolute;inset:0;z-index:0;background:radial-gradient(820px 440px at 82% -10%,rgba(255,90,44,.14),transparent 60%),radial-gradient(680px 400px at 4% 12%,rgba(13,125,108,.10),transparent 60%);pointer-events:none}
+.phero .wrap{position:relative;z-index:1}
+.phero h1{font-size:clamp(30px,4.6vw,46px);max-width:20ch;margin-top:10px}
+
+.grid{display:grid;grid-template-columns:1.15fr .85fr;gap:26px;margin-top:30px;align-items:start}
+@media (max-width:880px){.grid{grid-template-columns:1fr}}
+
+.listing{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+.listing .photo{position:relative;aspect-ratio:16/10;background:linear-gradient(135deg,#cfe6df 0%,#e8ddc9 55%,#f4d9c4 100%);display:flex;align-items:flex-end;padding:18px}
+.listing .photo::after{content:"";position:absolute;inset:0;background:radial-gradient(420px 200px at 78% 8%,rgba(255,255,255,.45),transparent 60%),linear-gradient(180deg,transparent 40%,rgba(21,22,27,.42) 100%)}
+.listing .photo .house{position:absolute;right:7%;bottom:14%;width:46%;max-width:260px;opacity:.92;filter:drop-shadow(0 12px 22px rgba(21,22,27,.25))}
+.listing .photo .badge{position:relative;z-index:1;background:var(--orange);color:#fff;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:6px 13px;border-radius:999px}
+.listing .body{padding:24px 26px 28px}
+.listing .price{font-family:"Bricolage Grotesque";font-weight:800;font-size:34px;letter-spacing:-.03em}
+.listing .addr{font-size:16px;color:var(--ink-soft);margin-top:4px}
+.listing .specs{display:flex;gap:10px 12px;flex-wrap:wrap;margin-top:18px}
+.spec{display:inline-flex;align-items:center;gap:7px;background:var(--cream-2);border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-size:14px;font-weight:600;color:var(--ink-soft)}
+.spec b{color:var(--ink);font-weight:700}
+.listing .desc{font-size:15px;color:var(--ink-soft);margin-top:18px}
+
+.lead{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px 26px 28px;box-shadow:var(--shadow)}
+.lead h2{font-size:23px}
+.lead .sub{font-size:14.5px;color:var(--ink-faint);margin-top:6px}
+.form{display:flex;flex-direction:column;gap:13px;margin-top:20px}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:13px;font-weight:700;color:var(--ink-soft)}
+.form input[type=tel]{width:100%;font-family:inherit;font-size:18px;padding:15px 16px;border:1.5px solid var(--line-strong);border-radius:12px;background:#fff;color:var(--ink);letter-spacing:.01em}
+.form input:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px rgba(255,90,44,.15)}
+.form .btn{width:100%;margin-top:4px}
+.hint{font-size:13px;color:var(--ink-faint);margin-top:2px}
+.hint b{color:var(--orange-deep)}
+
+.cap{display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:600;color:var(--ink-soft);background:var(--cream-2);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.cap .pip{width:9px;height:9px;border-radius:50%;background:var(--teal);flex:0 0 9px}
+.cap.locked .pip{background:#d9920e}
+.cap.locked{color:#9a6a08}
+
+.out{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden;display:none}
+.out.show{display:block}
+.out .head{display:flex;align-items:center;gap:10px;padding:12px 15px;font-weight:700;font-size:14.5px;border-bottom:1px solid var(--line)}
+.out .dot{width:10px;height:10px;border-radius:50%;flex:0 0 10px}
+.out.ok .dot{background:var(--teal)} .out.ok .head{color:var(--teal)}
+.out.warn .dot{background:#d9920e} .out.warn .head{color:#b6790a}
+.out.err .dot{background:var(--orange-deep)} .out.err .head{color:var(--orange-deep)}
+.out pre{margin:0;padding:13px 15px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.55;color:var(--ink-soft);white-space:pre-wrap;word-break:break-word;background:#fbfaf6}
+
+footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
+.foot-bottom{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--ink-faint);font-size:14px}
+</style>
+</head>
+<body>
+
+<div class="testbar">🧪 <b>INTERNAL TEST</b> — sends one real qualification text to the number you enter. Capped to one send per number every 2 hours.</div>
+
+<header>
+  <div class="wrap nav">
+    <a href="/" class="logo"><span class="dot"></span>AppointmentTurn</a>
+    <span class="tag-test">Lead Test</span>
+  </div>
+</header>
+
+<section class="phero">
+  <div class="wrap">
+    <span class="eyebrow">Test listing</span>
+    <h1>Request a private tour of this home.</h1>
+
+    <div class="grid">
+      <!-- ── FAKE PROPERTY ─────────────────────────────────────────────── -->
+      <div class="listing">
+        <div class="photo">
+          <span class="badge">For sale</span>
+          <svg class="house" viewBox="0 0 240 170" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <polygon points="120,16 222,92 18,92" fill="#fffdf9"/>
+            <rect x="34" y="92" width="172" height="66" fill="#fffdf9"/>
+            <rect x="34" y="92" width="172" height="66" fill="rgba(21,22,27,.04)"/>
+            <rect x="104" y="116" width="32" height="42" rx="3" fill="#0d7d6c"/>
+            <rect x="52" y="106" width="30" height="26" rx="3" fill="#cfe6df"/>
+            <rect x="158" y="106" width="30" height="26" rx="3" fill="#cfe6df"/>
+            <rect x="150" y="30" width="20" height="34" fill="#ff8a63"/>
+          </svg>
+        </div>
+        <div class="body">
+          <div class="price">$525,000</div>
+          <div class="addr">128 Maplewood Drive, Austin, TX 78704</div>
+          <div class="specs">
+            <span class="spec"><b>4</b> beds</span>
+            <span class="spec"><b>3</b> baths</span>
+            <span class="spec"><b>2,420</b> sqft</span>
+            <span class="spec"><b>0.28</b> acre</span>
+            <span class="spec">Built <b>2018</b></span>
+          </div>
+          <p class="desc">Light-filled open plan with a chef's kitchen, primary suite on the main floor, and a covered patio over a private backyard. Walk to parks, coffee, and top-rated schools. Move-in ready.</p>
+        </div>
+      </div>
+
+      <!-- ── LEAD FORM (phone only) ────────────────────────────────────── -->
+      <div class="lead">
+        <h2>Get a tour &amp; details</h2>
+        <p class="sub">Enter the number that should receive the test text. An assistant will text it within ~60 seconds.</p>
+        <form class="form" id="leadForm" novalidate>
+          <div class="field">
+            <label for="phone">Phone number</label>
+            <input type="tel" id="phone" name="phone" placeholder="+1 512 555 0142" autocomplete="off" required />
+          </div>
+          <div class="cap" id="cap"><span class="pip"></span><span id="cap-text">Ready to send.</span></div>
+          <button type="submit" class="btn btn-primary" id="submit">Send test text →</button>
+          <p class="hint">One text per number every <b>2 hours</b>. The number you enter is the recipient.</p>
+        </form>
+
+        <div class="out" id="out">
+          <div class="head"><span class="dot"></span><span id="out-title">—</span></div>
+          <pre id="out-body"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-bottom">
+    <span>© <span id="yr"></span> AppointmentTurn — internal test harness.</span>
+    <span>Not for public use.</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ════════════════════════════════════════════════════════════════════════
+     CONFIG — EDIT THESE TWO VALUES LOCALLY BEFORE DEPLOYING.
+     Do NOT paste the secret into chat or email. Fill it in here only.
+     ════════════════════════════════════════════════════════════════════════ */
+  var CONFIG = {
+    API_BASE:     "https://api.appointmentturn.com", // not surfaced in the UI
+    TEAM_ID:      "__PASTE_TEAM_ID__",               // e.g. TEAM-xxxxxxxxxxxxxxxx
+    HMAC_SECRET:  "__PASTE_HMAC_SECRET__",           // 64-char hex from onboarding
+    CAP_WINDOW_MS: 2 * 60 * 60 * 1000                // 2 hours, per destination number
+  };
+  /* ════════════════════════════════════════════════════════════════════════ */
+
+  document.getElementById("yr").textContent = new Date().getFullYear();
+
+  var form    = document.getElementById("leadForm");
+  var phoneEl = document.getElementById("phone");
+  var btn     = document.getElementById("submit");
+  var out      = document.getElementById("out");
+  var outTitle = document.getElementById("out-title");
+  var outBody  = document.getElementById("out-body");
+  var capBox   = document.getElementById("cap");
+  var capText  = document.getElementById("cap-text");
+
+  function render(state, title, bodyObj) {
+    out.className = "out show " + state;
+    outTitle.textContent = title;
+    outBody.textContent = typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj, null, 2);
+  }
+
+  // Best-effort E.164 normalization (US default). Twilio requires E.164.
+  function toE164(raw) {
+    var d = (raw || "").replace(/[^\d+]/g, "");
+    if (d.charAt(0) === "+") return d;
+    d = d.replace(/\D/g, "");
+    if (d.length === 10) return "+1" + d;
+    if (d.length === 11 && d.charAt(0) === "1") return "+" + d;
+    return d ? "+" + d : "";
+  }
+
+  // ── Client-side rate cap (per destination number) ───────────────────────
+  // NOTE: this only throttles THIS browser. It is a convenience guard, not an
+  // endpoint protection. The webhook itself is not rate-limited by this code.
+  function capKey(phone) { return "att_e2e_lastsent:" + phone; }
+  function lastSent(phone) {
+    try { return parseInt(localStorage.getItem(capKey(phone)) || "0", 10) || 0; }
+    catch (e) { return 0; }
+  }
+  function markSent(phone) {
+    try { localStorage.setItem(capKey(phone), String(Date.now())); } catch (e) {}
+  }
+  function remainingMs(phone) {
+    if (!phone) return 0;
+    return Math.max(0, CONFIG.CAP_WINDOW_MS - (Date.now() - lastSent(phone)));
+  }
+  function fmt(ms) {
+    var s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    if (h) return h + "h " + m + "m";
+    if (m) return m + "m " + sec + "s";
+    return sec + "s";
+  }
+
+  var ticker = null;
+  function refreshCap() {
+    var phone = toE164(phoneEl.value.trim());
+    var rem = remainingMs(phone);
+    if (phone && rem > 0) {
+      capBox.classList.add("locked");
+      capText.textContent = "Cooldown: " + fmt(rem) + " left before " + phone + " can be texted again.";
+      btn.disabled = true;
+      if (!ticker) ticker = setInterval(refreshCap, 1000);
+    } else {
+      capBox.classList.remove("locked");
+      capText.textContent = phone ? "Ready to send to " + phone + "." : "Enter a phone number.";
+      btn.disabled = false;
+      if (ticker) { clearInterval(ticker); ticker = null; }
+    }
+  }
+  phoneEl.addEventListener("input", refreshCap);
+  refreshCap();
+
+  async function hmacHex(secret, message) {
+    var enc = new TextEncoder();
+    var key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    var sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+    return [].map.call(new Uint8Array(sig), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+
+    if (CONFIG.TEAM_ID.indexOf("__PASTE") === 0 || CONFIG.HMAC_SECRET.indexOf("__PASTE") === 0) {
+      return render("err", "Not configured", "TEAM_ID / HMAC_SECRET are still placeholders. Edit the CONFIG block at the top of this file before use.");
+    }
+
+    var phone = toE164(phoneEl.value.trim());
+    if (!phone || phone.length < 11) {
+      return render("err", "Invalid number", "Enter a valid mobile number (E.164, e.g. +15125550142).");
+    }
+
+    var rem = remainingMs(phone);
+    if (rem > 0) {
+      refreshCap();
+      return render("warn", "Capped", phone + " was already texted within the last 2 hours. " + fmt(rem) + " left.");
+    }
+
+    // Unique email per send so the ingest 48h phone+email dedup never suppresses
+    // a legitimate re-test (the 2h cap is the intended throttle, not dedup).
+    var stamp = Date.now();
+    var payload = {
+      timestamp: stamp,
+      nonce: (crypto.randomUUID ? crypto.randomUUID() : String(stamp) + Math.random()),
+      phone: phone,
+      name: "E2E Test " + phone.slice(-4),
+      email: "e2e+" + stamp + "@appointmentturn-test.com",
+      source: "Internal Test Page",
+      property_address: "128 Maplewood Drive, Austin, TX 78704",
+      price: "$525,000",
+      opted_in: true
+    };
+    var bodyString = JSON.stringify(payload);
+    var signature  = await hmacHex(CONFIG.HMAC_SECRET, bodyString);
+    var url = CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.TEAM_ID);
+
+    btn.disabled = true; btn.textContent = "Sending…";
+    render("warn", "Sending…", { sending_to: phone, status: "contacting webhook" });
+
+    try {
+      var res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-webhook-signature": signature },
+        body: bodyString
+      });
+      var text = await res.text();
+
+      if (res.status === 200 && text.indexOf("dedup") === -1) {
+        markSent(phone);   // start the 2h cooldown only on an accepted send
+        render("ok", "Accepted ✅  Watch " + phone + " for a text", {
+          sent_to: phone,
+          next_send_allowed_in: "2 hours",
+          note: "AI will text " + phone + " within ~60s with the opening qualification message."
+        });
+      } else if (res.status === 200) {
+        render("warn", "Duplicate — no text sent", { sent_to: phone, response: text });
+      } else if (res.status === 202) {
+        render("warn", "Accepted, no contact (opt-in not honored)", { http_status: res.status, response: text });
+      } else {
+        render("err", res.status + " — request rejected", { http_status: res.status, response: text });
+      }
+    } catch (err) {
+      render("err", "Request blocked before it reached the server", {
+        error: String(err && err.message || err),
+        likely_cause: "CORS preflight. The webhook must allow the 'x-webhook-signature' header, and this page must be served from an approved origin.",
+        independent_check: "Run the internal Node sender to confirm the backend works outside the browser."
+      });
+    } finally {
+      btn.textContent = "Send test text →";
+      refreshCap();
+    }
+  });
+})();
+</script>
+</body>
+</html>

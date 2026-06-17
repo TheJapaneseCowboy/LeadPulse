@@ -377,7 +377,8 @@ resource "aws_iam_role_policy" "checkout" {
         Action = ["secretsmanager:GetSecretValue"]
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
-          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:leadpulse/stripe/prices-*"
+          # Env-scoped: prod → leadpulse/stripe/prices-* (zero-diff); dev → leadpulse/dev/stripe/prices-*
+          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:${local.secret_ns}/stripe/prices-*"
         ]
       },
       {

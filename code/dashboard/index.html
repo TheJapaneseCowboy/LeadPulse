@@ -170,14 +170,17 @@
 </footer>
 
 <script>
-  // ── Config ────────────────────────────────────────────────────────────────
-  const API_BASE    = "https://api.appointmentturn.com";
-  const AUTH_DOMAIN = "https://auth.appointmentturn.com";
-  const CLIENT_ID   = "romaiiush37ftu8ar3ndpe19b";        // broker_dashboard client (public)
-  const REDIRECT    = "https://app.appointmentturn.com/dashboard";
-  const MARKETING   = "https://appointmentturn.com";
+  // ── Config (host-aware: app.dev.* → dev backend, prod → prod) ───────────────
+  const IS_DEV      = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  const API_BASE    = IS_DEV ? "https://api.dev.appointmentturn.com"  : "https://api.appointmentturn.com";
+  const AUTH_DOMAIN = IS_DEV ? "https://auth.dev.appointmentturn.com" : "https://auth.appointmentturn.com";
+  const CLIENT_ID   = IS_DEV ? "1b7p2h6hveahp7fngn0p5qnu5j"           : "romaiiush37ftu8ar3ndpe19b";  // broker_dashboard client (public)
+  const REDIRECT    = IS_DEV ? "https://app.dev.appointmentturn.com/dashboard" : "https://app.appointmentturn.com/dashboard";
+  const MARKETING   = IS_DEV ? "https://dev.appointmentturn.com"      : "https://appointmentturn.com";
 
   document.getElementById('yr').textContent = new Date().getFullYear();
+  // FUB connect is a plain href hardcoded to prod in markup — repoint per env.
+  (function () { var f = document.getElementById('fub-action'); if (f) f.href = API_BASE + "/v1/crm/fub/oauth/start"; })();
 
   const gate    = document.getElementById('gate');
   const gateMsg = document.getElementById('gate-msg');

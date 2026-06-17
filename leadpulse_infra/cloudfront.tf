@@ -11,8 +11,8 @@
 # as literals so the prod plan stays zero-diff; `moved` blocks migrate the
 # existing prod state into the count form with no destroy.
 resource "aws_cloudfront_origin_access_control" "site" {
-  count                             = local.manage_shared_dns ? 1 : 0
-  name                              = "appointmentturn-oac"
+  count                             = local.marketing_enabled ? 1 : 0
+  name                              = local.is_canonical ? "appointmentturn-oac" : "${local.prefix}-oac"
   description                       = "OAC for appointmentturn.com marketing site"
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
@@ -32,8 +32,8 @@ data "aws_cloudfront_cache_policy" "optimized" {
 # ── CLOUDFRONT: REDIRECT FUNCTION (LEGAL PAGE) ───────────────────────────────
 # Redirects /legal.html → /subpages/legal.html
 resource "aws_cloudfront_function" "legal_redirect" {
-  count   = local.manage_shared_dns ? 1 : 0
-  name    = "RedirectLegal"
+  count   = local.marketing_enabled ? 1 : 0
+  name    = local.is_canonical ? "RedirectLegal" : "RedirectLegal-${local.prefix}"
   runtime = "cloudfront-js-1.0"
   comment = "Redirects /legal.html to /subpages/legal.html"
   publish = true
@@ -64,7 +64,7 @@ moved {
 # Serves appointmentturn.com + www over HTTPS with global CDN.
 # Custom error handling for SPA routing (404 → index.html).
 resource "aws_cloudfront_distribution" "site" {
-  count               = local.manage_shared_dns ? 1 : 0
+  count               = local.marketing_enabled ? 1 : 0
   enabled             = true
   default_root_object = "index.html"
   price_class         = "PriceClass_100" # US, EU, Asia, Australia

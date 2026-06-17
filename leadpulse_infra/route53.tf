@@ -43,9 +43,12 @@ resource "aws_route53_record" "cert_validation" {
   allow_overwrite = true
 }
 
-# ── APEX + WWW → marketing CloudFront (prod-only) ────────────────────────────
+# ── APEX + WWW → marketing CloudFront (prod + any marketing-enabled env) ─────
+# Writes the env-correct marketing host (prod: appointmentturn.com ; dev:
+# dev.appointmentturn.com) into the shared zone. Distinct names per env, so a dev
+# apply never touches prod's apex record.
 resource "aws_route53_record" "turn_apex" {
-  count   = local.manage_shared_dns ? 1 : 0
+  count   = local.marketing_enabled ? 1 : 0
   zone_id = local.zone_id
   name    = local.site_host
   type    = "A"
@@ -63,7 +66,7 @@ moved {
 }
 
 resource "aws_route53_record" "turn_www" {
-  count   = local.manage_shared_dns ? 1 : 0
+  count   = local.marketing_enabled ? 1 : 0
   zone_id = local.zone_id
   name    = local.www_host
   type    = "A"

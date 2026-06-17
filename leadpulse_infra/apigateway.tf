@@ -9,7 +9,7 @@ resource "aws_apigatewayv2_api" "main" {
   cors_configuration {
     allow_origins     = local.cors_origins # prod: 3 origins (unchanged); staging: its own dashboard origin
     allow_methods     = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
-    allow_headers     = ["content-type", "authorization"]
+    allow_headers     = ["content-type", "authorization", "x-webhook-signature"]
     allow_credentials = true
   }
 }

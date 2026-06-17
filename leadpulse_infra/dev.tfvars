@@ -21,17 +21,24 @@ aws_region  = "us-east-1"
 domain_root       = "appointmentturn.com"
 manage_shared_dns = false
 
+# Prod-like host split for dev WITHOUT owning the zone/SES:
+#   marketing → dev.appointmentturn.com
+#   dashboard → app.dev.appointmentturn.com
+#   api/auth  → api.dev. / auth.dev. (unchanged)
+enable_marketing_site = true
+
 # Keep the dev shell private (edge Basic-Auth). export TF_VAR_site_basic_auth_password=...
 enable_site_basic_auth = true
 site_basic_auth_user   = "dev"
 
 broker_callback_urls = [
-  "https://dev.appointmentturn.com/dashboard",
+  "https://app.dev.appointmentturn.com/dashboard",
+  "https://app.dev.appointmentturn.com",
   "https://dev.appointmentturn.com",
 ]
 agent_callback_urls = [
-  "https://dev.appointmentturn.com/dashboard",
-  "https://dev.appointmentturn.com",
+  "https://app.dev.appointmentturn.com/dashboard",
+  "https://app.dev.appointmentturn.com",
 ]
 
 ses_domain       = ""

@@ -40,14 +40,21 @@ locals {
   #   staging → staging.appointmentturn.com
   env_apex = local.is_canonical ? var.domain_root : "${var.environment}.${var.domain_root}"
 
-  # Public marketing site (apex + www). Prod only — staging is dashboard-only.
-  site_host = var.domain_root          # appointmentturn.com (prod)
-  www_host  = "www.${var.domain_root}" # www.appointmentturn.com (prod)
+  # Whether THIS env serves a public marketing site. Prod gets it by owning the
+  # shared DNS; a NON-canonical env (dev) can opt in via var.enable_marketing_site
+  # WITHOUT owning the zone/SES. Staging leaves it false (dashboard-only on apex).
+  marketing_enabled = local.manage_shared_dns || var.enable_marketing_site
+
+  # Public marketing site host (apex + www). Canonical → bare apex literals
+  # (prod zero-diff); a non-canonical marketing env → its own env apex (dev.*).
+  site_host = local.is_canonical ? var.domain_root : local.env_apex          # prod: appointmentturn.com ; dev: dev.appointmentturn.com
+  www_host  = local.is_canonical ? "www.${var.domain_root}" : "www.${local.env_apex}"
 
   # Cognito-protected dashboard.
-  #   prod    → app.appointmentturn.com
-  #   staging → staging.appointmentturn.com  (per request: staging "leads to" this host)
-  dashboard_host = local.is_canonical ? "app.${var.domain_root}" : local.env_apex
+  #   prod                       → app.appointmentturn.com
+  #   dev (enable_marketing_site)→ app.dev.appointmentturn.com (apex freed for marketing)
+  #   staging                    → staging.appointmentturn.com (unchanged)
+  dashboard_host = local.is_canonical ? "app.${var.domain_root}" : (var.enable_marketing_site ? "app.${local.env_apex}" : local.env_apex)
 
   # API custom domain.
   #   prod    → api.appointmentturn.com
@@ -65,9 +72,13 @@ locals {
     "https://${var.domain_root}",
     "https://www.${var.domain_root}",
     "https://app.${var.domain_root}",
-    ] : [
-    "https://${local.dashboard_host}",
-  ]
+    ] : (var.enable_marketing_site ? [
+      "https://${local.env_apex}",       # dev.appointmentturn.com   (marketing)
+      "https://www.${local.env_apex}",   # www.dev.appointmentturn.com
+      "https://app.${local.env_apex}",   # app.dev.appointmentturn.com (dashboard)
+      ] : [
+      "https://${local.dashboard_host}",
+  ])
 
   # Public base URLs used by Lambdas for claim links / redirects (env-correct).
   app_base_url     = "https://${local.dashboard_host}"
@@ -82,10 +93,15 @@ locals {
     "www.${var.domain_root}",
     "app.${var.domain_root}",
     "api.${var.domain_root}",
-    ] : [
-    local.dashboard_host, # staging.appointmentturn.com
-    local.api_host,       # api.staging.appointmentturn.com
-  ]
+    ] : (var.enable_marketing_site ? [
+      local.env_apex,          # dev.appointmentturn.com      (marketing apex; also cert primary)
+      "www.${local.env_apex}", # www.dev.appointmentturn.com
+      local.dashboard_host,    # app.dev.appointmentturn.com  (dashboard)
+      local.api_host,          # api.dev.appointmentturn.com
+      ] : [
+      local.dashboard_host, # staging.appointmentturn.com
+      local.api_host,       # api.staging.appointmentturn.com
+  ])
 
   # Whether THIS environment owns the shared, account-global DNS + SES + the
   # public marketing site. Exactly one environment (prod) should set this true.
