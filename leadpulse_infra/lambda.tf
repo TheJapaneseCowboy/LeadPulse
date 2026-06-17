@@ -111,7 +111,7 @@ resource "aws_lambda_function" "fn" {
   kms_key_arn = aws_kms_key.main.arn
 
   environment {
-    # This merges common variables AND the Account ID, 
+    # This merges common variables AND the Account ID,
     # then adds any function-specific overrides (like waitlist table).
     variables = merge(
       local.common_env,

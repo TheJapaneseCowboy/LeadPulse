@@ -74,7 +74,6 @@ resource "aws_cognito_identity_provider" "google" {
   lifecycle {
     ignore_changes = [provider_details]
   }
-
 }
 
 # ── Pre-sign-up linking Lambda: IAM ──────────────────────────────────────────

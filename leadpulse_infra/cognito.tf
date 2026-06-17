@@ -92,7 +92,7 @@ resource "aws_cognito_user_pool" "brokers" {
     }
   }
 
-  #E-MAIL OTP Verification 
+  #E-MAIL OTP Verification
   verification_message_template {
     default_email_option = "CONFIRM_WITH_CODE"
     email_subject        = "Your AppointmentTurn verification code"
