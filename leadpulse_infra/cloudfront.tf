@@ -60,8 +60,17 @@ moved {
   to   = aws_cloudfront_function.legal_redirect[0]
 }
 
-# ── CLOUDFRONT: DISTRIBUTION (marketing site, prod-only) ─────────────────────
-# Serves appointmentturn.com + www over HTTPS with global CDN.
+locals {
+  # CloudFront allows ONE viewer-request function per behavior. On a Basic-Auth
+  # env (dev) the auth gate takes that slot so the apex (dev.appointmentturn.com)
+  # prompts for the same dev/<password> as the dashboard; otherwise the legal
+  # redirect keeps the slot. prod (enable_site_basic_auth=false) → legal redirect,
+  # identical to before → zero-diff. one() yields null when a count-gated fn is absent.
+  site_viewer_request_fn = var.enable_site_basic_auth ? one(aws_cloudfront_function.dash_basic_auth[*].arn) : one(aws_cloudfront_function.legal_redirect[*].arn)
+}
+
+# ── CLOUDFRONT: DISTRIBUTION (marketing site) ────────────────────────────────
+# Serves the apex + www over HTTPS with global CDN.
 # Custom error handling for SPA routing (404 → index.html).
 resource "aws_cloudfront_distribution" "site" {
   count               = local.marketing_enabled ? 1 : 0
@@ -88,10 +97,13 @@ resource "aws_cloudfront_distribution" "site" {
     compress               = true
     cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
 
-    # Attach legal redirect function
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.legal_redirect[0].arn
+    # Viewer-request slot: Basic-Auth gate on dev, legal redirect otherwise.
+    dynamic "function_association" {
+      for_each = local.site_viewer_request_fn != null ? [1] : []
+      content {
+        event_type   = "viewer-request"
+        function_arn = local.site_viewer_request_fn
+      }
     }
   }
 

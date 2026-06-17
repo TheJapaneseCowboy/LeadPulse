@@ -133,8 +133,11 @@ resource "aws_cognito_user_pool_client" "broker_dashboard" {
   callback_urls = var.broker_callback_urls
   logout_urls   = var.broker_callback_urls
 
-  depends_on          = [aws_cognito_identity_provider.google]
-  explicit_auth_flows = ["ALLOW_USER_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  depends_on = [aws_cognito_identity_provider.google]
+  # ALLOW_ADMIN_USER_PASSWORD_AUTH lets the onboarding Lambda auto-login the user
+  # server-side (AdminInitiateAuth) right after they set their password. It is an
+  # admin/IAM-gated flow — not exposed to browsers.
+  explicit_auth_flows = ["ALLOW_USER_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH"]
 
   # Brokers may read their team_id; they cannot write it.
   read_attributes  = ["email", "custom:team_id", "custom:role"]

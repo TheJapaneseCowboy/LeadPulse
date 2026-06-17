@@ -165,10 +165,11 @@ variable "manage_shared_dns" {
 
 variable "enable_site_basic_auth" {
   description = <<-EOT
-    When true, the dashboard CloudFront distribution enforces HTTP Basic Auth at
-    the edge so the staging environment is not publicly reachable. The dashboard
-    DATA is always Cognito-protected at the API layer; this is an extra lock that
-    keeps the whole staging shell private. Leave false for prod.
+    When true, the MARKETING site CloudFront distribution (the env apex, e.g.
+    dev.appointmentturn.com) enforces a developer HTTP Basic Auth gate at the edge
+    so the non-prod marketing shell is not publicly reachable. The dashboard/portal
+    is intentionally NOT gated — real users must reach it after checkout to onboard,
+    and its data is Cognito-protected at the API layer regardless. Leave false for prod.
   EOT
   type        = bool
   default     = false

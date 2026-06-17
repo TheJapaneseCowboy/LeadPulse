@@ -140,6 +140,26 @@ resource "aws_apigatewayv2_route" "checkout" {
   target    = "integrations/${aws_apigatewayv2_integration.checkout.id}"
 }
 
+# ── Onboarding (public — the user is not logged in yet; trust = paid Stripe session) ──
+resource "aws_apigatewayv2_integration" "onboarding" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["onboarding"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "onboarding_start" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/onboarding/start"
+  target    = "integrations/${aws_apigatewayv2_integration.onboarding.id}"
+}
+
+resource "aws_apigatewayv2_route" "onboarding_complete" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/onboarding/complete"
+  target    = "integrations/${aws_apigatewayv2_integration.onboarding.id}"
+}
+
 resource "aws_apigatewayv2_route" "waitlist" {
   api_id    = aws_apigatewayv2_api.main.id
   route_key = "POST /v1/waitlist"
@@ -186,6 +206,7 @@ locals {
     waitlist         = "waitlist"
     session_exchange = "session_exchange"
     fub_oauth_init   = "fub_oauth_init"
+    onboarding       = "onboarding"
   }
 }
 

@@ -785,3 +785,60 @@ resource "aws_iam_role_policy" "fub_oauth_callback" {
     ]
   })
 }
+# ─────────────────────────────────────────────────────────────────────────────
+# ONBOARDING — post-checkout account setup (create broker user, set password,
+# write profile, auto-login). Public-route Lambda; trust comes from the PAID
+# Stripe session, not the caller.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_iam_role" "onboarding" {
+  name               = "${local.prefix}-onboarding"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "onboarding_basic" {
+  role       = aws_iam_role.onboarding.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "onboarding" {
+  name = "onboarding-lambda-policy"
+  role = aws_iam_role.onboarding.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "TeamRecord"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "CreateBrokerAndLogin"
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:AdminCreateUser",
+          "cognito-idp:AdminSetUserPassword",
+          "cognito-idp:AdminInitiateAuth",
+        ]
+        Resource = aws_cognito_user_pool.brokers.arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.stripe.arn,
+          aws_secretsmanager_secret.jwt_signing.arn,
+          aws_secretsmanager_secret.cognito.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}

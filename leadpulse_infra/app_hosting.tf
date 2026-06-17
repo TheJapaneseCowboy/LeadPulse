@@ -134,14 +134,10 @@ resource "aws_cloudfront_distribution" "app" {
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"
     response_headers_policy_id = aws_cloudfront_response_headers_policy.app_security.id
 
-    # Optional staging Basic-Auth gate (no-op in prod).
-    dynamic "function_association" {
-      for_each = var.enable_site_basic_auth ? [1] : []
-      content {
-        event_type   = "viewer-request"
-        function_arn = aws_cloudfront_function.dash_basic_auth[0].arn
-      }
-    }
+    # NOTE: NO developer Basic-Auth on the dashboard/portal. Real users must reach
+    # it after checkout to onboard (email/phone/password). The dashboard is still
+    # Cognito-protected at the API layer; enable_site_basic_auth now gates only the
+    # marketing apex (see cloudfront.tf). prod was already false here → zero-diff.
   }
 
   # SPA-style routing: serve index.html for /dashboard, /dashboard?fub_connected=...

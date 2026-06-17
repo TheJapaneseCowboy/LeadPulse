@@ -1,0 +1,14 @@
+{
+  "name": "onboarding",
+  "version": "1.0.0",
+  "description": "Post-checkout account onboarding: create broker user, set password, auto-login.",
+  "type": "module",
+  "main": "index.mjs",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1063.0",
+    "@aws-sdk/lib-dynamodb": "^3.1063.0",
+    "@aws-sdk/client-secrets-manager": "^3.1063.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1063.0",
+    "stripe": "^22.2.0"
+  }
+}
