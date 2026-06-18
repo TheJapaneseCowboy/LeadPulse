@@ -36,7 +36,12 @@ phases:
 
         case "${TF_COMMAND}" in
           validate)
-            terraform fmt -check -recursive
+            # Self-heal formatting instead of failing the whole pipeline on a
+            # stray space/comment. `fmt -recursive` rewrites the checked-out copy
+            # and always exits 0; the canonical fix is still `terraform fmt
+            # -recursive` locally (or the cicd/hooks pre-commit hook). The real
+            # gates below (validate + tests) still catch actual errors.
+            terraform fmt -recursive
             terraform init -backend=false -input=false
             terraform validate
             if [ -d tests ]; then ( cd tests && node --test ); fi

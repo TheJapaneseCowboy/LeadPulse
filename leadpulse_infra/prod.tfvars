@@ -17,8 +17,9 @@
 # The FIRST thing to confirm is a ZERO-diff plan (see MULTI_ENV_GUIDE.md).
 # ─────────────────────────────────────────────────────────────────────────────
 
+# environment="prod" → canonical/production stack; resources become leadpulse-prod-*
 project     = "leadpulse"
-environment = "prod" # canonical/production stack → resources become leadpulse-prod-*
+environment = "prod"
 aws_region  = "us-east-1"
 
 # Prod owns the shared zone, apex email, SES identity, marketing site, state bucket.
@@ -42,14 +43,15 @@ broker_callback_urls = [
 agent_callback_urls = ["http://localhost:3000", "http://localhost:5173"]
 
 # If prod sends via SES, set these to your live values; otherwise leave as-is.
- ses_domain       = "appointmentturn.com"
- ses_from_address = "no-reply@appointmentturn.com"
+ses_domain       = "appointmentturn.com"
+ses_from_address = "no-reply@appointmentturn.com"
 
 cognito_user_pool_tier         = "ESSENTIALS"
 cognito_advanced_security_mode = "OFF"
 enable_dashboard_hosting       = true
 
-alert_email           = "" # set to your live alerts inbox if used
+# alert_email: set to your live alerts inbox if used
+alert_email           = ""
 budget_thresholds_usd = [50, 100, 200]
 
 anthropic_model_qualify = "claude-haiku-4-5-20251001"
