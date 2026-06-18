@@ -15,7 +15,10 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 
 terraform {
-  required_version = ">= 1.6.0"
+  # The S3 backend below uses `use_lockfile` (native locking), which Terraform
+  # < 1.10 rejects. Require >= 1.10 so a stale local CLI fails with a clear
+  # message instead of a cryptic backend error.
+  required_version = ">= 1.10.0"
   required_providers {
     aws = {
       source  = "hashicorp/aws"

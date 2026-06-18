@@ -831,6 +831,7 @@ resource "aws_iam_role_policy" "onboarding" {
           aws_secretsmanager_secret.stripe.arn,
           aws_secretsmanager_secret.jwt_signing.arn,
           aws_secretsmanager_secret.cognito.arn,
+          aws_secretsmanager_secret.twilio.arn,
         ]
       },
       {

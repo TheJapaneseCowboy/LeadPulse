@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# pre-commit — auto-format Terraform before every commit so CI's
+# `terraform fmt -check -recursive` gate (cicd/buildspec.yml) never fails.
+#
+# Install once per clone:
+#     git config core.hooksPath cicd/hooks
+#
+# (core.hooksPath makes git run every executable in this dir as a hook, so the
+#  hook is version-controlled and shared — no per-dev .git/hooks copying.)
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+if ! command -v terraform >/dev/null 2>&1; then
+  echo "pre-commit: terraform not installed — skipping fmt (CI will still gate)." >&2
+  exit 0
+fi
+
+# Format the whole tree (leadpulse_infra + cicd) the same way CI checks it.
+( cd "$ROOT" && terraform fmt -recursive ) >/dev/null
+
+# Re-stage any .tf the formatter touched so it's part of THIS commit.
+git -C "$ROOT" add -u -- '*.tf' 2>/dev/null || true

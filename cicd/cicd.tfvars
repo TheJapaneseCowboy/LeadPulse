@@ -1,6 +1,7 @@
 # Fill in your GitHub repo. The pipeline deploys on push to github_branch.
-github_owner  = "TheJapaneseCowboy" # ← GitHub org/user (repo: TheJapaneseCowboy/LeadPulse)
-github_repo   = "LeadPulse" # ← your repo name
+# Repo resolves to <github_owner>/<github_repo> (here: TheJapaneseCowboy/LeadPulse).
+github_owner  = "TheJapaneseCowboy"
+github_repo   = "LeadPulse"
 github_branch = "main"
 
 aws_region   = "us-east-1"
