@@ -394,10 +394,11 @@
     const fubConnected = q.get('fub_connected');
     const fubError = q.get('fub_error');
 
-    // Post-checkout: Stripe success URL lands here with ?session_id=. Run the
-    // one-time account-setup screen instead of the normal login gate.
-    const sessionId = q.get('session_id');
-    if (sessionId) { return startOnboarding(sessionId); }
+    // Post-checkout: Stripe success URL lands here with ?session_id=, or the
+    // welcome email's resume link with ?onboard_token=. Either runs onboarding.
+    const sessionId    = q.get('session_id');
+    const onboardToken = q.get('onboard_token');
+    if (sessionId || onboardToken) { return startOnboarding({ session_id: sessionId, onboard_token: onboardToken }); }
 
     if (code) {
       gateMsg.textContent = 'Signing you in…';
@@ -429,7 +430,7 @@
     m.style.color = ok ? '#0d7d6c' : '#df3f0e';
   }
 
-  async function startOnboarding(sessionId) {
+  async function startOnboarding(params) {
     gate.classList.add('hidden');
     app.classList.add('hidden');
     document.getElementById('onboarding').style.display = 'block';
@@ -442,7 +443,7 @@
         res = await fetch(`${API_BASE}/v1/onboarding/start`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ session_id: sessionId }),
+          body: JSON.stringify(params),
         });
       } catch { obMsg('Network error — please refresh.'); return; }
 

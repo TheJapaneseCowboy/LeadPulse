@@ -152,21 +152,17 @@ moved {
 }
 
 # ── SES DKIM (3 CNAME records) ───────────────────────────────────────────────
-locals {
-  ses_dkim_tokens = [
-    "4s2kcalcnlgyyh4zjqvszjg2wunxl4jx",
-    "tjmu3pozfqg3egkl2iagsjyont4vheaw",
-    "byxvrbmy3vvyitf5gc7o6dn72adfqhx5",
-  ]
-}
-
+# DKIM CNAMEs derived from the ACTUAL tokens SES generates for the identity
+# (was hardcoded, which silently breaks verification if the identity is re-created).
+# SES always issues exactly 3 tokens; count is gated on ses_enabled so it's 0
+# (no identity → no records) until SES is turned on, then matches the real tokens.
 resource "aws_route53_record" "ses_dkim" {
-  count   = local.manage_shared_dns ? length(local.ses_dkim_tokens) : 0
+  count   = local.ses_enabled ? 3 : 0
   zone_id = local.zone_id
-  name    = "${local.ses_dkim_tokens[count.index]}._domainkey.${var.domain_root}"
+  name    = "${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}._domainkey.${var.domain_root}"
   type    = "CNAME"
   ttl     = 300
-  records = ["${local.ses_dkim_tokens[count.index]}.dkim.amazonses.com"]
+  records = ["${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}.dkim.amazonses.com"]
 }
 
 # ── DMARC ─────────────────────────────────────────────────────────────────────

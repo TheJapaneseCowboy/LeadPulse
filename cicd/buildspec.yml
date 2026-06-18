@@ -45,6 +45,12 @@ phases:
             install_lambda_deps
             terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
             terraform apply -input=false -auto-approve -var-file="${TF_VAR_FILE}"
+            # Deploy the front-end (marketing + dashboard) for THIS env too, so the
+            # pipeline is the single path that moves infra AND web to dev and prod.
+            # env name derived from the var-file (dev.tfvars -> dev, prod.tfvars -> prod).
+            DEPLOY_ENV="${TF_VAR_FILE%.tfvars}"
+            echo "==> [${DEPLOY_ENV}] front-end (s3 sync + CloudFront invalidation)"
+            bash ../tooling_test_scripts/deploy_frontend.sh "${DEPLOY_ENV}"
             ;;
           plan)
             install_lambda_deps

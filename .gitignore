@@ -58,3 +58,4 @@ yarn-error.log*
 
 code/.DS_Store
 *.md
+*.pdf

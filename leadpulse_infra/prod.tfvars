@@ -42,8 +42,8 @@ broker_callback_urls = [
 agent_callback_urls = ["http://localhost:3000", "http://localhost:5173"]
 
 # If prod sends via SES, set these to your live values; otherwise leave as-is.
-# ses_domain       = "appointmentturn.com"
-# ses_from_address = "no-reply@appointmentturn.com"
+ ses_domain       = "appointmentturn.com"
+ ses_from_address = "no-reply@appointmentturn.com"
 
 cognito_user_pool_tier         = "ESSENTIALS"
 cognito_advanced_security_mode = "OFF"
