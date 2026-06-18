@@ -66,19 +66,21 @@ locals {
   #   staging → auth.staging.appointmentturn.com
   auth_host = local.is_canonical ? "auth.${var.domain_root}" : "auth.${local.env_apex}"
 
-  # CORS origins allowed by the HTTP API. prod keeps its original 3 origins;
-  # staging allows only its own dashboard origin.
-  cors_origins = local.is_canonical ? [
+  # CORS origins allowed by the HTTP API.
+  #   prod → apex + www + app   (original 3 origins, unchanged)
+  #   dev  → its own apex + www + app   (marketing split)
+  #   else → its own dashboard origin only
+  cors_origins_prod = [
     "https://${var.domain_root}",
     "https://www.${var.domain_root}",
     "https://app.${var.domain_root}",
-    ] : (var.enable_marketing_site ? [
-      "https://${local.env_apex}",       # dev.appointmentturn.com   (marketing)
-      "https://www.${local.env_apex}",   # www.dev.appointmentturn.com
-      "https://app.${local.env_apex}",   # app.dev.appointmentturn.com (dashboard)
-      ] : [
-      "https://${local.dashboard_host}",
-  ])
+  ]
+  cors_origins_marketing = [
+    "https://${local.env_apex}",
+    "https://www.${local.env_apex}",
+    "https://app.${local.env_apex}",
+  ]
+  cors_origins = local.is_canonical ? local.cors_origins_prod : (var.enable_marketing_site ? local.cors_origins_marketing : ["https://${local.dashboard_host}"])
 
   # Public base URLs used by Lambdas for claim links / redirects (env-correct).
   app_base_url     = "https://${local.dashboard_host}"
@@ -87,21 +89,27 @@ locals {
   fub_redirect_uri = "https://${local.api_host}/v1/crm/fub/oauth/redirect"
 
   # ACM SANs for this environment's edge certificate (us-east-1, used by
-  # CloudFront + API Gateway). Prod keeps its original 4-SAN set verbatim.
-  cert_sans = local.is_canonical ? [
+  # CloudFront + API Gateway). cert_sans[0] is the cert primary domain.
+  #   prod → apex + www + app + api   (original 4-SAN set, unchanged)
+  #   dev  → its own apex + www + app + api   (marketing split)
+  #   else → its own dashboard + api
+  cert_sans_prod = [
     var.domain_root,
     "www.${var.domain_root}",
     "app.${var.domain_root}",
     "api.${var.domain_root}",
-    ] : (var.enable_marketing_site ? [
-      local.env_apex,          # dev.appointmentturn.com      (marketing apex; also cert primary)
-      "www.${local.env_apex}", # www.dev.appointmentturn.com
-      local.dashboard_host,    # app.dev.appointmentturn.com  (dashboard)
-      local.api_host,          # api.dev.appointmentturn.com
-      ] : [
-      local.dashboard_host, # staging.appointmentturn.com
-      local.api_host,       # api.staging.appointmentturn.com
-  ])
+  ]
+  cert_sans_marketing = [
+    local.env_apex,
+    "www.${local.env_apex}",
+    local.dashboard_host,
+    local.api_host,
+  ]
+  cert_sans_dashboard_only = [
+    local.dashboard_host,
+    local.api_host,
+  ]
+  cert_sans = local.is_canonical ? local.cert_sans_prod : (var.enable_marketing_site ? local.cert_sans_marketing : local.cert_sans_dashboard_only)
 
   # Whether THIS environment owns the shared, account-global DNS + SES + the
   # public marketing site. Exactly one environment (prod) should set this true.
