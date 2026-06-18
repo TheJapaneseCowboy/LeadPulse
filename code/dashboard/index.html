@@ -109,7 +109,8 @@
             <div class="label">Signed in as</div>
             <div class="email" id="account-email">—</div>
           </div>
-          <button class="item danger" id="logout-btn" role="menuitem">Log out</button>
+          <button class="item" id="logout-btn" role="menuitem">Log out</button>
+          <button class="item danger" id="delete-account-btn" role="menuitem">Delete account…</button>
         </div>
       </div>
     </div>
@@ -212,6 +213,39 @@
   </div>
 </footer>
 
+<!-- Delete-account confirmation (type-to-confirm) -->
+<style>
+  .del-overlay{position:fixed;inset:0;background:rgba(10,11,15,.72);display:none;align-items:center;justify-content:center;z-index:200;padding:20px}
+  .del-overlay.open{display:flex}
+  .del-card{max-width:460px;width:100%;background:var(--card);border:1px solid var(--card-line);border-radius:16px;padding:26px}
+  .del-card h2{margin:0 0 10px;font-size:21px;color:#f3a8a8}
+  .del-card p{font-size:14px;color:var(--ink-faint);line-height:1.55;margin:0 0 16px}
+  .del-card p strong{color:var(--cream)}
+  .del-card label{display:block;font-size:13px;color:var(--cream);margin-bottom:6px}
+  .del-card code{background:var(--ink-2);padding:1px 6px;border-radius:5px;color:#f3a8a8}
+  .del-card input{width:100%;font:inherit;font-size:16px;padding:11px 13px;border:1.5px solid var(--card-line);border-radius:10px;background:var(--ink-2);color:var(--cream)}
+  .del-card input:focus{outline:none;border-color:#f3a8a8}
+  .del-msg{min-height:18px;font-size:13px;font-weight:600;color:#f3a8a8;margin:8px 0 0}
+  .del-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+  .del-actions button{padding:11px 18px;border-radius:999px;font:inherit;font-weight:700;font-size:14px;cursor:pointer;border:1.5px solid transparent}
+  .del-actions .ghost{background:transparent;border-color:var(--card-line);color:var(--cream)}
+  .del-actions .danger{background:#c0392b;color:#fff}
+  .del-actions .danger:disabled{opacity:.5;cursor:not-allowed}
+</style>
+<div class="del-overlay" id="del-overlay" role="dialog" aria-modal="true">
+  <div class="del-card">
+    <h2>Delete your account</h2>
+    <p>This permanently erases your account and <strong>all</strong> of its data — leads, conversations, settings, and your login — and cancels your subscription. <strong>This cannot be undone.</strong></p>
+    <label for="del-input">Type <code>delete</code> to confirm</label>
+    <input id="del-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="delete" />
+    <p class="del-msg" id="del-msg" role="status" aria-live="polite"></p>
+    <div class="del-actions">
+      <button class="ghost" id="del-cancel" type="button">Cancel</button>
+      <button class="danger" id="del-confirm" type="button" disabled>Delete account</button>
+    </div>
+  </div>
+</div>
+
 <script>
   // ── Config (host-aware: app.dev.* → dev backend, prod → prod) ───────────────
   const IS_DEV      = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
@@ -255,6 +289,47 @@
     document.addEventListener('click', () => menu.classList.remove('open'));
 
     document.getElementById('logout-btn').addEventListener('click', logout);
+    setupDeleteAccount();
+  }
+
+  // ── Delete account (type-to-confirm) ────────────────────────────────────────
+  function setupDeleteAccount() {
+    const open    = document.getElementById('delete-account-btn');
+    const overlay = document.getElementById('del-overlay');
+    const input   = document.getElementById('del-input');
+    const confirm = document.getElementById('del-confirm');
+    const cancel  = document.getElementById('del-cancel');
+    const msg     = document.getElementById('del-msg');
+    if (!open || open.dataset.wired) return;
+    open.dataset.wired = '1';
+
+    const armed = () => input.value.trim().toLowerCase() === 'delete';
+    function close() { overlay.classList.remove('open'); input.value = ''; confirm.disabled = true; msg.textContent = ''; }
+
+    open.addEventListener('click', () => {
+      document.getElementById('account-menu').classList.remove('open');
+      overlay.classList.add('open');
+      setTimeout(() => input.focus(), 50);
+    });
+    cancel.addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    input.addEventListener('input', () => { confirm.disabled = !armed(); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && armed()) doDelete(); });
+    confirm.addEventListener('click', doDelete);
+
+    async function doDelete() {
+      if (!armed()) return;
+      confirm.disabled = true; confirm.textContent = 'Deleting…'; msg.textContent = '';
+      try {
+        const res = await fetch(`${API_BASE}/v1/account/delete`, { method: 'POST', credentials: 'include' });
+        if (!res.ok) throw new Error('status ' + res.status);
+        // Account + session are gone; land on the marketing site.
+        window.location.href = MARKETING;
+      } catch (err) {
+        confirm.disabled = false; confirm.textContent = 'Delete account';
+        msg.textContent = 'Could not delete the account — please try again or email support@appointmentturn.com.';
+      }
+    }
   }
 
   async function logout() {

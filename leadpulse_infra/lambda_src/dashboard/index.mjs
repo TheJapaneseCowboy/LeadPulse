@@ -22,12 +22,15 @@
  */
 import { STSClient, AssumeRoleCommand }       from "@aws-sdk/client-sts";
 import { DynamoDBClient }                     from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added; BatchWriteCommand for account delete
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";           // FIX 2 — added
+import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
+import { teamPartitions, assertAllOwned, toDeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 
-const sts = new STSClient({});
-const sm  = new SecretsManagerClient({});   // FIX 2
+const sts     = new STSClient({});
+const sm      = new SecretsManagerClient({});   // FIX 2
+const cognito = new CognitoIdentityProviderClient({});
 
 // 5-minute JWT secret cache
 let _jwtSecret = null, _jwtExp = 0;
@@ -209,6 +212,82 @@ export const handler = async (event) => {
       }));
       assertOwnership(res.Items ?? [], teamId);
       return json(200, { agents: res.Items ?? [] });
+    }
+
+    // ── Broker: POST /v1/account/delete — purge the entire tenant ───────────
+    // teamId is from the JWT (never the body), so a broker can only delete their
+    // OWN account. Deletes are IAM-scoped to TEAM#<teamId>* by the tenant role's
+    // LeadingKeys condition, so this physically cannot touch another tenant.
+    if (route === "POST /v1/account/delete") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+
+      // Grab the subscription id before we wipe the team record.
+      let subId = null;
+      try {
+        const meta = await doc.send(new GetCommand({
+          TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+        }));
+        subId = meta.Item?.stripe_subscription_id ?? null;
+      } catch (e) { /* non-fatal */ }
+
+      // 1) Purge every partition that belongs to this team (helpers are unit-tested).
+      let deleted = 0;
+      for (const pk of teamPartitions(teamId)) {
+        let ExclusiveStartKey;
+        do {
+          const page = await doc.send(new QueryCommand({
+            TableName:                 process.env.TABLE_NAME,
+            KeyConditionExpression:    "PK = :pk",
+            ExpressionAttributeValues: { ":pk": pk },
+            ProjectionExpression:      "PK, SK",
+            ExclusiveStartKey,
+          }));
+          const items = page.Items ?? [];
+          assertAllOwned(items, teamId); // defense in depth on top of IAM LeadingKeys
+          for (const RequestItems of toDeleteBatches(items, process.env.TABLE_NAME)) {
+            await doc.send(new BatchWriteCommand({ RequestItems }));
+            deleted += RequestItems[process.env.TABLE_NAME].length;
+          }
+          ExclusiveStartKey = page.LastEvaluatedKey;
+        } while (ExclusiveStartKey);
+      }
+
+      // 2) Cancel the Stripe subscription so billing stops (best-effort).
+      if (subId) {
+        try {
+          const stripeKey = JSON.parse(
+            (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE }))).SecretString
+          ).secret_key;
+          await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subId)}`, {
+            method: "DELETE", headers: { Authorization: `Bearer ${stripeKey}` },
+          });
+        } catch (e) {
+          console.log(JSON.stringify({ level: "WARN", event: "ACCOUNT_DELETE_STRIPE_FAILED", teamId, error: e.message, ts: Date.now() }));
+        }
+      }
+
+      // 3) Delete the Cognito login (broker pool; username == email).
+      if (email && process.env.BROKER_POOL_ID) {
+        try {
+          await cognito.send(new AdminDeleteUserCommand({ UserPoolId: process.env.BROKER_POOL_ID, Username: email.toLowerCase() }));
+        } catch (e) {
+          if (e.name !== "UserNotFoundException")
+            console.log(JSON.stringify({ level: "WARN", event: "ACCOUNT_DELETE_COGNITO_FAILED", teamId, error: e.message, ts: Date.now() }));
+        }
+      }
+
+      console.log(JSON.stringify({ level: "INFO", event: "ACCOUNT_DELETED", teamId, items: deleted, ts: Date.now() }));
+
+      // 4) Clear the session cookies so the browser is logged out.
+      return {
+        statusCode: 200,
+        headers:    { "content-type": "application/json" },
+        cookies: [
+          "at_session=; Domain=.appointmentturn.com; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax",
+          "at_auth=; Domain=.appointmentturn.com; Path=/; Max-Age=0; Secure; SameSite=Lax",
+        ],
+        body: JSON.stringify({ ok: true, deleted }),
+      };
     }
 
     return json(404, { error: "not found" });

@@ -330,11 +330,19 @@ resource "aws_iam_role_policy" "dashboard" {
         Action = [
           "cognito-idp:ListUsers",
           "cognito-idp:AdminGetUser",
+          "cognito-idp:AdminDeleteUser",
         ]
         Resource = [
           aws_cognito_user_pool.brokers.arn,
           aws_cognito_user_pool.agents.arn,
         ]
+      },
+      {
+        # Read the Stripe key to cancel the subscription on account deletion.
+        Sid      = "ReadStripeSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.stripe.arn
       },
     ]
   })
@@ -405,7 +413,7 @@ resource "aws_iam_role_policy" "tenant_data" {
       {
         Sid      = "TenantScopedRead"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
         Condition = {
           "ForAllValues:StringLike" = {
