@@ -51,10 +51,15 @@ fi
 terraform init -reconfigure -backend-config="$BACKEND" -input=false >/dev/null
 echo ">> backend now: $(jq -r '.backend.config.key' .terraform/terraform.tfstate)"
 
-# Extra guardrail before any prod mutation.
-if [ "$ENV" = "prod" ] && { [ "$CMD" = "apply" ] || [ "$CMD" = "destroy" ]; }; then
-  read -r -p "About to '$CMD' on PRODUCTION. Type 'prod' to continue: " ack
-  [ "$ack" = "prod" ] || { echo "Aborted." >&2; exit 1; }
+# Mutations are DEV-ONLY locally. prod/staging changes go through the CI/CD
+# pipeline (push to main → automatic dev → manual prod approval). There is no
+# local path to prod. Read-only commands (plan/output/state/refresh) stay allowed
+# for any env so you can still inspect prod.
+if [ "$ENV" != "dev" ] && { [ "$CMD" = "apply" ] || [ "$CMD" = "destroy" ]; }; then
+  echo "ERROR: '$CMD' on '$ENV' is blocked locally — non-dev changes deploy via the" >&2
+  echo "       CI/CD pipeline (push to main, then approve the prod stage)." >&2
+  echo "       (Read-only commands like 'plan' are still allowed.)" >&2
+  exit 1
 fi
 
 # Variable-consuming commands get the matching -var-file; the rest don't.
