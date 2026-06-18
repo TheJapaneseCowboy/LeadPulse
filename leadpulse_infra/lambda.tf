@@ -7,7 +7,7 @@ locals {
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
-    dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request.", env = { BROKER_POOL_ID = aws_cognito_user_pool.brokers.id } }
+    dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request." }
     stripe_webhook    = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
     nurture           = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }

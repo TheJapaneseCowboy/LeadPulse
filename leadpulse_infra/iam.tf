@@ -338,11 +338,14 @@ resource "aws_iam_role_policy" "dashboard" {
         ]
       },
       {
-        # Read the Stripe key to cancel the subscription on account deletion.
-        Sid      = "ReadStripeSecret"
-        Effect   = "Allow"
-        Action   = "secretsmanager:GetSecretValue"
-        Resource = aws_secretsmanager_secret.stripe.arn
+        # Account delete: Stripe key (cancel subscription) + Cognito config (broker pool id).
+        Sid    = "ReadDeleteSecrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.stripe.arn,
+          aws_secretsmanager_secret.cognito.arn,
+        ]
       },
     ]
   })

@@ -42,6 +42,18 @@ async function getJwtSecret() {
   return _jwtSecret;
 }
 
+// Broker pool id from SECRET_COGNITO (NOT an env var — referencing the pool in
+// local.functions creates a Cognito↔Lambda dependency cycle). Same pattern as
+// the stripe_webhook/authorizer lambdas. 5-min cache.
+let _poolId = null, _poolExp = 0;
+async function getBrokerPoolId() {
+  if (Date.now() < _poolExp && _poolId) return _poolId;
+  const cfg = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_COGNITO }))).SecretString);
+  _poolId  = cfg.broker_pool_id || (cfg.broker_issuer ? cfg.broker_issuer.split("/").pop() : null);
+  _poolExp = Date.now() + 300_000;
+  return _poolId;
+}
+
 // FIX 1 — claim token verifier (same signing scheme as routing Lambda)
 function verifyClaimToken(token, secret) {
   const parts = token.split(".");
@@ -267,9 +279,10 @@ export const handler = async (event) => {
       }
 
       // 3) Delete the Cognito login (broker pool; username == email).
-      if (email && process.env.BROKER_POOL_ID) {
+      if (email) {
         try {
-          await cognito.send(new AdminDeleteUserCommand({ UserPoolId: process.env.BROKER_POOL_ID, Username: email.toLowerCase() }));
+          const poolId = await getBrokerPoolId();
+          if (poolId) await cognito.send(new AdminDeleteUserCommand({ UserPoolId: poolId, Username: email.toLowerCase() }));
         } catch (e) {
           if (e.name !== "UserNotFoundException")
             console.log(JSON.stringify({ level: "WARN", event: "ACCOUNT_DELETE_COGNITO_FAILED", teamId, error: e.message, ts: Date.now() }));
