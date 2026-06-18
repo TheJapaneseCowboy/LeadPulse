@@ -47,7 +47,7 @@ locals {
 
   # Public marketing site host (apex + www). Canonical → bare apex literals
   # (prod zero-diff); a non-canonical marketing env → its own env apex (dev.*).
-  site_host = local.is_canonical ? var.domain_root : local.env_apex          # prod: appointmentturn.com ; dev: dev.appointmentturn.com
+  site_host = local.is_canonical ? var.domain_root : local.env_apex
   www_host  = local.is_canonical ? "www.${var.domain_root}" : "www.${local.env_apex}"
 
   # Cognito-protected dashboard.

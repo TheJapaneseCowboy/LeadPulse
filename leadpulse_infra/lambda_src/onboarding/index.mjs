@@ -33,10 +33,53 @@ import {
   AdminInitiateAuthCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import Stripe from "stripe";
+import twilio from "twilio";
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
 const cognito = new CognitoIdentityProviderClient({});
+
+// Best-effort E.164 (US default) — Twilio requires it.
+function toE164(raw) {
+  let d = String(raw || "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) return d;
+  d = d.replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d.startsWith("1")) return "+" + d;
+  return d ? "+" + d : "";
+}
+
+// Welcome SMS — NON-FATAL. Needs the team's provisioned twilio_number (FROM) and
+// Twilio creds in SECRET_TWILIO. A failure (no number, A2P not approved, bad
+// number) is logged and never blocks onboarding.
+async function sendWelcomeSms(team, toRaw, name) {
+  const to = toE164(toRaw);
+  if (!to) {
+    console.log(JSON.stringify({ level: "WARN", event: "WELCOME_SMS_SKIPPED", reason: "bad_to", ts: Date.now() }));
+    return;
+  }
+  try {
+    const t = await getSecret(process.env.SECRET_TWILIO);
+    // The welcome SMS is a PLATFORM → customer message, so it sends from the
+    // platform's own AppointmentTurn number (twilio secret `platform_number`),
+    // NOT the tenant's per-team lead-routing number. Falls back to the team
+    // number only if no platform number is configured.
+    const from = t.platform_number || team?.twilio_number;
+    if (!from) {
+      console.log(JSON.stringify({ level: "WARN", event: "WELCOME_SMS_SKIPPED", reason: "no_from_number", ts: Date.now() }));
+      return;
+    }
+    const client = twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
+    await client.messages.create({
+      from,
+      to,
+      body: `Welcome to AppointmentTurn${name ? ", " + name.split(" ")[0] : ""}! Your account is ready. Reply STOP to opt out.`,
+    });
+    console.log(JSON.stringify({ level: "INFO", event: "WELCOME_SMS_SENT", to: `***${to.slice(-4)}`, ts: Date.now() }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "WELCOME_SMS_FAILED", error: err.message, ts: Date.now() }));
+  }
+}
 
 const COOKIE_DOMAIN   = ".appointmentturn.com";
 const SESSION_MAX_AGE = 3600;
@@ -184,6 +227,9 @@ async function complete(event) {
     if (err.name === "ConditionalCheckFailedException") return json(409, { error: "already_onboarded" });
     throw err;
   }
+
+  // 3b) Welcome SMS (non-fatal — never blocks onboarding or auto-login).
+  await sendWelcomeSms(team, ph, nm);
 
   // 4) Auto-login: authenticate server-side and set the dashboard session cookies.
   let idToken;
