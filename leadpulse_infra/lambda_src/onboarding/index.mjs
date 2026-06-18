@@ -22,7 +22,7 @@
  *     token / double submit can onboard a team at most once (idempotent).
  *   - Password strength is enforced by the Cognito pool policy (min 12, mixed).
  */
-import crypto from "crypto";
+import { signToken, verifyToken } from "./token.mjs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
@@ -106,24 +106,6 @@ async function getCognito() {
   return { poolId, client };
 }
 
-// ── tiny HS256 JWT (same scheme as routing/escalation claim tokens) ──────────
-function signToken(payload, secret) {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body   = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig    = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  return `${header}.${body}.${sig}`;
-}
-function verifyToken(token, secret) {
-  const p = String(token || "").split(".");
-  if (p.length !== 3) return null;
-  const sig = crypto.createHmac("sha256", secret).update(`${p[0]}.${p[1]}`).digest("base64url");
-  const a = Buffer.from(sig), b = Buffer.from(p[2]);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  const payload = JSON.parse(Buffer.from(p[1], "base64url").toString());
-  if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-  return payload;
-}
-
 const json = (status, body, cookies) => {
   const out = { statusCode: status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
   if (cookies) out.cookies = cookies;
@@ -136,34 +118,44 @@ async function teamItem(teamId) {
 }
 
 // ── POST /v1/onboarding/start ─────────────────────────────────────────────────
+// Two entry points, both proving the caller paid:
+//   { session_id }    — fresh from Stripe success URL (verify the session is paid)
+//   { onboard_token } — the signed resume link from the welcome email (verify sig)
 async function start(event) {
-  const { session_id } = JSON.parse(event.body ?? "{}");
-  if (!session_id) return json(400, { error: "missing session_id" });
+  const { session_id, onboard_token } = JSON.parse(event.body ?? "{}");
 
-  const stripe  = await getStripe();
-  let session;
-  try { session = await stripe.checkout.sessions.retrieve(session_id); }
-  catch { return json(404, { error: "session_not_found" }); }
+  let teamId, prefillEmail = "", prefillName = "";
 
-  if (session.payment_status !== "paid") return json(402, { error: "not_paid" });
-
-  const teamId = session.metadata?.team_id;
-  if (!teamId) return json(409, { error: "no_team_on_session" });
+  if (onboard_token) {
+    const claims = verifyToken(onboard_token, await getJwtKey());
+    if (!claims?.t) return json(401, { error: "invalid_or_expired_link" });
+    teamId       = claims.t;
+    prefillEmail = claims.e ?? "";
+  } else if (session_id) {
+    const stripe = await getStripe();
+    let session;
+    try { session = await stripe.checkout.sessions.retrieve(session_id); }
+    catch { return json(404, { error: "session_not_found" }); }
+    if (session.payment_status !== "paid") return json(402, { error: "not_paid" });
+    teamId       = session.metadata?.team_id;
+    prefillEmail = session.customer_details?.email ?? "";
+    prefillName  = session.customer_details?.name  ?? "";
+    if (!teamId) return json(409, { error: "no_team_on_session" });
+  } else {
+    return json(400, { error: "missing session_id or onboard_token" });
+  }
 
   const team = await teamItem(teamId);
   if (!team) return json(202, { status: "provisioning" });            // webhook still running → poll
   if (team.onboarding_complete) return json(409, { error: "already_onboarded" });
 
+  // Short-lived token the /complete step consumes (independent of how we got here).
   const token = signToken(
-    { t: teamId, s: session_id, exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC },
+    { t: teamId, exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC },
     await getJwtKey(),
   );
 
-  return json(200, {
-    token,
-    email: session.customer_details?.email ?? "",
-    name:  session.customer_details?.name  ?? "",
-  });
+  return json(200, { token, email: prefillEmail, name: prefillName });
 }
 
 // ── POST /v1/onboarding/complete ──────────────────────────────────────────────

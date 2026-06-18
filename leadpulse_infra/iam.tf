@@ -470,8 +470,16 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Action = "secretsmanager:GetSecretValue"
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
-          aws_secretsmanager_secret.twilio.arn, # D-2: number provisioning at signup
+          aws_secretsmanager_secret.twilio.arn,      # D-2: number provisioning at signup
+          aws_secretsmanager_secret.jwt_signing.arn, # signs the welcome-email resume token
         ]
+      },
+      {
+        # Send the welcome + register-link email from any verified account identity.
+        Sid      = "SendWelcomeEmail"
+        Effect   = "Allow"
+        Action   = "ses:SendEmail"
+        Resource = "arn:aws:ses:${local.region}:${local.account_id}:identity/*"
       },
       {
         Sid      = "KMS"
