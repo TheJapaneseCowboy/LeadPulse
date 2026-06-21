@@ -4,7 +4,7 @@
 (function () {
   // Host-aware: dev.* uses the dev Cognito client + dev API/auth hosts.
   var IS_DEV    = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
-  var CLIENT_ID = IS_DEV ? "1b7p2h6hveahp7fngn0p5qnu5j"           : "romaiiush37ftu8ar3ndpe19b";
+  var CLIENT_ID = IS_DEV ? "1b7p2h6hveahp7fngn0p5qnu5j"           : "5rpakknkqh9dcf1npr81p7ic8l";
   var API_BASE  = IS_DEV ? "https://api.dev.appointmentturn.com"  : "https://api.appointmentturn.com";
   var AUTH      = IS_DEV ? "https://auth.dev.appointmentturn.com" : "https://auth.appointmentturn.com";
   var APP       = IS_DEV ? "https://app.dev.appointmentturn.com"  : "https://app.appointmentturn.com";
