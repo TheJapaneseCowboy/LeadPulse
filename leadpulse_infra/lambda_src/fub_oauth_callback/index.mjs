@@ -25,6 +25,10 @@ import {
   DeleteItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import {
+  validateCallbackParams, isStateExpired, basicAuthHeader,
+  buildTokenExchangeForm, credsFromTokenResponse,
+} from "./oauth.mjs";
 
 const ddb = new DynamoDBClient({});
 const sm  = new SecretsManagerClient({});
@@ -33,7 +37,7 @@ const TABLE_NAME     = process.env.TABLE_NAME || "leadpulse-dev-master";
 const SECRET_CRM_FUB = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss";
 const REDIRECT_URI   = process.env.FUB_OAUTH_REDIRECT_URI || "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect";
 const DASHBOARD_URL  = process.env.DASHBOARD_URL || "https://app.appointmentturn.com/dashboard";
-const TOKEN_ENDPOINT = "https://api.followupboss.com/oauth/token";
+const TOKEN_ENDPOINT = "https://app.followupboss.com/oauth/token";
 
 // 302 back to the dashboard with a success or error flag the SPA can show.
 function redirect(qs) {
@@ -45,13 +49,10 @@ export const handler = async (event) => {
   const { code, state, response } = q;
 
   try {
-    if (!state || !code) {
-      console.warn(JSON.stringify({ level: "WARN", event: "FUB_CB_MISSING_PARAMS" }));
-      return redirect("fub_error=missing_params");
-    }
-    // FUB sends response=approved on success; anything else means the user declined.
-    if (response && response !== "approved") {
-      return redirect("fub_error=denied");
+    const paramErr = validateCallbackParams({ code, state, response });
+    if (paramErr) {
+      if (paramErr === "missing_params") console.warn(JSON.stringify({ level: "WARN", event: "FUB_CB_MISSING_PARAMS" }));
+      return redirect(`fub_error=${paramErr}`);
     }
 
     // 1) Validate + read the one-time state.
@@ -66,7 +67,7 @@ export const handler = async (event) => {
     const teamId = stateRes.Item.team_id?.S;
     const exp    = Number(stateRes.Item.expires_at?.N || 0);
     if (!teamId) return redirect("fub_error=invalid_state");
-    if (exp && Math.floor(Date.now() / 1000) > exp) {
+    if (isStateExpired(exp, Math.floor(Date.now() / 1000))) {
       return redirect("fub_error=state_expired");
     }
 
@@ -83,22 +84,16 @@ export const handler = async (event) => {
 
     // 3) Exchange the auth code for tokens. FUB requires HTTP Basic auth
     //    (base64 of client_id:client_secret); params are form-encoded.
-    const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-    const formBody = new URLSearchParams({
-      grant_type:    "authorization_code",
-      code,
-      redirect_uri:  REDIRECT_URI,
-      client_id:     clientId,
-      client_secret: clientSecret,
-    });
+    // FUB carries the client credentials in the Basic auth header; the body is
+    // form-encoded grant_type / code / redirect_uri / state (per FUB OAuth docs).
     const tokenResp = await fetch(TOKEN_ENDPOINT, {
       method:  "POST",
       headers: {
-        Authorization:  `Basic ${basic}`,
+        Authorization:  basicAuthHeader(clientId, clientSecret),
         "Content-Type": "application/x-www-form-urlencoded",
         Accept:         "application/json",
       },
-      body: formBody.toString(),
+      body: buildTokenExchangeForm({ code, redirectUri: REDIRECT_URI, state }),
     });
     if (!tokenResp.ok) {
       const errText = await tokenResp.text().catch(() => "");
@@ -106,24 +101,23 @@ export const handler = async (event) => {
       return redirect("fub_error=token_exchange");
     }
     const tok = await tokenResp.json();
-    const accessToken  = tok.access_token;
-    const refreshToken = tok.refresh_token || "";
-    if (!accessToken) {
+    if (!tok.access_token) {
       console.error(JSON.stringify({ level: "ERROR", event: "FUB_CB_NO_ACCESS_TOKEN" }));
       return redirect("fub_error=token_exchange");
     }
-    const nowS      = Math.floor(Date.now() / 1000);
-    const expiresAt = tok.expires_in ? String(nowS + Number(tok.expires_in)) : "";
+    const nowS  = Math.floor(Date.now() / 1000);
+    const creds = credsFromTokenResponse(tok, nowS);
 
     // 4) Store tokens per-tenant on TEAM METADATA (encrypted at rest by the table CMK).
+    //    Marshal the plain creds object to a DynamoDB Map.
     const credsMap = {
-      access_token: { S: accessToken },
-      token_type:   { S: tok.token_type || "Bearer" },
-      scope:        { S: tok.scope || "" },
-      obtained_at:  { N: String(nowS) },
+      access_token: { S: creds.access_token },
+      token_type:   { S: creds.token_type },
+      scope:        { S: creds.scope },
+      obtained_at:  { N: String(creds.obtained_at) },
     };
-    if (refreshToken) credsMap.refresh_token = { S: refreshToken };
-    if (expiresAt)    credsMap.expires_at    = { N: expiresAt };
+    if (creds.refresh_token) credsMap.refresh_token = { S: creds.refresh_token };
+    if (creds.expires_at)    credsMap.expires_at    = { N: String(creds.expires_at) };
 
     await ddb.send(new UpdateItemCommand({
       TableName: TABLE_NAME,

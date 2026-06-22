@@ -11,8 +11,12 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }  from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import {
+  chooseFubAuthMethod, isFubTokenExpired, basicAuthHeader,
+  buildFubHeaders, buildRefreshForm, mergeRefreshedCreds,
+} from "./fub.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -98,12 +102,62 @@ function formatConversationNote(qual, lead) {
 
 // ── ADAPTERS ───────────────────────────────────────────────────────────────
 
+const FUB_EVENTS_URL = "https://api.followupboss.com/v1/events";
+const FUB_TOKEN_URL  = "https://app.followupboss.com/oauth/token";
+const REFRESH_BUFFER_S = 120; // refresh when < 2 min of the 60-min access token remains
+
 /**
- * Follow Up Boss Production Sync Engine
- * API docs: https://followupboss.com/api (Basic auth with api_key as username)
+ * Refresh a tenant's FUB access token (grant_type=refresh_token) and re-store the
+ * rotated tokens on the team record. Server-to-server — works while the user is
+ * offline. Returns the new access token.
+ */
+async function refreshFubAccessToken(team, teamId, secrets) {
+  const creds = team?.fub_oauth_credentials || {};
+  if (!creds.refresh_token) throw new Error("FUB OAuth: no refresh_token to refresh with");
+  const clientId = secrets.fub.oauth_client_id, clientSecret = secrets.fub.oauth_client_secret;
+  if (!clientId || !clientSecret) throw new Error("FUB OAuth: client credentials missing in secret");
+
+  const resp = await fetch(FUB_TOKEN_URL, {
+    method:  "POST",
+    headers: { Authorization: basicAuthHeader(clientId, clientSecret), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body:    buildRefreshForm(creds.refresh_token),
+  });
+  if (!resp.ok) {
+    const t = await resp.text().catch(() => "");
+    throw new Error(`FUB token refresh ${resp.status}: ${t.slice(0, 200)}`);
+  }
+  const tok     = await resp.json();
+  const nowS    = Math.floor(Date.now() / 1000);
+  const updated = mergeRefreshedCreds(tok, creds, nowS);
+
+  await ddb.send(new UpdateCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+    UpdateExpression: "SET fub_oauth_credentials = :c, updated_at = :n",
+    ExpressionAttributeValues: { ":c": updated, ":n": nowS },
+  }));
+  console.log(JSON.stringify({ level: "INFO", event: "FUB_TOKEN_REFRESHED", teamId, ts: nowS }));
+  return updated.access_token;
+}
+
+// Return a valid access token, refreshing proactively if it is expired/near-expiry.
+async function getValidFubAccessToken(team, teamId, secrets) {
+  const creds = team?.fub_oauth_credentials || {};
+  if (!creds.access_token) throw new Error("FUB OAuth: no access_token stored on team");
+  const nowS = Math.floor(Date.now() / 1000);
+  if (isFubTokenExpired(creds, nowS, REFRESH_BUFFER_S)) {
+    return await refreshFubAccessToken(team, teamId, secrets);
+  }
+  return creds.access_token;
+}
+
+/**
+ * Follow Up Boss Production Sync Engine.
+ * Auth is per-tenant: OAuth tenants use a Bearer access token (auto-refreshed);
+ * legacy api-key tenants use the key stored on their own team record.
  */
 async function syncFollowUpBoss(secrets, payload) {
-  const { teamId, lead, qualification } = payload;
+  const { teamId, lead, qualification, team } = payload;
   const note = formatConversationNote(qualification, lead);
   const qObj = parseQualification(qualification);
 
@@ -116,34 +170,50 @@ async function syncFollowUpBoss(secrets, payload) {
     emails:    lead.email ? [{ value: lead.email, type: "personal" }] : [],
   };
 
-  // POST /v1/events — creates contact + adds note in one single atomic transaction
-  const resp = await fetch("https://api.followupboss.com/v1/events", {
-    method:  "POST",
-    headers: {
-      "Authorization":  `Basic ${Buffer.from(`${secrets.fub.api_key}:`).toString("base64")}`,
-      "Content-Type":   "application/json",
-      "X-System":       "LeadPulse AI",
-      "X-System-Key":   secrets.fub.api_key,
-    },
-    body: JSON.stringify({
-      source:     `LeadPulse (${lead.source ?? "website"})`,
-      type:       "Property Inquiry",
-      person,
-      note,
-      // Dynamic tagging logic based on type-safe extraction
-      tags:       ["LeadPulse AI", lead.source ?? "unknown", qObj?.is_hot ? "hot" : "nurture"],
-      property: lead.property_address ? {
-        address: lead.property_address,
-      } : undefined,
-    }),
+  const eventBody = JSON.stringify({
+    source:   `LeadPulse (${lead.source ?? "website"})`,
+    type:     "Property Inquiry",
+    person,
+    note,
+    tags:     ["LeadPulse AI", lead.source ?? "unknown", qObj?.is_hot ? "hot" : "nurture"],
+    property: lead.property_address ? { address: lead.property_address } : undefined,
   });
+
+  // Which credential does this tenant use? OAuth if connected via OAuth, else api-key.
+  const method = chooseFubAuthMethod(team);
+
+  // Optional X-System headers — only sent if present in the secret (not required for OAuth).
+  const sysName = secrets.fub.system_name ?? secrets.fub.x_system_name;
+  const sysKey  = secrets.fub.system_key  ?? secrets.fub.x_system_key;
+
+  async function buildHeaders(forceRefresh) {
+    if (method === "oauth") {
+      const accessToken = forceRefresh
+        ? await refreshFubAccessToken(team, teamId, secrets)
+        : await getValidFubAccessToken(team, teamId, secrets);
+      return buildFubHeaders({ method, accessToken, sysName, sysKey });
+    }
+    // Legacy api-key path — the key is stored on the tenant's own team record.
+    const apiKey = team?.fub_api_key;
+    if (!apiKey) throw new Error("FUB api_key not found on team record");
+    return buildFubHeaders({ method, apiKey, sysName, sysKey });
+  }
+
+  // POST /v1/events — creates contact + adds note in one atomic transaction.
+  let resp = await fetch(FUB_EVENTS_URL, { method: "POST", headers: await buildHeaders(false), body: eventBody });
+
+  // OAuth tokens are short-lived; a 401 means it expired early — refresh once and retry.
+  if (resp.status === 401 && method === "oauth") {
+    console.log(JSON.stringify({ level: "WARN", event: "FUB_401_REFRESH_RETRY", teamId, ts: Date.now() }));
+    resp = await fetch(FUB_EVENTS_URL, { method: "POST", headers: await buildHeaders(true), body: eventBody });
+  }
 
   if (!resp.ok) {
     const body = await resp.text().catch(() => "");
     throw new Error(`FUB API ${resp.status}: ${body}`);
   }
 
-  console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_FUB_OK", teamId, ts: Date.now() }));
+  console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_FUB_OK", teamId, method, ts: Date.now() }));
 }
 
 // Sierra Interactive adapter — TODO: implement in next milestone sprint
@@ -185,7 +255,7 @@ export const handler = async (event) => {
   const adapter = adapters[crmType] ?? adapters.follow_up_boss;
 
   try {
-    await adapter(secrets, { teamId, lead, qualification });
+    await adapter(secrets, { teamId, lead, qualification, team: team.Item });
   } catch (err) {
     // Log CRM failure but don't crash loop — external API sync issues shouldn't break core systems
     console.log(JSON.stringify({ level: "ERROR", event: "CRM_SYNC_FAIL", teamId, crm: crmType, error: err.message, ts: Date.now() }));
