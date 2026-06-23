@@ -183,7 +183,7 @@ async function syncFollowUpBoss(secrets, payload) {
   const method = chooseFubAuthMethod(team);
 
   // Optional X-System headers — only sent if present in the secret (not required for OAuth).
-  const sysName = secrets.fub.system_name ?? secrets.fub.x_system_name;
+  const sysName = secrets.fub.system_name ?? secrets.fub.x_system_name ?? secrets.fub.x_system;
   const sysKey  = secrets.fub.system_key  ?? secrets.fub.x_system_key;
 
   async function buildHeaders(forceRefresh) {

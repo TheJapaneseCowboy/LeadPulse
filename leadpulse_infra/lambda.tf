@@ -23,6 +23,10 @@ locals {
     fub_oauth_callback = { role = aws_iam_role.fub_oauth_callback.arn, timeout = 15, memory = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri, DASHBOARD_URL = local.dashboard_url } }
     presignup_link     = { role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers." }
     session_exchange   = { role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie." }
+
+    # KAN-13 — inbound FUB lead receiver (public webhook) + async worker.
+    fub_webhook_receiver = { role = aws_iam_role.fub_webhook_receiver.arn, timeout = 15, memory = 256, description = "Public FUB webhook receiver: verifies FUB-Signature, enqueues event to fub-events queue.", env = { FUB_EVENTS_QUEUE_URL = aws_sqs_queue.fub_events_queue.url } }
+    fub_lead_worker      = { role = aws_iam_role.fub_lead_worker.arn, timeout = 60, memory = 256, description = "FUB inbound worker: re-fetch person, provenance/tag gate, dedup, normalize, enqueue to lead-queue." }
   }
 
 
@@ -148,4 +152,13 @@ resource "aws_lambda_event_source_mapping" "escalation_sqs" {
   function_name           = aws_lambda_function.fn["escalation"].arn
   batch_size              = 1 # process one escalation at a time
   function_response_types = ["ReportBatchItemFailures"]
+}
+
+# ── FUB lead worker reads from the fub-events queue (KAN-13) ──────────────────
+resource "aws_lambda_event_source_mapping" "fub_lead_worker_sqs" {
+  event_source_arn                   = aws_sqs_queue.fub_events_queue.arn
+  function_name                      = aws_lambda_function.fn["fub_lead_worker"].arn
+  batch_size                         = 5
+  maximum_batching_window_in_seconds = 5
+  function_response_types            = ["ReportBatchItemFailures"]
 }

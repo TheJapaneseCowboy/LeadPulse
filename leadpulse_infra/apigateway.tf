@@ -270,6 +270,32 @@ resource "aws_lambda_permission" "apigw_fub_oauth_callback" {
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
 }
 
+# ── KAN-13: public FUB webhook receiver route ────────────────────────────────
+resource "aws_apigatewayv2_integration" "fub_webhook_receiver" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.fn["fub_webhook_receiver"].invoke_arn
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 15000
+}
+
+resource "aws_apigatewayv2_route" "fub_webhook_receiver" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/webhook/fub/{teamId}"
+  target    = "integrations/${aws_apigatewayv2_integration.fub_webhook_receiver.id}"
+  # No authorization_type → public route. FUB posts here; the Lambda verifies the
+  # FUB-Signature HMAC. teamId comes from the path (per-tenant webhook).
+}
+
+resource "aws_lambda_permission" "apigw_fub_webhook_receiver" {
+  statement_id  = "AllowAPIGWInvoke-fub_webhook_receiver"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["fub_webhook_receiver"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
 resource "aws_apigatewayv2_integration" "session_exchange" {
   api_id                 = aws_apigatewayv2_api.main.id
   integration_type       = "AWS_PROXY"

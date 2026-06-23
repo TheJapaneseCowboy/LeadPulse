@@ -50,6 +50,38 @@
   .msg.err{background:rgba(224,75,75,.12);border:1px solid rgba(224,75,75,.3);color:#f1bcbc}
 
   .alt{font-size:14px;color:var(--ink-faint)}
+
+  /* Lead-source activation tiles */
+  .why{background:rgba(255,90,44,.08);border:1px solid rgba(255,90,44,.25);border-radius:12px;padding:16px 18px;font-size:14.5px;line-height:1.6;color:#f4d9cd;margin-bottom:20px}
+  .why b{color:var(--cream)}
+  .sources-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+  .tile{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--ink);border:1px solid var(--card-line);border-radius:12px;padding:14px 16px;transition:border-color .15s}
+  .tile.on{border-color:var(--orange)}
+  .tile .name{font-weight:600;font-size:14.5px}
+  .tile .meta{font-size:12.5px;color:var(--ink-faint);margin-top:2px}
+  .switch{position:relative;width:42px;height:24px;flex:0 0 auto;border-radius:999px;background:var(--card-line);cursor:pointer;transition:background .15s}
+  .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
+  .switch.on{background:var(--green)}
+  .switch.on::after{left:21px}
+
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}
+  .card-head h2{margin-bottom:0}
+  .lead{font-size:14.5px;color:var(--cream);line-height:1.55;margin-bottom:14px}
+  .btn-ghost{background:transparent;border:1px solid var(--card-line);color:var(--cream);font-weight:600;font-size:13.5px;padding:8px 14px;border-radius:9px;cursor:pointer;white-space:nowrap}
+  .btn-ghost:hover{border-color:var(--orange)}
+  .status{font-size:14px;color:var(--ink-faint);margin:4px 0 14px;display:none}
+  .status.show{display:block}
+  .spin{display:inline-block;width:15px;height:15px;border:2px solid var(--card-line);border-top-color:var(--orange);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:8px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* Refresh modal */
+  .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:24px;z-index:50}
+  .modal-backdrop[hidden]{display:none}
+  .modal{background:var(--card);border:1px solid var(--card-line);border-radius:14px;padding:26px;max-width:440px;width:100%}
+  .modal h3{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:18px;margin-bottom:12px}
+  .modal p{font-size:14.5px;color:var(--ink-faint);line-height:1.6;margin-bottom:22px}
+  .modal-actions{display:flex;justify-content:flex-end;gap:10px}
+
   footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px;text-align:center}
 </style>
 </head>
@@ -82,8 +114,45 @@
 
     <p class="alt">We verify the key with Follow Up Boss before saving it. Your key is stored
       encrypted and is never shown again.</p>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Choose which lead sources to activate</h2>
+        <button class="btn-ghost" id="refreshBtn" type="button">↻ Refresh</button>
+      </div>
+      <p class="lead">This box is where you tell your AI assistant which Follow Up Boss lead sources to work — switch on the ones you want answered automatically.</p>
+      <p class="why">
+        Pick the lead sources you want your AI assistant to handle. When you switch one on,
+        every <b>new</b> inquiry that arrives from that source is answered automatically within
+        seconds — so no lead waits hours for a first reply. <b>There is no backfill:</b> we only
+        act on inquiries that come in <b>after</b> you switch a source on — your existing contacts,
+        past clients, and imported lists are never messaged. That gives you faster speed-to-lead on
+        the people who just raised their hand, going forward only, with zero risk to your old database.
+      </p>
+      <div class="status" id="sourcesStatus"></div>
+      <div class="sources-grid" id="sourcesGrid">
+        <!-- Sample tiles. Replaced with the real sources from the connected
+             Follow Up Boss account once the intake-sources endpoint is wired. -->
+        <div class="tile"><div><div class="name">Zillow</div><div class="meta">Buyer inquiries</div></div><div class="switch" role="switch" aria-checked="false"></div></div>
+        <div class="tile"><div><div class="name">Realtor.com</div><div class="meta">Buyer inquiries</div></div><div class="switch" role="switch" aria-checked="false"></div></div>
+        <div class="tile"><div><div class="name">Your website</div><div class="meta">Contact forms</div></div><div class="switch" role="switch" aria-checked="false"></div></div>
+        <div class="tile"><div><div class="name">Facebook</div><div class="meta">Lead ads</div></div><div class="switch" role="switch" aria-checked="false"></div></div>
+      </div>
+      <div class="hint" style="margin-top:14px">Your real sources appear here once Follow Up Boss is connected. Switching a source on affects new inquiries only — never your existing database.</div>
+    </div>
   </div>
 </main>
+
+<div class="modal-backdrop" id="refreshModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="refreshTitle">
+    <h3 id="refreshTitle">Refresh your lead sources?</h3>
+    <p>We detect your sources from your most recent Follow Up Boss leads. If you&rsquo;ve started using a new source since connecting &mdash; a new portal, website, or campaign &mdash; it won&rsquo;t show up until we re-check. Refreshing re-reads your recent leads and updates the list below. Your current on/off choices are kept.</p>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="refreshCancel" type="button">Cancel</button>
+      <button class="btn" id="refreshConfirm" type="button">Refresh</button>
+    </div>
+  </div>
+</div>
 
 <footer>
   <div class="wrap">© <span id="yr"></span> AppointmentTurn · support@appointmentturn.com</div>
@@ -91,6 +160,77 @@
 
 <script>
   document.getElementById('yr').textContent = new Date().getFullYear();
+
+  // ── Lead-source tiles ──────────────────────────────────────────────────────
+  const grid           = document.getElementById('sourcesGrid');
+  const sourcesStatus  = document.getElementById('sourcesStatus');
+  const refreshBtn     = document.getElementById('refreshBtn');
+  const refreshModal   = document.getElementById('refreshModal');
+  const refreshCancel  = document.getElementById('refreshCancel');
+  const refreshConfirm = document.getElementById('refreshConfirm');
+
+  // Visual toggle via delegation so re-rendered tiles work too.
+  grid.addEventListener('click', (e) => {
+    const sw = e.target.closest('.switch');
+    if (!sw) return;
+    const on = sw.classList.toggle('on');
+    sw.setAttribute('aria-checked', on ? 'true' : 'false');
+    sw.closest('.tile').classList.toggle('on', on);
+  });
+
+  function setStatus(html){
+    if (!html) { sourcesStatus.className = 'status'; sourcesStatus.innerHTML = ''; return; }
+    sourcesStatus.className = 'status show';
+    sourcesStatus.innerHTML = html;
+  }
+
+  // Re-read the tenant's lead sources from Follow Up Boss (server scans at most
+  // the 300 most-recent leads, de-duplicated) and re-render the tiles. The
+  // endpoint GET /v1/integrations/fub/sources is pending; until it ships this
+  // shows a friendly status and leaves the current tiles in place.
+  async function loadSources(){
+    setStatus('<span class="spin"></span>Reading your lead sources…');
+    try {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}/v1/integrations/fub/sources`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('not_ready');
+      const data = await res.json();
+      renderTiles(data.sources || []);
+      setStatus('Updated. Switching a source on affects new inquiries only — never your existing database.');
+    } catch (e) {
+      setStatus('We couldn’t read your sources just now. Please try Refresh again in a moment.');
+    }
+  }
+
+  // Build tiles from data. source names are free text from FUB, so set them with
+  // textContent (never innerHTML) to avoid any injection.
+  function renderTiles(sources){
+    grid.innerHTML = '';
+    sources.forEach((s) => {
+      const tile = document.createElement('div');
+      tile.className = 'tile' + (s.active ? ' on' : '');
+      const left = document.createElement('div');
+      const name = document.createElement('div'); name.className = 'name';
+      name.textContent = s.name || s.source || 'Unknown source';
+      const meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = s.meta || '';
+      left.append(name, meta);
+      const sw = document.createElement('div');
+      sw.className = 'switch' + (s.active ? ' on' : '');
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', s.active ? 'true' : 'false');
+      tile.append(left, sw);
+      grid.appendChild(tile);
+    });
+  }
+
+  // Refresh modal wiring.
+  refreshBtn.addEventListener('click', () => { refreshModal.hidden = false; });
+  refreshCancel.addEventListener('click', () => { refreshModal.hidden = true; });
+  refreshModal.addEventListener('click', (e) => { if (e.target === refreshModal) refreshModal.hidden = true; });
+  refreshConfirm.addEventListener('click', () => { refreshModal.hidden = true; loadSources(); });
 
   const API_BASE = 'https://api.appointmentturn.com';
   const keyInput = document.getElementById('key');
