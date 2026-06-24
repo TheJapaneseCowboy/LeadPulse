@@ -27,6 +27,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
 import { teamPartitions, assertAllOwned, toDeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
+import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -108,6 +109,23 @@ export const handler = async (event) => {
 
   try {
     const doc = await tenantClient(teamId);
+
+    // ── Performance metrics — four read-only tiles (KAN-21) ──────────────────
+    if (route === "GET /v1/metrics") {
+      const q = (suffix) => doc.send(new QueryCommand({
+        TableName: process.env.TABLE_NAME,
+        KeyConditionExpression: "PK = :pk",
+        ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#${suffix}` },
+      }));
+      const [leadsRes, convRes, apptRes] = await Promise.all([q("LEAD"), q("CONV"), q("APPT")]);
+      const leads = leadsRes.Items ?? [];
+      const convTurns = convRes.Items ?? [];
+      const appts = apptRes.Items ?? [];
+      assertOwnership(leads, teamId);
+      assertOwnership(convTurns, teamId);
+      assertOwnership(appts, teamId);
+      return json(200, computeMetrics({ leads, convTurns, appts }));
+    }
 
     // ── Broker + Agent: GET /v1/leads ───────────────────────────────────────
     if (route === "GET /v1/leads" || route === "GET /v1/leads/mine") {
