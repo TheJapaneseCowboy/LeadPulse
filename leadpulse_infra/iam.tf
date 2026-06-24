@@ -963,3 +963,48 @@ resource "aws_iam_role_policy" "fub_lead_worker" {
     ]
   })
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-15: outbox_flush role — delivers quiet-hours-deferred AI messages.
+# Reads/deletes only the master table (SYS#OUTBOX partition + OPTOUT markers)
+# and reads the Twilio secret.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_iam_role" "outbox_flush" {
+  name               = "${local.prefix}-outbox_flush"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "outbox_flush_basic" {
+  role       = aws_iam_role.outbox_flush.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "outbox_flush" {
+  name = "${local.prefix}-outbox-flush-policy"
+  role = aws_iam_role.outbox_flush.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "OutboxRW"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}

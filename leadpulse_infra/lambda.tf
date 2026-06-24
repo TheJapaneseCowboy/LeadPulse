@@ -27,6 +27,9 @@ locals {
     # KAN-13 — inbound FUB lead receiver (public webhook) + async worker.
     fub_webhook_receiver = { role = aws_iam_role.fub_webhook_receiver.arn, timeout = 15, memory = 256, description = "Public FUB webhook receiver: verifies FUB-Signature, enqueues event to fub-events queue.", env = { FUB_EVENTS_QUEUE_URL = aws_sqs_queue.fub_events_queue.url } }
     fub_lead_worker      = { role = aws_iam_role.fub_lead_worker.arn, timeout = 60, memory = 256, description = "FUB inbound worker: re-fetch person, provenance/tag gate, dedup, normalize, enqueue to lead-queue." }
+
+    # KAN-15 — flush quiet-hours-deferred AI messages (EventBridge every 10 min).
+    outbox_flush = { role = aws_iam_role.outbox_flush.arn, timeout = 60, memory = 256, description = "Sends quiet-hours-deferred AI messages from SYS#OUTBOX once due (~08:05 local)." }
   }
 
 

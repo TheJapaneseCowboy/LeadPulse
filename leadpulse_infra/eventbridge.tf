@@ -55,3 +55,25 @@ resource "aws_lambda_permission" "eb_lpp_decay" {
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.lpp_decay.arn
 }
+
+# ── Outbox flush (KAN-15: deliver quiet-hours-deferred AI messages) ───────────
+resource "aws_cloudwatch_event_rule" "outbox_flush" {
+  name                = "${local.prefix}-outbox-flush"
+  description         = "Every 10 min: send AI messages deferred out of quiet hours, once due (~08:05 local)."
+  schedule_expression = "rate(10 minutes)"
+  state               = "ENABLED"
+}
+
+resource "aws_cloudwatch_event_target" "outbox_flush" {
+  rule      = aws_cloudwatch_event_rule.outbox_flush.name
+  target_id = "outbox-flush-lambda"
+  arn       = aws_lambda_function.fn["outbox_flush"].arn
+}
+
+resource "aws_lambda_permission" "eb_outbox_flush" {
+  statement_id  = "AllowEventBridgeOutboxFlush"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["outbox_flush"].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.outbox_flush.arn
+}
