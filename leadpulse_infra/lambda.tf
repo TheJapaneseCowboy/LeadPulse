@@ -29,7 +29,10 @@ locals {
     fub_lead_worker      = { role = aws_iam_role.fub_lead_worker.arn, timeout = 60, memory = 256, description = "FUB inbound worker: re-fetch person, provenance/tag gate, dedup, normalize, enqueue to lead-queue." }
 
     # KAN-15 — flush quiet-hours-deferred AI messages (EventBridge every 10 min).
-    outbox_flush = { role = aws_iam_role.outbox_flush.arn, timeout = 60, memory = 256, description = "Sends quiet-hours-deferred AI messages from SYS#OUTBOX once due (~08:05 local)." }
+    outbox_flush = { src = "lambda_src/conversation/outbox_flush", role = aws_iam_role.outbox_flush.arn, timeout = 60, memory = 256, description = "Sends quiet-hours-deferred AI messages from SYS#OUTBOX once due (~08:05 local)." }
+
+    # KAN-17 — Google Calendar OAuth connect (start + callback); reads agent tz.
+    cal_google_oauth = { src = "lambda_src/calendar/oauth", role = aws_iam_role.cal_google_oauth.arn, timeout = 15, memory = 256, description = "Google Calendar OAuth: mint state, exchange code, read calendar timeZone, store per-agent.", env = { GCAL_REDIRECT_URI = local.gcal_redirect_uri, DASHBOARD_URL = local.dashboard_url, SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn } }
   }
 
 
@@ -79,11 +82,16 @@ resource "null_resource" "install_dependencies" {
   for_each = local.functions
 
   triggers = {
-    package_json = filesha1("${path.module}/lambda_src/${each.key}/package.json")
+    # `src` decouples the on-disk folder from the function NAME (each.key): a
+    # function can be relocated (e.g. into a domain subfolder) by setting `src`
+    # in local.functions WITHOUT renaming the Lambda — no destroy/recreate.
+    # Unset → defaults to the historical flat path, so every existing function
+    # resolves byte-identically and produces ZERO plan diff.
+    package_json = filesha1("${path.module}/${try(each.value.src, "lambda_src/${each.key}")}/package.json")
   }
 
   provisioner "local-exec" {
-    command = "cd ${path.module}/lambda_src/${each.key} && npm install --production"
+    command = "cd ${path.module}/${try(each.value.src, "lambda_src/${each.key}")} && npm install --production"
   }
 }
 
@@ -91,7 +99,7 @@ resource "null_resource" "install_dependencies" {
 data "archive_file" "fn" {
   for_each    = local.functions
   type        = "zip"
-  source_dir  = "${path.module}/lambda_src/${each.key}"
+  source_dir  = "${path.module}/${try(each.value.src, "lambda_src/${each.key}")}"
   output_path = "${path.module}/.build/${each.key}.zip"
 
   depends_on = [null_resource.install_dependencies]

@@ -1008,3 +1008,48 @@ resource "aws_iam_role_policy" "outbox_flush" {
     ]
   })
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-17: cal_google_oauth role — Google Calendar connect flow.
+# Writes the one-time STATE# item + the per-agent gcal_* fields; reads the
+# Google OAuth app secret.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_iam_role" "cal_google_oauth" {
+  name               = "${local.prefix}-cal_google_oauth"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "cal_google_oauth_basic" {
+  role       = aws_iam_role.cal_google_oauth.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "cal_google_oauth" {
+  name = "${local.prefix}-cal-google-oauth-policy"
+  role = aws_iam_role.cal_google_oauth.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "StateAndAgent"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.cal_google.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
