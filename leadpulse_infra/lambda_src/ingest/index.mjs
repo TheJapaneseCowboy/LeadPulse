@@ -37,6 +37,7 @@ import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand, UpdateCom
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
 import { isOptOut, isOptIn } from "./optout.mjs";   // TCPA opt-out keywords (pure, tested)
+import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -169,6 +170,21 @@ export const handler = async (event) => {
         gsi1sk:           nowIso,
         expires_at:       Math.floor(Date.now() / 1000) + 7_776_000, // 90-day TTL
       },
+    }));
+
+    // Consent provenance (KAN-25): record the consumer's consent basis (the
+    // inbound inquiry) + the agent's PEWC attestation. Verbatim text / IP / URL
+    // are stored only when the inbound payload carries them.
+    await ddb.send(new PutCommand({
+      TableName: process.env.CONSENT_TABLE,
+      Item: buildConsentRecord({
+        teamId, leadId, phone: payload.phone, source: payload.source ?? "unknown",
+        basis: "inbound_inquiry",
+        verbatim: payload.consent_text ?? null,
+        ip: payload.consent_ip ?? null,
+        url: payload.consent_url ?? null,
+        agentAttested: true,
+      }),
     }));
 
     // Enqueue — team_id from path, body team_id ignored (Law 1)

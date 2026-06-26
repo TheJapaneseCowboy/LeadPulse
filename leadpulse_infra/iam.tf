@@ -52,7 +52,7 @@ resource "aws_iam_role_policy" "ingest" {
         Sid      = "DynamoPutItem"
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem", "dynamodb:GetItem"] # GetItem for dedup check
-        Resource = local.table_arn
+        Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
       },
       {
         Sid      = "SQSSend"
@@ -932,7 +932,7 @@ resource "aws_iam_role_policy" "fub_lead_worker" {
         Sid      = "DynamoLeadAndDedup"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-        Resource = local.table_arn
+        Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
       },
       {
         Sid      = "SQSConsumeFubEvents"

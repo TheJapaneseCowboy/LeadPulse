@@ -48,6 +48,21 @@
   @keyframes sp{to{transform:rotate(360deg)}}
 
   footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px;text-align:center}
+
+  /* Recent leads (KAN-22) */
+  .leads-h{font-size:18px;margin:34px 0 14px}
+  .leads{display:flex;flex-direction:column;gap:8px}
+  .lead-row{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--card-line);border-radius:12px;padding:12px 16px}
+  .lead-main{flex:1;min-width:0}
+  .lead-name{font-weight:600;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lead-sub{font-size:12.5px;color:var(--ink-faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lead-time{font-size:12.5px;color:var(--ink-faint);white-space:nowrap}
+  .badge{font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;white-space:nowrap;text-transform:uppercase;letter-spacing:.03em}
+  .badge.b-active{background:rgba(255,90,44,.14);color:#ffb59c}
+  .badge.b-handoff{background:rgba(31,170,89,.14);color:#9fe7bd}
+  .badge.b-booked{background:rgba(80,140,255,.16);color:#a9c5ff}
+  .badge.b-qual{background:rgba(230,200,60,.15);color:#e9d27a}
+  .badge.b-other{background:var(--card-line);color:var(--ink-faint)}
 </style>
 </head>
 <body>
@@ -99,6 +114,12 @@
         <div class="note">All time</div>
       </div>
     </div>
+
+    <!-- Recent leads (KAN-22) — reverse-chronological, bound to GET /v1/leads -->
+    <h2 class="leads-h">Recent leads</h2>
+    <div class="state" id="leads-loading"><span class="spin"></span>Loading recent leads…</div>
+    <div class="state hidden" id="leads-empty">No leads yet — they’ll appear here as they come in.</div>
+    <div class="leads hidden" id="leads"></div>
   </div>
 </main>
 
@@ -130,17 +151,67 @@
     $('m-appts').textContent  = m.appointments_booked ?? 0;
   }
 
+  // ── Recent leads (KAN-22) ──────────────────────────────────────────────────
+  function setLeadsState(which){
+    $('leads-loading').classList.toggle('hidden', which !== 'loading');
+    $('leads-empty').classList.toggle('hidden', which !== 'empty');
+    $('leads').classList.toggle('hidden', which !== 'ready');
+  }
+  function badgeFor(status){
+    const s = String(status || '').toUpperCase();
+    if (s === 'PENDING')   return ['b-active', 'Active'];
+    if (s === 'CLAIMED')   return ['b-handoff', 'Handed off'];
+    if (s === 'BOOKED')    return ['b-booked', 'Booked'];
+    if (s === 'QUALIFIED') return ['b-qual', 'Qualified'];
+    return ['b-other', s ? s.toLowerCase() : '—'];
+  }
+  function timeAgo(iso){
+    const t = Date.parse(iso); if (Number.isNaN(t)) return '';
+    const d = Math.floor((Date.now() - t) / 1000);
+    if (d < 60) return 'just now';
+    if (d < 3600) return Math.floor(d / 60) + 'm ago';
+    if (d < 86400) return Math.floor(d / 3600) + 'h ago';
+    return Math.floor(d / 86400) + 'd ago';
+  }
+  // Build rows with textContent only — lead names/sources are free text.
+  function renderLeads(items){
+    if (!items.length){ setLeadsState('empty'); return; }
+    const grid = $('leads'); grid.innerHTML = '';
+    for (const it of items){
+      const [cls, label] = badgeFor(it.routing_status);
+      const row = document.createElement('div'); row.className = 'lead-row';
+      const main = document.createElement('div'); main.className = 'lead-main';
+      const name = document.createElement('div'); name.className = 'lead-name';
+      name.textContent = it.name || it.phone || 'Unknown lead';
+      const sub = document.createElement('div'); sub.className = 'lead-sub';
+      sub.textContent = [it.phone, it.source].filter(Boolean).join(' · ');
+      main.append(name, sub);
+      const badge = document.createElement('span'); badge.className = 'badge ' + cls; badge.textContent = label;
+      const time = document.createElement('div'); time.className = 'lead-time'; time.textContent = timeAgo(it.created_at);
+      row.append(main, badge, time);
+      grid.appendChild(row);
+    }
+    setLeadsState('ready');
+  }
+
   // Auth is the dashboard's httpOnly session cookie — send credentials, no token.
   async function load(){
     show('loading');
+    setLeadsState('loading');
     try {
-      const res = await fetch(`${API_BASE}/v1/metrics`, { credentials: 'include' });
-      if (res.status === 401 || res.status === 403) { show('auth'); return; }
-      if (!res.ok) throw new Error('http ' + res.status);
-      render(await res.json());
+      const [mRes, lRes] = await Promise.all([
+        fetch(`${API_BASE}/v1/metrics`, { credentials: 'include' }),
+        fetch(`${API_BASE}/v1/leads`,   { credentials: 'include' }),
+      ]);
+      if (mRes.status === 401 || mRes.status === 403) { show('auth'); setLeadsState('empty'); return; }
+      if (!mRes.ok) throw new Error('http ' + mRes.status);
+      render(await mRes.json());
       show('ready');
+      if (lRes.ok) renderLeads((await lRes.json()).items || []);
+      else setLeadsState('empty');
     } catch (e) {
       show('error');
+      setLeadsState('empty');
     }
   }
 

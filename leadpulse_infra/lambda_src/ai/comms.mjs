@@ -43,3 +43,15 @@ export function nextFlushAtISO(phone, nowMs = Date.now()) {
   const targetLocalMs = Date.UTC(y, mo, d + dayOffset, 8, 5, 0);
   return new Date(targetLocalMs - offset * 3_600_000).toISOString();
 }
+
+/**
+ * Append the required FIRST-message disclosure (KAN-25 / A2P 10DLC): identify the
+ * brokerage, give opt-out, note rates. No-op if empty or the text already carries
+ * a STOP notice. Only call on the first outbound to a given lead.
+ */
+export function appendOptOutDisclosure(text, brokerage) {
+  if (!text) return text;
+  if (/\bstop\b/i.test(text)) return text; // already discloses opt-out
+  const who = brokerage ? `— ${String(brokerage).trim()}. ` : "";
+  return `${String(text).trim()} ${who}Reply STOP to opt out. Msg & data rates may apply.`;
+}

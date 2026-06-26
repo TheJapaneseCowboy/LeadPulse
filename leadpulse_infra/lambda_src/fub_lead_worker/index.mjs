@@ -25,6 +25,7 @@ import {
 import {
   isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders,
 } from "./fub.mjs";
+import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm = new SecretsManagerClient({});
@@ -153,6 +154,17 @@ async function enrollPerson(person, team, teamId) {
       gsi1sk: nowIso,
       expires_at: nowS + LEAD_TTL_S,
     },
+  }));
+
+  // Consent provenance (KAN-25): the inbound inquiry is the consumer's consent
+  // basis. FUB doesn't pass verbatim text/IP, so we record source + the inbound
+  // event + the agent's account-level PEWC attestation.
+  await ddb.send(new PutCommand({
+    TableName: process.env.CONSENT_TABLE,
+    Item: buildConsentRecord({
+      teamId, leadId: norm.lead_id, phone: norm.phone, source: norm.source,
+      basis: "inbound_inquiry", eventRef: personId, agentAttested: true,
+    }),
   }));
 
   // Hand off to the AI pipeline.

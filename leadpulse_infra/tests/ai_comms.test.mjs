@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isQuietHours, nextFlushAtISO, areaOffsetHours } from "../lambda_src/ai/comms.mjs";
+import { isQuietHours, nextFlushAtISO, areaOffsetHours, appendOptOutDisclosure } from "../lambda_src/ai/comms.mjs";
 
 const EAST = "+12125550123"; // area code 212 → offset -5 (Eastern)
 
@@ -30,4 +30,21 @@ test("nextFlushAtISO: pre-dawn → today 08:05 local", () => {
 test("nextFlushAtISO: evening → next morning 08:05 local", () => {
   // 23:00 ET on Jan 15 (= Jan 16 04:00 UTC) → flush Jan 16 08:05 ET = 13:05 UTC
   assert.equal(nextFlushAtISO(EAST, Date.UTC(2026, 0, 16, 4, 0, 0)), "2026-01-16T13:05:00.000Z");
+});
+
+// ── appendOptOutDisclosure (first-message compliance) ────────────────────────
+test("appendOptOutDisclosure: adds brokerage + STOP + rates", () => {
+  const out = appendOptOutDisclosure("Hi, this is Sarah!", "Acme Realty");
+  assert.match(out, /Acme Realty/);
+  assert.match(out, /Reply STOP to opt out/i);
+  assert.match(out, /Msg & data rates may apply/i);
+});
+test("appendOptOutDisclosure: no-op when already has STOP, or empty", () => {
+  assert.equal(appendOptOutDisclosure("Text with Reply STOP here", "X"), "Text with Reply STOP here");
+  assert.equal(appendOptOutDisclosure("", "X"), "");
+  assert.equal(appendOptOutDisclosure(null, "X"), null);
+});
+test("appendOptOutDisclosure: still discloses STOP without a brokerage name", () => {
+  const out = appendOptOutDisclosure("Hello", null);
+  assert.match(out, /Reply STOP to opt out/i);
 });

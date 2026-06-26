@@ -26,7 +26,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import twilio from "twilio";
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
-import { isQuietHours, nextFlushAtISO } from "./comms.mjs";   // TCPA quiet-hours deferral (pure, tested)
+import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -158,6 +158,11 @@ export const handler = async (event) => {
         .filter(m => { if (m.PK !== convPK) throw new Error("TenantViolation"); return true; })
         .map(m => ({ role: m.role, content: m.content }));
 
+      // First outbound to this lead (no prior assistant turn) must carry the
+      // brokerage identity + opt-out disclosure (KAN-25 / A2P 10DLC).
+      const isFirstContact = !history.some((m) => m.role === "assistant");
+      const withDisclosure = (t) => (isFirstContact ? appendOptOutDisclosure(t, teamRes.Item.brokerage_name) : t);
+
       // Lead input as role="user" — NEVER in system prompt (Law 6).
       const inboundText = lead.raw_message ?? `I'm interested in ${lead.property_address ?? "your listings"}`;
       history.push({ role: "user", content: inboundText });
@@ -198,7 +203,7 @@ export const handler = async (event) => {
         // Now:     sendTwilioSms(to,          body,       team)
         await sendOrDefer(
           lead.phone,
-          "I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!",
+          withDisclosure("I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!"),
           teamRes.Item,
           teamId,
         );
@@ -206,7 +211,7 @@ export const handler = async (event) => {
       } else {
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, filtered.text)
         if (filtered.text) {
-          await sendOrDefer(lead.phone, filtered.text, teamRes.Item, teamId);
+          await sendOrDefer(lead.phone, withDisclosure(filtered.text), teamRes.Item, teamId);
         }
 
         // FIX 3 — escalation broker SMS was broken with same wrong argument order
