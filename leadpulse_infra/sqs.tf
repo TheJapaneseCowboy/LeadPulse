@@ -50,11 +50,72 @@ data "aws_iam_policy_document" "lead_queue_policy" {
     }
     resources = [aws_sqs_queue.lead_queue.arn]
   }
+
+  # KAN-13 — the inbound FUB worker also enrolls leads into the AI pipeline.
+  statement {
+    sid     = "FubWorkerCanSend"
+    actions = ["sqs:SendMessage"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.fub_lead_worker.arn]
+    }
+    resources = [aws_sqs_queue.lead_queue.arn]
+  }
 }
 
 resource "aws_sqs_queue_policy" "lead_queue" {
   queue_url = aws_sqs_queue.lead_queue.url
   policy    = data.aws_iam_policy_document.lead_queue_policy.json
+}
+
+# ── FUB inbound webhook events queue (KAN-13) ────────────────────────────────
+# fub_webhook_receiver → fub_lead_worker. The receiver acks FUB fast (10s budget)
+# and the worker does the re-fetch / gate / dedup / map. Throttling the worker's
+# concurrency here keeps us under the FUB API rate limit on the re-fetch.
+resource "aws_sqs_queue" "fub_events_dlq" {
+  name                      = "${local.prefix}-fub-events-dlq"
+  message_retention_seconds = 1209600 # 14 days
+  kms_master_key_id         = aws_kms_key.main.id
+}
+
+resource "aws_sqs_queue" "fub_events_queue" {
+  name                       = "${local.prefix}-fub-events-queue"
+  visibility_timeout_seconds = 360 # >= 6x worker timeout (60s)
+  message_retention_seconds  = 345600
+  kms_master_key_id          = aws_kms_key.main.id
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.fub_events_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# Resource policy: only the receiver may send; only the worker may consume.
+data "aws_iam_policy_document" "fub_events_queue_policy" {
+  statement {
+    sid     = "ReceiverCanSend"
+    actions = ["sqs:SendMessage"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.fub_webhook_receiver.arn]
+    }
+    resources = [aws_sqs_queue.fub_events_queue.arn]
+  }
+
+  statement {
+    sid     = "WorkerCanConsume"
+    actions = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.fub_lead_worker.arn]
+    }
+    resources = [aws_sqs_queue.fub_events_queue.arn]
+  }
+}
+
+resource "aws_sqs_queue_policy" "fub_events_queue" {
+  queue_url = aws_sqs_queue.fub_events_queue.url
+  policy    = data.aws_iam_policy_document.fub_events_queue_policy.json
 }
 
 # ── Escalation queue DLQ ──────────────────────────────────────────────────────

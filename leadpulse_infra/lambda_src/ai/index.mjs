@@ -26,6 +26,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import twilio from "twilio";
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
+import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -86,6 +87,35 @@ async function sendTwilioSms(to, body, team) {
   });
 }
 
+// Quiet-hours-safe send (KAN-15). Outside the lead's 8am–9pm local window we send
+// NO text — the message is stored in the outbox (SYS#OUTBOX) and the outbox_flush
+// sweep delivers it at ~08:05 local. Inside the window we send immediately.
+// Returns "sent" | "deferred".
+async function sendOrDefer(to, body, team, teamId) {
+  const now = Date.now();
+  if (isQuietHours(to, now)) {
+    const dueISO = nextFlushAtISO(to, now);
+    await ddb.send(new PutCommand({
+      TableName: process.env.TABLE_NAME,
+      Item: {
+        PK: "SYS#OUTBOX",
+        SK: `${dueISO}#${teamId}#${to}#${now}`,
+        team_id: teamId,
+        phone: to,
+        body,
+        twilio_number: team.twilio_number,
+        due_at: dueISO,
+        created_at: now,
+        expires_at: Math.floor(now / 1000) + 604_800, // 7-day safety TTL
+      },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "AI_SMS_DEFERRED", teamId, due_at: dueISO, ts: now }));
+    return "deferred";
+  }
+  await sendTwilioSms(to, body, team);
+  return "sent";
+}
+
 export const handler = async (event) => {
   const failures = [];
 
@@ -105,6 +135,17 @@ export const handler = async (event) => {
       if (!teamRes.Item.PK.startsWith(`TEAM#${teamId}`))
         throw new Error("TenantViolation: ownership check failed");
 
+      // Honor opt-out (KAN-15) — if this contact texted STOP, never message them
+      // again: no Claude call, no send, no persistence.
+      const optOut = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: lead.phone },
+      }));
+      if (optOut.Item) {
+        console.log(JSON.stringify({ level: "INFO", event: "AI_SUPPRESSED_OPTOUT", teamId, ts: Date.now() }));
+        continue;
+      }
+
       // Load conversation history scoped to this team+phone.
       const convPK  = `TEAM#${teamId}#CONV`;
       const histRes = await ddb.send(new QueryCommand({
@@ -116,6 +157,11 @@ export const handler = async (event) => {
       const history = (histRes.Items ?? [])
         .filter(m => { if (m.PK !== convPK) throw new Error("TenantViolation"); return true; })
         .map(m => ({ role: m.role, content: m.content }));
+
+      // First outbound to this lead (no prior assistant turn) must carry the
+      // brokerage identity + opt-out disclosure (KAN-25 / A2P 10DLC).
+      const isFirstContact = !history.some((m) => m.role === "assistant");
+      const withDisclosure = (t) => (isFirstContact ? appendOptOutDisclosure(t, teamRes.Item.brokerage_name) : t);
 
       // Lead input as role="user" — NEVER in system prompt (Law 6).
       const inboundText = lead.raw_message ?? `I'm interested in ${lead.property_address ?? "your listings"}`;
@@ -155,16 +201,17 @@ export const handler = async (event) => {
 
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, "message", teamRes.Item.twilio_number)
         // Now:     sendTwilioSms(to,          body,       team)
-        await sendTwilioSms(
+        await sendOrDefer(
           lead.phone,
-          "I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!",
-          teamRes.Item,                          // FIX 2 — pass full team Item, not twilio_number string
+          withDisclosure("I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!"),
+          teamRes.Item,
+          teamId,
         );
 
       } else {
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, filtered.text)
         if (filtered.text) {
-          await sendTwilioSms(lead.phone, filtered.text, teamRes.Item);   // FIX 2
+          await sendOrDefer(lead.phone, withDisclosure(filtered.text), teamRes.Item, teamId);
         }
 
         // FIX 3 — escalation broker SMS was broken with same wrong argument order
@@ -187,7 +234,7 @@ export const handler = async (event) => {
         TableName: process.env.TABLE_NAME,
         Item: {
           PK: convPK, SK: `${lead.phone}#${now}`,
-          role: "assistant", content: aiRaw, channel: "sms",
+          role: "assistant", content: (filtered.ok ? (filtered.text ?? "") : "[blocked output]"), channel: "sms",
           expires_at: Math.floor(now / 1000) + 31_536_000,
         },
       }));

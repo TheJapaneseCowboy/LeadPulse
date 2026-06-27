@@ -83,10 +83,11 @@ locals {
   cors_origins = local.is_canonical ? local.cors_origins_prod : (var.enable_marketing_site ? local.cors_origins_marketing : ["https://${local.dashboard_host}"])
 
   # Public base URLs used by Lambdas for claim links / redirects (env-correct).
-  app_base_url     = "https://${local.dashboard_host}"
-  api_base_url     = "https://${local.api_host}"
-  dashboard_url    = "https://${local.dashboard_host}/dashboard"
-  fub_redirect_uri = "https://${local.api_host}/v1/crm/fub/oauth/redirect"
+  app_base_url      = "https://${local.dashboard_host}"
+  api_base_url      = "https://${local.api_host}"
+  dashboard_url     = "https://${local.dashboard_host}/dashboard"
+  fub_redirect_uri  = "https://${local.api_host}/v1/crm/fub/oauth/redirect"
+  gcal_redirect_uri = "https://${local.api_host}/v1/calendar/google/oauth/callback"
 
   # ACM SANs for this environment's edge certificate (us-east-1, used by
   # CloudFront + API Gateway). cert_sans[0] is the cert primary domain.

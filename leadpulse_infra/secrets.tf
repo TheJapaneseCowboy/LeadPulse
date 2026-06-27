@@ -36,6 +36,21 @@ resource "aws_secretsmanager_secret_version" "twilio" {
   lifecycle { ignore_changes = [secret_string] }
 }
 
+# ── Google Calendar OAuth app (KAN-17) ────────────────────────────────────────
+# Seeded with REPLACE_ME; fill real client_id/client_secret post-apply with
+# `aws secretsmanager put-secret-value`. ignore_changes keeps the seed CREATE-only.
+resource "aws_secretsmanager_secret" "cal_google" {
+  name        = "${local.secret_ns}/calendar/google"
+  description = "Google Calendar OAuth app: client_id + client_secret."
+  kms_key_id  = aws_kms_key.main.arn
+}
+
+resource "aws_secretsmanager_secret_version" "cal_google" {
+  secret_id     = aws_secretsmanager_secret.cal_google.id
+  secret_string = jsonencode({ client_id = "REPLACE_ME", client_secret = "REPLACE_ME" })
+  lifecycle { ignore_changes = [secret_string] }
+}
+
 # ── Anthropic ─────────────────────────────────────────────────────────────────
 resource "aws_secretsmanager_secret" "anthropic" {
   name        = "${local.secret_ns}/anthropic/main"

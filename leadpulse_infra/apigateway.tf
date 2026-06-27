@@ -182,6 +182,7 @@ locals {
     "GET /v1/lpp/scores",
     "GET /v1/appointments",
     "GET /v1/team/status",
+    "GET /v1/metrics",
     "POST /v1/account/delete"
   ]
 }
@@ -266,6 +267,65 @@ resource "aws_lambda_permission" "apigw_fub_oauth_callback" {
   statement_id  = "AllowAPIGWInvoke-fub_oauth_callback"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fn["fub_oauth_callback"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+# ── KAN-13: public FUB webhook receiver route ────────────────────────────────
+resource "aws_apigatewayv2_integration" "fub_webhook_receiver" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.fn["fub_webhook_receiver"].invoke_arn
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 15000
+}
+
+resource "aws_apigatewayv2_route" "fub_webhook_receiver" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/webhook/fub/{teamId}"
+  target    = "integrations/${aws_apigatewayv2_integration.fub_webhook_receiver.id}"
+  # No authorization_type → public route. FUB posts here; the Lambda verifies the
+  # FUB-Signature HMAC. teamId comes from the path (per-tenant webhook).
+}
+
+resource "aws_lambda_permission" "apigw_fub_webhook_receiver" {
+  statement_id  = "AllowAPIGWInvoke-fub_webhook_receiver"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["fub_webhook_receiver"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
+}
+
+# ── KAN-17: Google Calendar OAuth (start authorized, callback public) ─────────
+resource "aws_apigatewayv2_integration" "cal_google_oauth" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.fn["cal_google_oauth"].invoke_arn
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 15000
+}
+
+resource "aws_apigatewayv2_route" "cal_google_oauth_start" {
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "POST /v1/calendar/google/oauth/start"
+  target             = "integrations/${aws_apigatewayv2_integration.cal_google_oauth.id}"
+  authorization_type = "CUSTOM"
+  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+}
+
+resource "aws_apigatewayv2_route" "cal_google_oauth_callback" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "GET /v1/calendar/google/oauth/callback"
+  target    = "integrations/${aws_apigatewayv2_integration.cal_google_oauth.id}"
+  # No authorization_type → public route. Google redirects the browser here.
+}
+
+resource "aws_lambda_permission" "apigw_cal_google_oauth" {
+  statement_id  = "AllowAPIGWInvoke-cal_google_oauth"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["cal_google_oauth"].function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.main.execution_arn}/*/*"
 }

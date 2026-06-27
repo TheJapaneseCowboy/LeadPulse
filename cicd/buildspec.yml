@@ -27,11 +27,14 @@ phases:
         # any non-@aws-sdk package (stripe, twilio, lib-dynamodb, ...). Install here, BEFORE
         # terraform reads archive_file, so the zip (and its source_code_hash) include deps.
         install_lambda_deps() {
-          for d in lambda_src/*/ ; do
-            [ -f "${d}package.json" ] || continue
-            echo "npm install --omit=dev in ${d}"
-            ( cd "$d" && npm install --omit=dev --no-audit --no-fund )
-          done
+          # Find every lambda package.json at ANY depth (supports domain
+          # subfolders like lambda_src/conversation/outbox_flush/); skip node_modules.
+          find lambda_src -name package.json -not -path '*/node_modules/*' -print0 \
+          | while IFS= read -r -d '' pj; do
+              d="$(dirname "$pj")"
+              echo "npm install --omit=dev in ${d}"
+              ( cd "$d" && npm install --omit=dev --no-audit --no-fund )
+            done
         }
 
         case "${TF_COMMAND}" in

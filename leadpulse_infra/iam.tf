@@ -52,7 +52,7 @@ resource "aws_iam_role_policy" "ingest" {
         Sid      = "DynamoPutItem"
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem", "dynamodb:GetItem"] # GetItem for dedup check
-        Resource = local.table_arn
+        Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
       },
       {
         Sid      = "SQSSend"
@@ -851,6 +851,197 @@ resource "aws_iam_role_policy" "onboarding" {
           aws_secretsmanager_secret.jwt_signing.arn,
           aws_secretsmanager_secret.cognito.arn,
           aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-13: inbound FUB lead receiver + worker roles
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Public webhook receiver — verifies the FUB-Signature and enqueues. Minimal
+# blast radius: send to the fub-events queue + read the FUB secret (system key).
+resource "aws_iam_role" "fub_webhook_receiver" {
+  name               = "${local.prefix}-fub_webhook_receiver"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "fub_webhook_receiver_basic" {
+  role       = aws_iam_role.fub_webhook_receiver.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "fub_webhook_receiver" {
+  name = "${local.prefix}-fub-webhook-receiver-policy"
+  role = aws_iam_role.fub_webhook_receiver.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "SQSSendFubEvents"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.fub_events_queue.arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.crm_fub.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# Inbound worker — consumes fub-events, re-fetches the person, gates, dedups,
+# writes the LEAD, enqueues to lead-queue. Reads/writes only the master table,
+# the two queues it bridges, and the FUB secret (OAuth client creds + X-System).
+resource "aws_iam_role" "fub_lead_worker" {
+  name               = "${local.prefix}-fub_lead_worker"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "fub_lead_worker_basic" {
+  role       = aws_iam_role.fub_lead_worker.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "fub_lead_worker" {
+  name = "${local.prefix}-fub-lead-worker-policy"
+  role = aws_iam_role.fub_lead_worker.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DynamoLeadAndDedup"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
+      },
+      {
+        Sid      = "SQSConsumeFubEvents"
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Resource = aws_sqs_queue.fub_events_queue.arn
+      },
+      {
+        Sid      = "SQSSendLeadQueue"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.lead_queue.arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.crm_fub.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-15: outbox_flush role — delivers quiet-hours-deferred AI messages.
+# Reads/deletes only the master table (SYS#OUTBOX partition + OPTOUT markers)
+# and reads the Twilio secret.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_iam_role" "outbox_flush" {
+  name               = "${local.prefix}-outbox_flush"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "outbox_flush_basic" {
+  role       = aws_iam_role.outbox_flush.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "outbox_flush" {
+  name = "${local.prefix}-outbox-flush-policy"
+  role = aws_iam_role.outbox_flush.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "OutboxRW"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.twilio.arn,
+        ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-17: cal_google_oauth role — Google Calendar connect flow.
+# Writes the one-time STATE# item + the per-agent gcal_* fields; reads the
+# Google OAuth app secret.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_iam_role" "cal_google_oauth" {
+  name               = "${local.prefix}-cal_google_oauth"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "cal_google_oauth_basic" {
+  role       = aws_iam_role.cal_google_oauth.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "cal_google_oauth" {
+  name = "${local.prefix}-cal-google-oauth-policy"
+  role = aws_iam_role.cal_google_oauth.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "StateAndAgent"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = local.table_arn
+      },
+      {
+        Sid    = "Secrets"
+        Effect = "Allow"
+        Action = "secretsmanager:GetSecretValue"
+        Resource = [
+          aws_secretsmanager_secret.cal_google.arn,
         ]
       },
       {

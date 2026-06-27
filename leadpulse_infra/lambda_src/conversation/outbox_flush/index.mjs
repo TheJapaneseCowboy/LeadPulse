@@ -1,0 +1,78 @@
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  OUTBOX FLUSH  —  lambda_src/outbox_flush/index.mjs            (KAN-15)
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  EventBridge-scheduled sweep (every ~10 min). Delivers AI messages that were
+ *  deferred because they fell in the lead's quiet hours (8pm–8am local). The AI
+ *  lambda stores those as:
+ *      PK = "SYS#OUTBOX"
+ *      SK = `${dueISO}#${teamId}#${phone}#${createdMs}`   (dueISO ≈ 08:05 local)
+ *  This sweep sends every item whose dueISO has passed, re-checking opt-out at
+ *  send time. No GSI needed — it's a single base-table partition query.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import twilio from "twilio";
+
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sm  = new SecretsManagerClient({});
+
+let _sec = null, _exp = 0;
+async function getTwilio() {
+  if (_sec && Date.now() < _exp) return _sec;
+  const t = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO }));
+  _sec = JSON.parse(t.SecretString);
+  _exp = Date.now() + 300_000;
+  return _sec;
+}
+
+export const handler = async () => {
+  const nowISO = new Date().toISOString();
+
+  // All outbox items whose dueISO <= now (the ￿ sentinel includes the suffix).
+  const due = await ddb.send(new QueryCommand({
+    TableName: process.env.TABLE_NAME,
+    KeyConditionExpression: "PK = :pk AND SK <= :sk",
+    ExpressionAttributeValues: { ":pk": "SYS#OUTBOX", ":sk": `${nowISO}#￿` },
+    Limit: 100,
+  }));
+  const items = due.Items ?? [];
+  if (!items.length) {
+    console.log(JSON.stringify({ level: "INFO", event: "OUTBOX_FLUSH_EMPTY", ts: Date.now() }));
+    return { sent: 0, skipped: 0, failed: 0 };
+  }
+
+  const tw     = await getTwilio();
+  const client = twilio(tw.apiKeySid, tw.apiKeySecret, { accountSid: tw.accountSid });
+
+  let sent = 0, skipped = 0, failed = 0;
+  for (const it of items) {
+    try {
+      // Opt-out may have arrived between defer and flush — re-check, never send.
+      const optOut = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${it.team_id}#OPTOUT`, SK: it.phone },
+      }));
+      if (optOut.Item) {
+        await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));
+        skipped++;
+        console.log(JSON.stringify({ level: "INFO", event: "OUTBOX_SKIP_OPTOUT", teamId: it.team_id, ts: Date.now() }));
+        continue;
+      }
+
+      await client.messages.create({ body: it.body, from: it.twilio_number, to: it.phone });
+      await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));
+      sent++;
+      console.log(JSON.stringify({ level: "INFO", event: "AI_SMS_FLUSHED", teamId: it.team_id, ts: Date.now() }));
+    } catch (err) {
+      failed++;
+      // Leave the item in place — the next sweep retries (7-day TTL bounds it).
+      console.log(JSON.stringify({ level: "ERROR", event: "OUTBOX_FLUSH_FAIL", teamId: it.team_id, error: err.message, ts: Date.now() }));
+    }
+  }
+
+  console.log(JSON.stringify({ level: "INFO", event: "OUTBOX_FLUSH", sent, skipped, failed, ts: Date.now() }));
+  return { sent, skipped, failed };
+};

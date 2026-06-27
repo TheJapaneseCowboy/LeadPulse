@@ -33,9 +33,11 @@
 import crypto from "crypto";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand, UpdateCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
+import { isOptOut, isOptIn } from "./optout.mjs";   // TCPA opt-out keywords (pure, tested)
+import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -170,6 +172,21 @@ export const handler = async (event) => {
       },
     }));
 
+    // Consent provenance (KAN-25): record the consumer's consent basis (the
+    // inbound inquiry) + the agent's PEWC attestation. Verbatim text / IP / URL
+    // are stored only when the inbound payload carries them.
+    await ddb.send(new PutCommand({
+      TableName: process.env.CONSENT_TABLE,
+      Item: buildConsentRecord({
+        teamId, leadId, phone: payload.phone, source: payload.source ?? "unknown",
+        basis: "inbound_inquiry",
+        verbatim: payload.consent_text ?? null,
+        ip: payload.consent_ip ?? null,
+        url: payload.consent_url ?? null,
+        agentAttested: true,
+      }),
+    }));
+
     // Enqueue — team_id from path, body team_id ignored (Law 1)
     const normalized = {
       team_id:          teamId,
@@ -244,6 +261,54 @@ export const twilioHandler = async (event) => {
 
     const teamId = routingRes.Items[0].PK.replace("TEAM#", "");
     const source = routingRes.Items[0].source ?? "unknown";  // "zillow", "facebook", etc.
+
+    // ── TCPA opt-out / opt-in (KAN-15) ───────────────────────────────────────
+    const twiml = { statusCode: 200, headers: { "Content-Type": "text/xml" }, body: "<Response></Response>" };
+
+    if (isOptOut(body)) {
+      const ts = new Date().toISOString();
+      // Fast-lookup marker the AI + outbox flush both honor.
+      await ddb.send(new PutCommand({
+        TableName: process.env.TABLE_NAME,
+        Item: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone, opted_out_at: ts, channel: "sms" },
+      }));
+      // Mirror onto the LEAD row so nurture/dashboard see it too (row may not exist).
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${fromPhone}` },
+        UpdateExpression: "SET opted_in = :f, updated_at = :t",
+        ExpressionAttributeValues: { ":f": false, ":t": ts },
+      })).catch(() => {});
+      console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTOUT", ts: Date.now() }));
+      return twiml; // do NOT enqueue — Twilio sends the standard STOP confirmation
+    }
+
+    // Re-subscribe (START/UNSTOP) only means anything if they were opted out;
+    // otherwise normal words like "yes" or "start ..." must reach the AI as usual.
+    const optState = await ddb.send(new GetCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
+    }));
+    if (optState.Item) {
+      if (isOptIn(body)) {
+        const ts = new Date().toISOString();
+        await ddb.send(new DeleteCommand({
+          TableName: process.env.TABLE_NAME,
+          Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
+        })).catch(() => {});
+        await ddb.send(new UpdateCommand({
+          TableName: process.env.TABLE_NAME,
+          Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${fromPhone}` },
+          UpdateExpression: "SET opted_in = :t2, updated_at = :t",
+          ExpressionAttributeValues: { ":t2": true, ":t": ts },
+        })).catch(() => {});
+        console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTIN", ts: Date.now() }));
+        return twiml;
+      }
+      // Still opted out — drop silently, never engage.
+      console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTOUT_DROP", ts: Date.now() }));
+      return twiml;
+    }
 
     // Enqueue the reply into the same lead queue — AI Lambda handles it
     await sqs.send(new SendMessageCommand({

@@ -29,6 +29,9 @@ import {
   validateCallbackParams, isStateExpired, basicAuthHeader,
   buildTokenExchangeForm, credsFromTokenResponse,
 } from "./oauth.mjs";
+import {
+  apiBaseFromRedirect, buildWebhookUrl, buildWebhookRegistration,
+} from "./webhook.mjs";
 
 const ddb = new DynamoDBClient({});
 const sm  = new SecretsManagerClient({});
@@ -38,6 +41,33 @@ const SECRET_CRM_FUB = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss
 const REDIRECT_URI   = process.env.FUB_OAUTH_REDIRECT_URI || "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect";
 const DASHBOARD_URL  = process.env.DASHBOARD_URL || "https://app.appointmentturn.com/dashboard";
 const TOKEN_ENDPOINT = "https://app.followupboss.com/oauth/token";
+const FUB_WEBHOOKS_URL = "https://api.followupboss.com/v1/webhooks";
+
+// Best-effort per-tenant webhook registration (KAN-13). FUB webhooks are
+// per-account, so we register one for THIS tenant using its just-issued OAuth
+// token, pointing at a per-tenant URL. Returns the new webhook id, or throws —
+// the caller swallows errors so a registration failure never fails the connect.
+async function registerFubWebhook({ accessToken, sec, teamId }) {
+  const url = buildWebhookUrl(apiBaseFromRedirect(REDIRECT_URI), teamId);
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (sec.x_system) headers["X-System"] = sec.x_system;
+  if (sec.x_system_key) headers["X-System-Key"] = sec.x_system_key;
+  const r = await fetch(FUB_WEBHOOKS_URL, {
+    method: "POST",
+    headers,
+    body: buildWebhookRegistration({ event: "peopleCreated", url }),
+  });
+  if (!r.ok) {
+    const t = await r.text().catch(() => "");
+    throw new Error(`FUB webhook register ${r.status}: ${t.slice(0, 150)}`);
+  }
+  const body = await r.json().catch(() => ({}));
+  return body?.id ?? null;
+}
 
 // 302 back to the dashboard with a success or error flag the SPA can show.
 function redirect(qs) {
@@ -129,6 +159,23 @@ export const handler = async (event) => {
         ":n": { N: String(nowS) },
       },
     }));
+
+    // 4b) Register the per-tenant FUB webhook so new inbound leads flow to us
+    //     (KAN-13). Best-effort — a failure here must NOT fail the connection.
+    try {
+      const webhookId = await registerFubWebhook({ accessToken: tok.access_token, sec, teamId });
+      await ddb.send(new UpdateItemCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: { S: `TEAM#${teamId}` }, SK: { S: "METADATA" } },
+        UpdateExpression: "SET fub_webhook_registered = :t" + (webhookId ? ", fub_webhook_id = :w" : ""),
+        ExpressionAttributeValues: webhookId
+          ? { ":t": { BOOL: true }, ":w": { S: String(webhookId) } }
+          : { ":t": { BOOL: true } },
+      }));
+      console.log(JSON.stringify({ level: "INFO", event: "FUB_WEBHOOK_REGISTERED", teamId, webhookId }));
+    } catch (whErr) {
+      console.error(JSON.stringify({ level: "ERROR", event: "FUB_WEBHOOK_REG_FAIL", teamId, message: whErr?.message }));
+    }
 
     // 5) Consume the one-time state, then redirect.
     await ddb.send(new DeleteItemCommand({

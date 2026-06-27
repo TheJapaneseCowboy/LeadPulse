@@ -2,7 +2,7 @@
 
 locals {
   functions = {
-    ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue." }
+    ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
     ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
@@ -23,6 +23,16 @@ locals {
     fub_oauth_callback = { role = aws_iam_role.fub_oauth_callback.arn, timeout = 15, memory = 256, description = "FUB OAuth redirect handler: validates state, exchanges auth_code, stores tokens.", env = { FUB_OAUTH_REDIRECT_URI = local.fub_redirect_uri, DASHBOARD_URL = local.dashboard_url } }
     presignup_link     = { role = aws_iam_role.presignup_link.arn, timeout = 10, memory = 256, description = "Cognito pre-sign-up: links Google identity to native broker; blocks non-customers." }
     session_exchange   = { role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie." }
+
+    # KAN-13 — inbound FUB lead receiver (public webhook) + async worker.
+    fub_webhook_receiver = { role = aws_iam_role.fub_webhook_receiver.arn, timeout = 15, memory = 256, description = "Public FUB webhook receiver: verifies FUB-Signature, enqueues event to fub-events queue.", env = { FUB_EVENTS_QUEUE_URL = aws_sqs_queue.fub_events_queue.url } }
+    fub_lead_worker      = { role = aws_iam_role.fub_lead_worker.arn, timeout = 60, memory = 256, description = "FUB inbound worker: re-fetch person, provenance/tag gate, dedup, normalize, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
+
+    # KAN-15 — flush quiet-hours-deferred AI messages (EventBridge every 10 min).
+    outbox_flush = { src = "lambda_src/conversation/outbox_flush", role = aws_iam_role.outbox_flush.arn, timeout = 60, memory = 256, description = "Sends quiet-hours-deferred AI messages from SYS#OUTBOX once due (~08:05 local)." }
+
+    # KAN-17 — Google Calendar OAuth connect (start + callback); reads agent tz.
+    cal_google_oauth = { src = "lambda_src/calendar/oauth", role = aws_iam_role.cal_google_oauth.arn, timeout = 15, memory = 256, description = "Google Calendar OAuth: mint state, exchange code, read calendar timeZone, store per-agent.", env = { GCAL_REDIRECT_URI = local.gcal_redirect_uri, DASHBOARD_URL = local.dashboard_url, SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn } }
   }
 
 
@@ -72,11 +82,16 @@ resource "null_resource" "install_dependencies" {
   for_each = local.functions
 
   triggers = {
-    package_json = filesha1("${path.module}/lambda_src/${each.key}/package.json")
+    # `src` decouples the on-disk folder from the function NAME (each.key): a
+    # function can be relocated (e.g. into a domain subfolder) by setting `src`
+    # in local.functions WITHOUT renaming the Lambda — no destroy/recreate.
+    # Unset → defaults to the historical flat path, so every existing function
+    # resolves byte-identically and produces ZERO plan diff.
+    package_json = filesha1("${path.module}/${try(each.value.src, "lambda_src/${each.key}")}/package.json")
   }
 
   provisioner "local-exec" {
-    command = "cd ${path.module}/lambda_src/${each.key} && npm install --production"
+    command = "cd ${path.module}/${try(each.value.src, "lambda_src/${each.key}")} && npm install --production"
   }
 }
 
@@ -84,7 +99,7 @@ resource "null_resource" "install_dependencies" {
 data "archive_file" "fn" {
   for_each    = local.functions
   type        = "zip"
-  source_dir  = "${path.module}/lambda_src/${each.key}"
+  source_dir  = "${path.module}/${try(each.value.src, "lambda_src/${each.key}")}"
   output_path = "${path.module}/.build/${each.key}.zip"
 
   depends_on = [null_resource.install_dependencies]
@@ -148,4 +163,13 @@ resource "aws_lambda_event_source_mapping" "escalation_sqs" {
   function_name           = aws_lambda_function.fn["escalation"].arn
   batch_size              = 1 # process one escalation at a time
   function_response_types = ["ReportBatchItemFailures"]
+}
+
+# ── FUB lead worker reads from the fub-events queue (KAN-13) ──────────────────
+resource "aws_lambda_event_source_mapping" "fub_lead_worker_sqs" {
+  event_source_arn                   = aws_sqs_queue.fub_events_queue.arn
+  function_name                      = aws_lambda_function.fn["fub_lead_worker"].arn
+  batch_size                         = 5
+  maximum_batching_window_in_seconds = 5
+  function_response_types            = ["ReportBatchItemFailures"]
 }
