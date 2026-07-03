@@ -30,14 +30,17 @@
  *         (c) enqueues the lead reply to the same LEAD_QUEUE as new leads.
  * ───────────────────────────────────────────────────────────────────────────
  */
-import crypto from "crypto";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand, UpdateCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
-import { isOptOut, isOptIn } from "./optout.mjs";   // TCPA opt-out keywords (pure, tested)
+import { isOptOut } from "./optout.mjs";            // TCPA opt-out keywords (pure, tested)
 import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
+import {                                            // security helpers (KAN-66, pure/tested)
+  verifyWebhookSignature, isFresh, hasConsent,
+  nonceKey, dedupKey, replyAction, suppressionItem,
+} from "./security.mjs";
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -92,12 +95,9 @@ export const handler = async (event) => {
     const teamSecret = await getSecret(`leadpulse/webhook/${teamId}`).catch(() => null);
     if (!teamSecret) return res(401);
 
-    // Law 4: HMAC validation before touching any payload
-    const sig      = event.headers?.["x-webhook-signature"] ?? "";
-    const expected = crypto.createHmac("sha256", teamSecret.hmac_secret)
-                           .update(event.body ?? "").digest("hex");
-    if (sig.length !== expected.length ||
-        !crypto.timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"))) {
+    // Law 4: HMAC validation before touching any payload (pure, tested — KAN-66)
+    const sig = event.headers?.["x-webhook-signature"] ?? "";
+    if (!verifyWebhookSignature(event.body, sig, teamSecret.hmac_secret)) {
       log("WARN", "WEBHOOK_SIGNATURE_FAIL", { teamId });
       return res(401);
     }
@@ -105,12 +105,11 @@ export const handler = async (event) => {
     const payload = JSON.parse(event.body ?? "{}");
 
     // Replay: timestamp freshness (5-min window)
-    if (!payload.timestamp || Date.now() - payload.timestamp > 300_000)
-      return res(401, "Stale request");
+    if (!isFresh(payload.timestamp)) return res(401, "Stale request");
 
     // Replay: nonce uniqueness (10-min TTL record)
     if (!payload.nonce) return res(400, "Missing nonce");
-    const noncePK = `NONCE#${teamId}#${payload.nonce}`;
+    const noncePK = nonceKey(teamId, payload.nonce);
     const nonce   = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: noncePK, SK: "NONCE" } }));
     if (nonce.Item) return res(409, "Duplicate request");
     await ddb.send(new PutCommand({
@@ -119,7 +118,7 @@ export const handler = async (event) => {
     }));
 
     // TCPA hard gate
-    if (payload.opted_in !== true) {
+    if (!hasConsent(payload)) {
       log("WARN", "TCPA_OPTIN_MISSING", { teamId });
       return res(202, "accepted_no_contact");
     }
@@ -130,11 +129,9 @@ export const handler = async (event) => {
     if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation"); // Law 8
     if (team.Item.subscription_status !== "active") return res(402, "Subscription inactive");
 
-    // Lead dedup by phone+email hash (48-hr TTL)
-    const dedupHash = crypto.createHash("sha256")
-      .update(`${teamId}:${payload.phone}:${payload.email ?? ""}`).digest("hex");
-    const dedupPK   = `DEDUP#${teamId}#${dedupHash}`;
-    const dedup     = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: dedupPK, SK: "DEDUP" } }));
+    // Lead dedup by phone+email hash (48-hr TTL) — pure key derivation (KAN-66)
+    const dedupPK = dedupKey(teamId, payload.phone, payload.email);
+    const dedup   = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: dedupPK, SK: "DEDUP" } }));
     if (dedup.Item) { log("INFO", "LEAD_DEDUP_SKIP", { teamId }); return res(200, "deduplicated"); }
     await ddb.send(new PutCommand({
       TableName: process.env.TABLE_NAME,
@@ -263,14 +260,28 @@ export const twilioHandler = async (event) => {
     const source = routingRes.Items[0].source ?? "unknown";  // "zillow", "facebook", etc.
 
     // ── TCPA opt-out / opt-in (KAN-15) ───────────────────────────────────────
+    // Decision logic is pure + tested (security.mjs replyAction, KAN-66).
+    // The opt-out state Get is skipped for STOP messages: replyAction returns
+    // "suppress" for STOP-family keywords regardless of prior state.
     const twiml = { statusCode: 200, headers: { "Content-Type": "text/xml" }, body: "<Response></Response>" };
 
+    let action;
     if (isOptOut(body)) {
+      action = "suppress";
+    } else {
+      const optState = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
+      }));
+      action = replyAction(body, !!optState.Item);
+    }
+
+    if (action === "suppress") {
       const ts = new Date().toISOString();
       // Fast-lookup marker the AI + outbox flush both honor.
       await ddb.send(new PutCommand({
         TableName: process.env.TABLE_NAME,
-        Item: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone, opted_out_at: ts, channel: "sms" },
+        Item: suppressionItem(teamId, fromPhone, ts),
       }));
       // Mirror onto the LEAD row so nurture/dashboard see it too (row may not exist).
       await ddb.send(new UpdateCommand({
@@ -283,28 +294,23 @@ export const twilioHandler = async (event) => {
       return twiml; // do NOT enqueue — Twilio sends the standard STOP confirmation
     }
 
-    // Re-subscribe (START/UNSTOP) only means anything if they were opted out;
-    // otherwise normal words like "yes" or "start ..." must reach the AI as usual.
-    const optState = await ddb.send(new GetCommand({
-      TableName: process.env.TABLE_NAME,
-      Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
-    }));
-    if (optState.Item) {
-      if (isOptIn(body)) {
-        const ts = new Date().toISOString();
-        await ddb.send(new DeleteCommand({
-          TableName: process.env.TABLE_NAME,
-          Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
-        })).catch(() => {});
-        await ddb.send(new UpdateCommand({
-          TableName: process.env.TABLE_NAME,
-          Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${fromPhone}` },
-          UpdateExpression: "SET opted_in = :t2, updated_at = :t",
-          ExpressionAttributeValues: { ":t2": true, ":t": ts },
-        })).catch(() => {});
-        console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTIN", ts: Date.now() }));
-        return twiml;
-      }
+    if (action === "resubscribe") {
+      const ts = new Date().toISOString();
+      await ddb.send(new DeleteCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
+      })).catch(() => {});
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${fromPhone}` },
+        UpdateExpression: "SET opted_in = :t2, updated_at = :t",
+        ExpressionAttributeValues: { ":t2": true, ":t": ts },
+      })).catch(() => {});
+      console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTIN", ts: Date.now() }));
+      return twiml;
+    }
+
+    if (action === "drop") {
       // Still opted out — drop silently, never engage.
       console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTOUT_DROP", ts: Date.now() }));
       return twiml;

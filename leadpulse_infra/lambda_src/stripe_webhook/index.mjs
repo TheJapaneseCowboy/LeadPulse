@@ -29,6 +29,10 @@ import {
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // welcome + register-link email
 import crypto from "crypto";
 import twilio from "twilio";   // D-2: number provisioning
+import {                       // payment-boundary helpers (KAN-66, pure/tested)
+  verifyStripeSignature, subscriptionStatusFor,
+  buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
+} from "./verify.mjs";
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
@@ -148,16 +152,8 @@ async function getBrokerPoolId() {
   return _poolId;
 }
 
-function verifyStripeSignature(payload, sig, secret) {
-  const parts = Object.fromEntries(sig.split(",").map(p => p.split("=")));
-  const hmac  = crypto.createHmac("sha256", secret).update(`${parts.t}.${payload}`).digest("hex");
-  const a = Buffer.from(hmac);
-  const b = Buffer.from(parts.v1 ?? "");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-const PLAN_MAX_AGENTS = { solo: 1, team: 10, brokerage: 50 };
+// verifyStripeSignature / PLAN_MAX_AGENTS moved to ./verify.mjs (KAN-66) so the
+// signature scheme and plan mapping are unit-tested in tests/stripe_webhook.test.mjs.
 
 // ── HELPER: Trigger FUB setup email (async fire-and-forget) ──────────────────
 async function triggerFubSetupEmail(teamId, userEmail, userName) {
@@ -237,35 +233,22 @@ async function createBrokerUser(teamId, email, name) {
 
 // ── PROVISION: Write tenant records on checkout.session.completed ────────────
 async function provisionNewTenant(session) {
-  const teamId     = session.metadata?.team_id;
-  const plan       = session.metadata?.plan ?? "solo";
-  const customerId = session.customer;
-  const subId      = session.subscription;
-  const now        = Date.now();
+  const now  = Date.now();
+  // Item shape + plan→max_agents mapping are pure and tested (verify.mjs, KAN-66).
+  const item = buildTenantMetadataItem(session, now);
 
-  if (!teamId) {
+  if (!item) {
     console.log(JSON.stringify({ level: "ERROR", event: "PROVISION_MISSING_TEAM_ID", ts: now }));
     return;
   }
+  const teamId = item.team_id;
+  const plan   = item.plan;
 
   try {
     await ddb.send(new PutCommand({
       TableName: process.env.TABLE_NAME,
-      Item: {
-        PK:                     `TEAM#${teamId}`,
-        SK:                     "METADATA",
-        team_id:                teamId,
-        stripe_customer_id:     customerId,
-        stripe_subscription_id: subId,
-        subscription_status:    "active",
-        onboarding_complete:    false,   // gate: cleared by /v1/onboarding/complete
-        plan,
-        max_agents:             PLAN_MAX_AGENTS[plan] ?? 1,
-        ai_persona_name:        "Sarah",
-        created_at:             now,
-        updated_at:             now,
-      },
-      ConditionExpression: "attribute_not_exists(PK)",
+      Item: item,
+      ConditionExpression: TENANT_PROVISION_CONDITION,
     }));
     console.log(`[Provision] TEAM#${teamId} METADATA written`);
   } catch (err) {
@@ -285,7 +268,7 @@ async function provisionNewTenant(session) {
         pointer:      0,
         last_updated: now,
       },
-      ConditionExpression: "attribute_not_exists(PK)",
+      ConditionExpression: TENANT_PROVISION_CONDITION,
     }));
     console.log(`[Provision] QUEUE#ROUND_ROBIN written for ${teamId}`);
   } catch (err) {
@@ -308,7 +291,7 @@ async function provisionNewTenant(session) {
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
-    teamId, plan, customerId, ts: now,
+    teamId, plan, customerId: item.stripe_customer_id, ts: now,
   }));
 }
 
@@ -359,13 +342,8 @@ export const handler = async (event) => {
       return { statusCode: 200, body: "no team_id" };
     }
 
-    const STATUS_MAP = {
-      "customer.subscription.created":  "active",
-      "customer.subscription.updated":  "active",
-      "customer.subscription.deleted":  "canceled",
-      "invoice.payment_failed":         "past_due",
-    };
-    const newStatus = STATUS_MAP[stripeEvent.type];
+    // Event → status mapping is pure and tested (verify.mjs, KAN-66).
+    const newStatus = subscriptionStatusFor(stripeEvent.type);
     if (!newStatus) return { statusCode: 200, body: "unhandled" };
 
     // Backup FUB trigger on subscription.created
