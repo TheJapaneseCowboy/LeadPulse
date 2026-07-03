@@ -165,9 +165,18 @@ export const handler = async (event) => {
         // lead-status-index (gsi1): per-team recency feed; previously inert.
         gsi1pk:           `TEAM#${teamId}#LEAD`,
         gsi1sk:           nowIso,
-        expires_at:       Math.floor(Date.now() / 1000) + 7_776_000, // 90-day TTL
+        expires_at:       Math.floor(Date.now() / 1000) + 15_552_000, // 180-day hot window (KAN-69; archived to S3 on expiry)
       },
     }));
+
+    // KAN-69: lifetime counter — the dashboard "leads received" tile must not
+    // decrease when leads age out of the 180-day hot window. Non-fatal.
+    await ddb.send(new UpdateCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      UpdateExpression: "ADD leads_received_total :one",
+      ExpressionAttributeValues: { ":one": 1 },
+    })).catch((e) => log("WARN", "LEAD_COUNTER_FAIL", { teamId, error: e.message }));
 
     // Consent provenance (KAN-25): record the consumer's consent basis (the
     // inbound inquiry) + the agent's PEWC attestation. Verbatim text / IP / URL

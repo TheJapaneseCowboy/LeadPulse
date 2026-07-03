@@ -5,15 +5,18 @@ import {
   isTeamOwned,
   assertAllOwned,
   toDeleteBatches,
+  archivePrefix,
+  toS3DeleteBatches,
 } from "../lambda_src/dashboard/account_purge.mjs";
 
 // ── teamPartitions: target EXACTLY this team's partitions ────────────────────
-test("teamPartitions: returns the 4 team partitions", () => {
+test("teamPartitions: returns the 5 team partitions (KAN-69 adds OPTOUT)", () => {
   assert.deepEqual(teamPartitions("abc"), [
     "TEAM#abc",
     "TEAM#abc#LEAD",
     "TEAM#abc#CONV",
     "TEAM#abc#LPP",
+    "TEAM#abc#OPTOUT",
   ]);
 });
 
@@ -91,4 +94,24 @@ test("toDeleteBatches: chunks at the 25-item BatchWrite cap", () => {
 
 test("toDeleteBatches: requires a table name", () => {
   assert.throws(() => toDeleteBatches([{ PK: "x", SK: "y" }], ""), /tableName required/);
+});
+
+// ── KAN-69: S3 archive purge helpers ─────────────────────────────────────────
+test("archivePrefix: team-scoped with trailing slash (no prefix collision)", () => {
+  assert.equal(archivePrefix("abc"), "archive/abc/");
+  assert.ok(!"archive/abcdef/leads/x.json".startsWith(archivePrefix("abc")));
+  assert.throws(() => archivePrefix(""), /teamId required/);
+});
+test("toS3DeleteBatches: chunks to the 1000-key DeleteObjects cap", () => {
+  const objs = Array.from({ length: 2001 }, (_, i) => ({ Key: `k${i}`, VersionId: `v${i}` }));
+  const batches = toS3DeleteBatches(objs);
+  assert.equal(batches.length, 3);
+  assert.equal(batches[0].length, 1000);
+  assert.equal(batches[2].length, 1);
+  assert.deepEqual(batches[0][0], { Key: "k0", VersionId: "v0" }); // version kept — real purge
+});
+test("toS3DeleteBatches: omits VersionId when absent; empty input → no batches", () => {
+  assert.deepEqual(toS3DeleteBatches([{ Key: "k" }]), [[{ Key: "k" }]]);
+  assert.deepEqual(toS3DeleteBatches([]), []);
+  assert.deepEqual(toS3DeleteBatches(undefined), []);
 });

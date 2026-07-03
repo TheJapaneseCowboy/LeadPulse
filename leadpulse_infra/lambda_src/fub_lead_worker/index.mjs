@@ -38,7 +38,7 @@ const FUB_PEOPLE_URL = "https://api.followupboss.com/v1/people";
 const FUB_TOKEN_URL = "https://app.followupboss.com/oauth/token";
 const REFRESH_BUFFER_S = 120;
 const DEDUP_TTL_S = 7_776_000; // 90 days
-const LEAD_TTL_S = 7_776_000;
+const LEAD_TTL_S = 15_552_000; // 180-day hot window (KAN-69; archived to S3 on expiry)
 
 let _sec = null, _secExp = 0;
 async function getFubSecret() {
@@ -155,6 +155,15 @@ async function enrollPerson(person, team, teamId) {
       expires_at: nowS + LEAD_TTL_S,
     },
   }));
+
+  // KAN-69: lifetime counter — the dashboard "leads received" tile must not
+  // decrease when leads age out of the 180-day hot window. Non-fatal.
+  await ddb.send(new UpdateCommand({
+    TableName: TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+    UpdateExpression: "ADD leads_received_total :one",
+    ExpressionAttributeValues: { ":one": 1 },
+  })).catch((e) => console.log(JSON.stringify({ level: "WARN", event: "LEAD_COUNTER_FAIL", teamId, error: e.message, ts: Date.now() })));
 
   // Consent provenance (KAN-25): the inbound inquiry is the consumer's consent
   // basis. FUB doesn't pass verbatim text/IP, so we record source + the inbound

@@ -23,8 +23,12 @@ function parseConvSK(sk) {
   return { phone, ts };
 }
 
-export function computeMetrics({ leads = [], convTurns = [], appts = [] } = {}) {
-  const leads_received = leads.length;
+export function computeMetrics({ leads = [], convTurns = [], appts = [], counters = {} } = {}) {
+  // KAN-69: leads_received is a LIFETIME figure. Live rows only cover the
+  // 180-day hot window, so prefer the persistent counter on TEAM METADATA
+  // (incremented at ingest). max() covers teams that predate the counter:
+  // never report less than what is visibly in the table.
+  const leads_received = Math.max(Number(counters?.leads_received_total) || 0, leads.length);
   const appointments_booked = appts.length;
 
   // Earliest assistant-turn timestamp per phone.

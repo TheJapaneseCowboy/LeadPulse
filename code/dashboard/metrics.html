@@ -120,6 +120,18 @@
     <div class="state" id="leads-loading"><span class="spin"></span>Loading recent leads…</div>
     <div class="state hidden" id="leads-empty">No leads yet — they’ll appear here as they come in.</div>
     <div class="leads hidden" id="leads"></div>
+
+    <!-- Archive (KAN-69) — leads older than the 180-day hot window. Read-only. -->
+    <h2 class="leads-h" style="display:flex;align-items:center;justify-content:space-between">
+      Archive
+      <button class="btn-ghost" id="arch-toggle" type="button">View archive</button>
+    </h2>
+    <div id="arch-section" class="hidden">
+      <div class="state hidden" id="arch-loading"><span class="spin"></span>Loading archive…</div>
+      <div class="state hidden" id="arch-empty">Nothing archived yet — leads move here 180 days after they arrive. Nothing is ever deleted.</div>
+      <div class="leads hidden" id="archive"></div>
+      <button class="btn-ghost hidden" id="arch-more" type="button" style="margin-top:10px">Load more</button>
+    </div>
   </div>
 </main>
 
@@ -214,6 +226,61 @@
       setLeadsState('empty');
     }
   }
+
+  // ── Archive (KAN-69) — lazy-loaded, read-only, paginated ───────────────────
+  let archiveNext = null, archiveLoaded = false;
+  function renderArchive(items, append){
+    const grid = $('archive');
+    if (!append) grid.innerHTML = '';
+    if (!items.length && !grid.children.length){
+      $('arch-empty').classList.remove('hidden');
+      grid.classList.add('hidden');
+      return;
+    }
+    $('arch-empty').classList.add('hidden');
+    grid.classList.remove('hidden');
+    for (const it of items){
+      const row = document.createElement('div'); row.className = 'lead-row';
+      const main = document.createElement('div'); main.className = 'lead-main';
+      const name = document.createElement('div'); name.className = 'lead-name';
+      name.textContent = it.name || it.phone || 'Unknown lead';
+      const sub = document.createElement('div'); sub.className = 'lead-sub';
+      sub.textContent = [it.phone, it.source].filter(Boolean).join(' · ');
+      main.append(name, sub);
+      const badge = document.createElement('span'); badge.className = 'badge b-other'; badge.textContent = 'Archived';
+      const time = document.createElement('div'); time.className = 'lead-time'; time.textContent = timeAgo(it.created_at);
+      row.append(main, badge, time);
+      grid.appendChild(row);
+    }
+  }
+  async function loadArchive(more){
+    $('arch-toggle').disabled = true;
+    $('arch-loading').classList.remove('hidden');
+    $('arch-empty').classList.add('hidden');
+    try {
+      const url = new URL(`${API_BASE}/v1/leads/archive`);
+      if (more && archiveNext) url.searchParams.set('next', archiveNext);
+      const r = await fetch(url, { credentials: 'include' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const data = await r.json();
+      renderArchive(data.items || [], !!more);
+      archiveNext = data.next || null;
+      $('arch-more').classList.toggle('hidden', !archiveNext);
+      archiveLoaded = true;
+    } catch (e) {
+      $('arch-empty').textContent = 'Couldn’t load the archive right now — try again.';
+      $('arch-empty').classList.remove('hidden');
+    } finally {
+      $('arch-loading').classList.add('hidden');
+      $('arch-toggle').disabled = false;
+    }
+  }
+  $('arch-toggle').addEventListener('click', () => {
+    const hidden = $('arch-section').classList.toggle('hidden');
+    $('arch-toggle').textContent = hidden ? 'View archive' : 'Hide archive';
+    if (!hidden && !archiveLoaded) loadArchive(false);
+  });
+  $('arch-more').addEventListener('click', () => loadArchive(true));
 
   $('refreshBtn').addEventListener('click', load);
   $('retry').addEventListener('click', (e) => { e.preventDefault(); load(); });

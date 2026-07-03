@@ -1,0 +1,9 @@
+{
+  "name": "archiver",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "KAN-69: DynamoDB Streams to S3 lead archive.",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0"
+  }
+}

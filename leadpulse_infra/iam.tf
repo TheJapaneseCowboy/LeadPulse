@@ -347,6 +347,31 @@ resource "aws_iam_role_policy" "dashboard" {
           aws_secretsmanager_secret.cognito.arn,
         ]
       },
+      {
+        # KAN-69: Archive tab (read) + account purge (delete). Tenant isolation
+        # is enforced in code — the prefix is derived from the JWT tenant claim
+        # (Law 1); this role never receives a caller-supplied prefix.
+        Sid       = "ArchiveList"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket", "s3:ListBucketVersions"]
+        Resource  = aws_s3_bucket.lead_archive.arn
+        Condition = { StringLike = { "s3:prefix" = "archive/*" } }
+      },
+      {
+        # DeleteObjectVersion: the bucket is versioned — purge must remove
+        # versions and delete markers, not just write new markers.
+        Sid      = "ArchiveReadDelete"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = "${aws_s3_bucket.lead_archive.arn}/archive/*"
+      },
+      {
+        # Bucket objects are SSE-KMS with the project CMK.
+        Sid      = "ArchiveKms"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = aws_kms_key.main.arn
+      },
     ]
   })
 }

@@ -70,16 +70,23 @@ resource "aws_dynamodb_table" "main" {
     projection_type = "ALL"
   }
 
-  # TTL — different entity types set different expiry epochs at write time:
-  #   Lead contact data:   2 years  (CCPA support)
-  #   Conversation bodies: 1 year
+  # TTL — different entity types set different expiry epochs at write time
+  # (KAN-69: TTL is a HOT-WINDOW bound, not deletion — the stream archiver
+  # persists LEAD/CONV/OPTOUT items to S3 on expiry; see archive.tf):
+  #   Lead contact data:   180 days (then S3 archive)
+  #   Conversation bodies: 180 days (then S3 archive)
   #   LPP event logs:      2 years
   #   Nonce records:       10 minutes
-  #   Dedup records:       48 hours
+  #   Dedup records:       48 hours / 90 days (FUB)
   ttl {
     attribute_name = "expires_at"
     enabled        = true
   }
+
+  # KAN-69: stream feeds the S3 archiver Lambda (archive.tf). OLD_IMAGE is
+  # required so TTL REMOVE events carry the final item state.
+  stream_enabled   = true
+  stream_view_type = "NEW_AND_OLD_IMAGES"
 
   point_in_time_recovery {
     enabled = true
