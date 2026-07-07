@@ -10,13 +10,22 @@
  * - Adds "/v1/crm" to BROKER_ONLY so the FUB OAuth "start" endpoint is broker-only
  *   (the public /v1/crm/fub/oauth/redirect callback has no authorizer, so it is
  *   unaffected).
+ *
+ * ── KAN-66 ───────────────────────────────────────────────────────────────────
+ * JWT verification moved from `jose` to the pure node:crypto RS256 verifier in
+ * ./auth.mjs (unit-tested in tests/authorizer.test.mjs; same precedent as the
+ * hand-rolled HS256 in routing/jwt.mjs). This file now only does I/O:
+ *   - SECRET_COGNITO config (1-h cache)
+ *   - JWKS fetch per issuer via built-in fetch (1-h cache, forced refresh once
+ *     when a token carries an unknown kid — covers key rotation)
+ * The `jose` dependency is removed from package.json.
  */
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { verifyJwt, decodeJwt, extractToken, authResponse } from "./auth.mjs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 
 const sm = new SecretsManagerClient({});
 let _config = null, _exp = 0;
-const jwksCache = {};
+const jwksCache = {};   // issuer → { jwks, exp }
 
 async function getConfig() {
   if (Date.now() < _exp) return _config;
@@ -26,28 +35,14 @@ async function getConfig() {
   return _config;
 }
 
-function getJWKS(issuer) {
-  if (!jwksCache[issuer])
-    jwksCache[issuer] = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`));
-  return jwksCache[issuer];
-}
-
-function extractToken(event) {
-  const auth = event.headers?.authorization ?? event.headers?.Authorization;
-  if (auth) return auth.replace(/^Bearer\s+/i, "");
-  const cookieHeader = event.headers?.cookie ?? event.headers?.Cookie ?? "";
-  const m = cookieHeader.match(/(?:^|;\s*)at_session=([^;]+)/);
-  return m ? decodeURIComponent(m[1]) : "";
-}
-
-const BROKER_ONLY = ["/v1/agents", "/v1/billing", "/v1/config", "/v1/lpp/scores", "/v1/team", "/v1/crm"];
-const AGENT_ONLY  = ["/v1/leads/claim", "/v1/dashboard/me", "/v1/leads/mine"];
-
-function isAuthorized(role, routeKey) {
-  const path = routeKey.split(" ")[1] ?? "";
-  if (BROKER_ONLY.some(p => path.startsWith(p)) && role !== "broker") return false;
-  if (AGENT_ONLY.some(p => path.startsWith(p))  && role !== "agent")  return false;
-  return true;
+async function getJwks(issuer, force = false) {
+  const cached = jwksCache[issuer];
+  if (!force && cached && Date.now() < cached.exp) return cached.jwks;
+  const r = await fetch(`${issuer}/.well-known/jwks.json`);
+  if (!r.ok) throw new Error(`JWKS fetch failed: ${r.status}`);
+  const jwks = await r.json();
+  jwksCache[issuer] = { jwks, exp: Date.now() + 3_600_000 };
+  return jwks;
 }
 
 export const handler = async (event) => {
@@ -62,23 +57,20 @@ export const handler = async (event) => {
       [config.agent_issuer,  config.agent_client_id],
     ]) {
       try {
-        const jwks = getJWKS(issuer);
-        const { payload } = await jwtVerify(token, jwks, { issuer, audience });
-        const teamId = payload.tenant_id ?? payload["custom:team_id"];
-        const role   = payload.role      ?? payload["custom:role"] ?? "agent";
+        let jwks    = await getJwks(issuer);
+        let payload = verifyJwt(token, jwks, { issuer, audience });
 
-        if (!teamId) return { isAuthorized: false };
-        if (!isAuthorized(role, event.routeKey ?? "")) return { isAuthorized: false };
+        // Key rotation: token kid unknown to the cached JWKS → refetch once.
+        if (!payload) {
+          const kid = decodeJwt(token)?.header?.kid;
+          if (kid && !(jwks.keys ?? []).some(k => k.kid === kid)) {
+            jwks    = await getJwks(issuer, true);
+            payload = verifyJwt(token, jwks, { issuer, audience });
+          }
+        }
+        if (!payload) continue;   // try next pool
 
-        return {
-          isAuthorized: true,
-          context: {
-            team_id: teamId,
-            role,
-            sub:   payload.sub,
-            email: payload.email ?? "",     // PHASE 3.1 — for dashboard profile display
-          },
-        };
+        return authResponse(payload, event.routeKey ?? "");
       } catch { /* try next pool */ }
     }
   } catch (err) {

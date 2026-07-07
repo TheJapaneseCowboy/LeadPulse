@@ -18,7 +18,10 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, UpdateCommand, PutCommand, GetCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
+import {                          // KAN-70 — founders (local copy; drift-guarded in tests)
+  COUNTER_KEY, reservationKey, founderRecord, founderRecordKey,
+} from "./founders.mjs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import {
@@ -29,6 +32,10 @@ import {
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // welcome + register-link email
 import crypto from "crypto";
 import twilio from "twilio";   // D-2: number provisioning
+import {                       // payment-boundary helpers (KAN-66, pure/tested)
+  verifyStripeSignature, subscriptionStatusFor,
+  buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
+} from "./verify.mjs";
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
@@ -148,16 +155,8 @@ async function getBrokerPoolId() {
   return _poolId;
 }
 
-function verifyStripeSignature(payload, sig, secret) {
-  const parts = Object.fromEntries(sig.split(",").map(p => p.split("=")));
-  const hmac  = crypto.createHmac("sha256", secret).update(`${parts.t}.${payload}`).digest("hex");
-  const a = Buffer.from(hmac);
-  const b = Buffer.from(parts.v1 ?? "");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-const PLAN_MAX_AGENTS = { solo: 1, team: 10, brokerage: 50 };
+// verifyStripeSignature / PLAN_MAX_AGENTS moved to ./verify.mjs (KAN-66) so the
+// signature scheme and plan mapping are unit-tested in tests/stripe_webhook.test.mjs.
 
 // ── HELPER: Trigger FUB setup email (async fire-and-forget) ──────────────────
 async function triggerFubSetupEmail(teamId, userEmail, userName) {
@@ -235,37 +234,106 @@ async function createBrokerUser(teamId, email, name) {
   }
 }
 
+// ── KAN-70: founder slot consume / release ───────────────────────────────────
+// Consume on checkout.session.completed: reservation → permanent founder record
+// + founder fields stamped on TEAM METADATA. NON-FATAL: a failure here logs
+// ERROR but never blocks provisioning (the customer paid).
+async function consumeFounderSlot(session, teamId) {
+  const email = session.metadata?.founder_email;
+  const grantType = session.metadata?.founder_grant;
+  if (!email || !grantType) return;
+  const now = Date.now();
+  try {
+    // Permanent record, idempotent under webhook retries: first write wins.
+    // founder_number = monotonic consumed counter (registration order).
+    let founderNumber = null;
+    try {
+      const r = await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: COUNTER_KEY,
+        UpdateExpression: "ADD consumed :one",
+        ExpressionAttributeValues: { ":one": 1 },
+        ReturnValues: "UPDATED_NEW",
+      }));
+      founderNumber = r.Attributes?.consumed ?? null;
+      await ddb.send(new PutCommand({
+        TableName: process.env.TABLE_NAME,
+        Item: founderRecord(email, founderNumber, grantType),
+        ConditionExpression: "attribute_not_exists(PK)",
+      }));
+    } catch (err) {
+      if (err.name !== "ConditionalCheckFailedException") throw err;
+      // Retry or resubscribe of an existing founder: reuse the original number,
+      // and undo the counter bump we just made.
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME, Key: COUNTER_KEY,
+        UpdateExpression: "ADD consumed :minus", ExpressionAttributeValues: { ":minus": -1 },
+      }));
+      const prior = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: founderRecordKey(email) }));
+      founderNumber = prior.Item?.founder_number ?? null;
+    }
+
+    // Waitlist path: clear the in-flight reservation (slot stays counted in
+    // slots_taken forever — that IS the consumption).
+    if (grantType === "waitlist_first50") {
+      await ddb.send(new DeleteCommand({
+        TableName: process.env.TABLE_NAME, Key: reservationKey(email),
+      })).catch(() => {});
+    }
+
+    // Stamp the team (provisionNewTenant has already written METADATA).
+    await ddb.send(new UpdateCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      UpdateExpression: "SET founder = :t, founder_number = :n, founder_grant = :g, updated_at = :u",
+      ExpressionAttributeValues: { ":t": true, ":n": founderNumber, ":g": grantType, ":u": now },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "FOUNDER_CONSUMED", teamId, email, founderNumber, grantType, ts: now }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "FOUNDER_CONSUME_FAILED", teamId, email, error: err.message, ts: now }));
+  }
+}
+
+// Release on checkout.session.expired: only the session that owns the
+// reservation may release it (re-clicks rebind session_id to a newer session).
+async function releaseFounderSlot(session) {
+  const email = session.metadata?.founder_email;
+  if (!email || session.metadata?.founder_grant !== "waitlist_first50") return;
+  try {
+    const res = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: reservationKey(email) }));
+    if (!res.Item || res.Item.session_id !== session.id) return; // superseded or already consumed
+    await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: reservationKey(email) }));
+    await ddb.send(new UpdateCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: COUNTER_KEY,
+      UpdateExpression: "ADD slots_taken :minus",
+      ConditionExpression: "slots_taken > :zero",
+      ExpressionAttributeValues: { ":minus": -1, ":zero": 0 },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "FOUNDER_RESERVATION_RELEASED", email, session: session.id, ts: Date.now() }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "FOUNDER_RELEASE_FAILED", email, error: err.message, ts: Date.now() }));
+  }
+}
+
 // ── PROVISION: Write tenant records on checkout.session.completed ────────────
 async function provisionNewTenant(session) {
-  const teamId     = session.metadata?.team_id;
-  const plan       = session.metadata?.plan ?? "solo";
-  const customerId = session.customer;
-  const subId      = session.subscription;
-  const now        = Date.now();
+  const now  = Date.now();
+  // Item shape + plan→max_agents mapping are pure and tested (verify.mjs, KAN-66).
+  const item = buildTenantMetadataItem(session, now);
 
-  if (!teamId) {
+  if (!item) {
     console.log(JSON.stringify({ level: "ERROR", event: "PROVISION_MISSING_TEAM_ID", ts: now }));
     return;
   }
+  const teamId = item.team_id;
+  const plan   = item.plan;
 
   try {
     await ddb.send(new PutCommand({
       TableName: process.env.TABLE_NAME,
-      Item: {
-        PK:                     `TEAM#${teamId}`,
-        SK:                     "METADATA",
-        team_id:                teamId,
-        stripe_customer_id:     customerId,
-        stripe_subscription_id: subId,
-        subscription_status:    "active",
-        onboarding_complete:    false,   // gate: cleared by /v1/onboarding/complete
-        plan,
-        max_agents:             PLAN_MAX_AGENTS[plan] ?? 1,
-        ai_persona_name:        "Sarah",
-        created_at:             now,
-        updated_at:             now,
-      },
-      ConditionExpression: "attribute_not_exists(PK)",
+      Item: item,
+      ConditionExpression: TENANT_PROVISION_CONDITION,
     }));
     console.log(`[Provision] TEAM#${teamId} METADATA written`);
   } catch (err) {
@@ -285,7 +353,7 @@ async function provisionNewTenant(session) {
         pointer:      0,
         last_updated: now,
       },
-      ConditionExpression: "attribute_not_exists(PK)",
+      ConditionExpression: TENANT_PROVISION_CONDITION,
     }));
     console.log(`[Provision] QUEUE#ROUND_ROBIN written for ${teamId}`);
   } catch (err) {
@@ -308,7 +376,7 @@ async function provisionNewTenant(session) {
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
-    teamId, plan, customerId, ts: now,
+    teamId, plan, customerId: item.stripe_customer_id, ts: now,
   }));
 }
 
@@ -344,12 +412,21 @@ export const handler = async (event) => {
         console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
       }
 
+      // KAN-70: consume the founder slot + stamp the team (non-fatal).
+      await consumeFounderSlot(session, teamId);
+
       // Welcome + register-link email (non-fatal) — lets a paid-but-abandoned
       // customer finish onboarding via a signed resume link.
       await sendWelcomeEmail(teamId, session.customer_details?.email, session.customer_details?.name);
 
       // P2-2: removed dead `triggerFubOnboardingEmail(...)` call that threw here.
       return { statusCode: 200, body: 'provisioned' };
+    }
+
+    // ── KAN-70: abandoned founder checkout → release the reserved slot ──────
+    if (stripeEvent.type === 'checkout.session.expired') {
+      await releaseFounderSlot(stripeEvent.data.object);
+      return { statusCode: 200, body: "released" };
     }
 
     // ── Subscription lifecycle events ────────────────────────────────────────
@@ -359,13 +436,8 @@ export const handler = async (event) => {
       return { statusCode: 200, body: "no team_id" };
     }
 
-    const STATUS_MAP = {
-      "customer.subscription.created":  "active",
-      "customer.subscription.updated":  "active",
-      "customer.subscription.deleted":  "canceled",
-      "invoice.payment_failed":         "past_due",
-    };
-    const newStatus = STATUS_MAP[stripeEvent.type];
+    // Event → status mapping is pure and tested (verify.mjs, KAN-66).
+    const newStatus = subscriptionStatusFor(stripeEvent.type);
     if (!newStatus) return { statusCode: 200, body: "unhandled" };
 
     // Backup FUB trigger on subscription.created

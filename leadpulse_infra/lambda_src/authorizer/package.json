@@ -4,7 +4,6 @@
   "type": "module",
   "description": "JWT request authorizer for the LeadPulse API.",
   "dependencies": {
-    "jose": "^5.9.6",
     "@aws-sdk/client-secrets-manager": "^3.600.0"
   }
 }

@@ -12,10 +12,32 @@
  */
 
 // Every DynamoDB partition key that holds a team's data.
+// KAN-69 adds #OPTOUT — previously orphaned by purge (pre-existing gap).
 export function teamPartitions(teamId) {
   if (!teamId || typeof teamId !== "string") throw new Error("teamId required");
   const base = `TEAM#${teamId}`;
-  return [base, `${base}#LEAD`, `${base}#CONV`, `${base}#LPP`];
+  return [base, `${base}#LEAD`, `${base}#CONV`, `${base}#LPP`, `${base}#OPTOUT`];
+}
+
+// ── KAN-69: S3 archive purge helpers ─────────────────────────────────────────
+// The tenant's S3 prefix. Trailing slash prevents team "abc" from sweeping
+// team "abcdef" (same prefix-collision guard as isTeamOwned).
+export function archivePrefix(teamId) {
+  if (!teamId || typeof teamId !== "string") throw new Error("teamId required");
+  return `archive/${teamId}/`;
+}
+
+// Chunk {Key, VersionId} objects to S3 DeleteObjects' 1000-key cap.
+// Versions AND delete markers must both go — the bucket is versioned, and a
+// purge that leaves old versions behind is not a purge (compliance).
+export function toS3DeleteBatches(objects, size = 1000) {
+  const list = objects ?? [];
+  const batches = [];
+  for (let i = 0; i < list.length; i += size) {
+    batches.push(list.slice(i, i + size).map(({ Key, VersionId }) =>
+      VersionId ? { Key, VersionId } : { Key }));
+  }
+  return batches;
 }
 
 // True iff PK is the team's base partition or one of its TEAM#<id>#* sub-partitions.

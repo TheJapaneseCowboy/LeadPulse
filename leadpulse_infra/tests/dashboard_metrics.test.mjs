@@ -52,3 +52,14 @@ test("earliest assistant turn per phone wins", () => {
   });
   assert.equal(m.under_60s_rate, 100);
 });
+
+// ── KAN-69: lifetime counter — the tile must never decrease as leads age out ──
+test("leads_received prefers the lifetime counter over the live row count", () => {
+  const m = computeMetrics({ leads: [{ phone: "+1" }], counters: { leads_received_total: 42 } });
+  assert.equal(m.leads_received, 42);
+});
+test("leads_received never reports below the visible live rows (pre-counter teams)", () => {
+  const m = computeMetrics({ leads: [{ phone: "+1" }, { phone: "+2" }], counters: {} });
+  assert.equal(m.leads_received, 2);
+  assert.equal(computeMetrics({ leads: [{ phone: "+1" }], counters: { leads_received_total: 0 } }).leads_received, 1);
+});

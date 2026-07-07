@@ -235,7 +235,7 @@ export const handler = async (event) => {
         Item: {
           PK: convPK, SK: `${lead.phone}#${now}`,
           role: "assistant", content: (filtered.ok ? (filtered.text ?? "") : "[blocked output]"), channel: "sms",
-          expires_at: Math.floor(now / 1000) + 31_536_000,
+          expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
         },
       }));
 
@@ -245,7 +245,7 @@ export const handler = async (event) => {
         Item: {
           PK: convPK, SK: `${lead.phone}#${now - 1}`,
           role: "user", content: inboundText, channel: "sms",
-          expires_at: Math.floor(now / 1000) + 31_536_000,
+          expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
         },
       }));
 

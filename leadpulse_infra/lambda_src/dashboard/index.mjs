@@ -26,12 +26,14 @@ import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand, BatchW
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";           // FIX 2 — added
 import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
-import { teamPartitions, assertAllOwned, toDeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
+import { S3Client, ListObjectsV2Command, GetObjectCommand, ListObjectVersionsCommand, DeleteObjectsCommand } from "@aws-sdk/client-s3"; // KAN-69 — Archive view + purge sweep
+import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3DeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
 const cognito = new CognitoIdentityProviderClient({});
+const s3      = new S3Client({});               // KAN-69 — archive bucket (prefix scoped by JWT teamId in code)
 
 // 5-minute JWT secret cache
 let _jwtSecret = null, _jwtExp = 0;
@@ -117,14 +119,20 @@ export const handler = async (event) => {
         KeyConditionExpression: "PK = :pk",
         ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#${suffix}` },
       }));
-      const [leadsRes, convRes, apptRes] = await Promise.all([q("LEAD"), q("CONV"), q("APPT")]);
+      // KAN-69: METADATA carries the lifetime leads_received_total counter so
+      // the tile never decreases when leads age out of the 180-day hot window.
+      const [leadsRes, convRes, apptRes, metaRes] = await Promise.all([
+        q("LEAD"), q("CONV"), q("APPT"),
+        doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } })),
+      ]);
       const leads = leadsRes.Items ?? [];
       const convTurns = convRes.Items ?? [];
       const appts = apptRes.Items ?? [];
       assertOwnership(leads, teamId);
       assertOwnership(convTurns, teamId);
       assertOwnership(appts, teamId);
-      return json(200, computeMetrics({ leads, convTurns, appts }));
+      const counters = { leads_received_total: metaRes.Item?.leads_received_total };
+      return json(200, computeMetrics({ leads, convTurns, appts, counters }));
     }
 
     // ── Broker + Agent: GET /v1/leads ───────────────────────────────────────
@@ -145,6 +153,71 @@ export const handler = async (event) => {
       const res = await doc.send(new QueryCommand(params));
       assertOwnership(res.Items ?? [], teamId);
       return json(200, { items: res.Items ?? [] });
+    }
+
+    // ── KAN-69: Archive — leads aged out of the 180-day hot window ──────────
+    // Read-only. The S3 prefix is derived from the JWT teamId ONLY (Law 1);
+    // no caller-supplied value ever reaches the key/prefix.
+    if (route === "GET /v1/leads/archive") {
+      const bucket = process.env.ARCHIVE_BUCKET;
+      const next   = event.queryStringParameters?.next;
+      const listed = await s3.send(new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: `archive/${teamId}/leads/`,
+        MaxKeys: 50,
+        ...(next ? { ContinuationToken: next } : {}),
+      }));
+      const items = await Promise.all((listed.Contents ?? []).map(async (o) => {
+        const obj = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: o.Key }));
+        const rec = JSON.parse(await obj.Body.transformToString());
+        return { ...rec.item, archived_at: rec.archived_at, archive_reason: rec.archive_reason };
+      }));
+      items.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+      return json(200, { items, next: listed.IsTruncated ? listed.NextContinuationToken : null });
+    }
+
+    if (route === "GET /v1/leads/archive/{phone}") {
+      const bucket = process.env.ARCHIVE_BUCKET;
+      const phone  = decodeURIComponent(event.pathParameters?.phone ?? "");
+      if (!phone) return json(400, { error: "missing phone" });
+
+      let lead;
+      try {
+        const obj = await s3.send(new GetObjectCommand({
+          Bucket: bucket, Key: `archive/${teamId}/leads/${phone}.json`,
+        }));
+        lead = JSON.parse(await obj.Body.transformToString());
+      } catch (err) {
+        if (err.name === "NoSuchKey" || err.$metadata?.httpStatusCode === 404) {
+          return json(404, { error: "not in archive" });
+        }
+        throw err;
+      }
+
+      // Full transcript — turn objects are named by epoch-ms, so the listing
+      // (and a lexicographic sort) is chronological.
+      const turns = [];
+      let ContinuationToken;
+      do {
+        const page = await s3.send(new ListObjectsV2Command({
+          Bucket: bucket, Prefix: `archive/${teamId}/conversations/${phone}/`, ContinuationToken,
+        }));
+        const bodies = await Promise.all((page.Contents ?? []).map(async (o) => {
+          const obj = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: o.Key }));
+          return JSON.parse(await obj.Body.transformToString());
+        }));
+        turns.push(...bodies.map((r) => r.item));
+        ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (ContinuationToken);
+      turns.sort((a, b) => String(a.SK ?? "").localeCompare(String(b.SK ?? "")));
+
+      return json(200, {
+        lead: { ...lead.item, archived_at: lead.archived_at, archive_reason: lead.archive_reason },
+        transcript: turns.map((t) => ({
+          role: t.role, content: t.content, channel: t.channel ?? "sms",
+          at: Number(String(t.SK ?? "").split("#").pop()) || null,
+        })),
+      });
     }
 
     // ── Agent: POST /v1/leads/claim ─────────────────────────────────────────
@@ -280,6 +353,33 @@ export const handler = async (event) => {
           }
           ExclusiveStartKey = page.LastEvaluatedKey;
         } while (ExclusiveStartKey);
+      }
+
+      // 1b) KAN-69: the team's S3 archive dies with the account. The bucket is
+      // versioned, so versions AND delete markers must be removed — a purge
+      // that leaves recoverable versions is not a purge. NOT best-effort: a
+      // failure here throws (500) and the broker retries; the sweep is
+      // idempotent. Note: the archiver skips user-initiated stream REMOVEs, so
+      // the DynamoDB deletes above cannot resurrect data into the archive.
+      let archiveDeleted = 0;
+      {
+        const bucket = process.env.ARCHIVE_BUCKET;
+        let KeyMarker, VersionIdMarker;
+        do {
+          const page = await s3.send(new ListObjectVersionsCommand({
+            Bucket: bucket, Prefix: archivePrefix(teamId), KeyMarker, VersionIdMarker,
+          }));
+          const objects = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+            .map((v) => ({ Key: v.Key, VersionId: v.VersionId }));
+          for (const batch of toS3DeleteBatches(objects)) {
+            if (!batch.length) continue;
+            await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: batch, Quiet: true } }));
+            archiveDeleted += batch.length;
+          }
+          KeyMarker       = page.IsTruncated ? page.NextKeyMarker : undefined;
+          VersionIdMarker = page.IsTruncated ? page.NextVersionIdMarker : undefined;
+        } while (KeyMarker);
+        console.log(JSON.stringify({ level: "INFO", event: "ACCOUNT_ARCHIVE_PURGED", teamId, objects: archiveDeleted, ts: Date.now() }));
       }
 
       // 2) Cancel the Stripe subscription so billing stops (best-effort).

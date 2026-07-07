@@ -347,6 +347,31 @@ resource "aws_iam_role_policy" "dashboard" {
           aws_secretsmanager_secret.cognito.arn,
         ]
       },
+      {
+        # KAN-69: Archive tab (read) + account purge (delete). Tenant isolation
+        # is enforced in code — the prefix is derived from the JWT tenant claim
+        # (Law 1); this role never receives a caller-supplied prefix.
+        Sid       = "ArchiveList"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket", "s3:ListBucketVersions"]
+        Resource  = aws_s3_bucket.lead_archive.arn
+        Condition = { StringLike = { "s3:prefix" = "archive/*" } }
+      },
+      {
+        # DeleteObjectVersion: the bucket is versioned — purge must remove
+        # versions and delete markers, not just write new markers.
+        Sid      = "ArchiveReadDelete"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = "${aws_s3_bucket.lead_archive.arn}/archive/*"
+      },
+      {
+        # Bucket objects are SSE-KMS with the project CMK.
+        Sid      = "ArchiveKms"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = aws_kms_key.main.arn
+      },
     ]
   })
 }
@@ -389,8 +414,28 @@ resource "aws_iam_role_policy" "checkout" {
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
           # Env-scoped: prod → leadpulse/stripe/prices-* (zero-diff); dev → leadpulse/dev/stripe/prices-*
-          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:${local.secret_ns}/stripe/prices-*"
+          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:${local.secret_ns}/stripe/prices-*",
+          aws_secretsmanager_secret.jwt_signing.arn, # KAN-70: verifies founder tokens
         ]
+      },
+      {
+        # KAN-70: founder slot accounting — strictly limited to the SYS# founder
+        # partitions via LeadingKeys; this role can never touch tenant data.
+        Sid      = "FounderSlots"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = local.table_arn
+        Condition = {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["SYS#FOUNDERS", "SYS#FOUNDER#*", "SYS#FOUNDER_GRANT#*"]
+          }
+        }
+      },
+      {
+        Sid      = "FounderKms"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:DescribeKey"]
+        Resource = aws_kms_key.main.arn
       },
       {
         Sid    = "AllowCloudWatchLogsAccess"
@@ -460,7 +505,9 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Effect = "Allow"
         Action = [
           "dynamodb:PutItem",
-          "dynamodb:UpdateItem"
+          "dynamodb:UpdateItem",
+          "dynamodb:GetItem",    # KAN-70: read founder reservation / prior record
+          "dynamodb:DeleteItem", # KAN-70: clear reservation on consume/release
         ]
         Resource = local.table_arn
       },

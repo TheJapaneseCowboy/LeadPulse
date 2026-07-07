@@ -171,6 +171,8 @@ locals {
   dashboard_routes = [
     "GET /v1/leads",
     "GET /v1/leads/mine",
+    "GET /v1/leads/archive",         # KAN-69: archived (>180d) leads list
+    "GET /v1/leads/archive/{phone}", # KAN-69: archived lead detail + transcript
     "POST /v1/leads/claim",
     "GET /v1/dashboard/me",
     "GET /v1/agents",
