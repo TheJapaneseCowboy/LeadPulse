@@ -115,7 +115,9 @@ test("extractToken: header wins over cookie; nothing → empty string", () => {
 test("broker-only routes deny agents; agent-only routes deny brokers", () => {
   assert.equal(isAuthorized("agent",  "GET /v1/billing"), false);
   assert.equal(isAuthorized("broker", "GET /v1/billing"), true);
-  assert.equal(isAuthorized("broker", "POST /v1/leads/claim"), false);
+  // KAN-19: claim is shared at the authorizer; the dashboard handler enforces
+  // the finer rule (agents claim their tokens, brokers only SOLO_BROKER tokens).
+  assert.equal(isAuthorized("broker", "POST /v1/leads/claim"), true);
   assert.equal(isAuthorized("agent",  "POST /v1/leads/claim"), true);
   assert.equal(isAuthorized("agent",  "GET /v1/leads"), true);   // shared route
   assert.equal(isAuthorized("broker", "GET /v1/leads"), true);

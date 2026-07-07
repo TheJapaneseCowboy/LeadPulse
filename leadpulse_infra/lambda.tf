@@ -3,12 +3,12 @@
 locals {
   functions = {
     ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
-    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger." }
+    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger.", env = { SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn } } # KAN-67
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
     dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request.", env = { ARCHIVE_BUCKET = aws_s3_bucket.lead_archive.bucket, BILLING_CLEANUP_QUEUE_URL = aws_sqs_queue.billing_cleanup.url } }
-    stripe_webhook    = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
+    stripe_webhook    = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix, TWILIO_VOICE_WEBHOOK_URL = "${local.api_base_url}/v1/webhook/twilio/voice" } } # voice URL: KAN-60
     nurture           = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer        = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
@@ -39,6 +39,9 @@ locals {
 
     # Guaranteed Stripe cancellation on account delete (retry consumer + DLQ).
     billing_cleanup = { role = aws_iam_role.billing_cleanup.arn, timeout = 30, memory = 128, description = "Retries Stripe subscription cancellation from the billing-cleanup queue until confirmed." }
+
+    # KAN-59/60/61 — Twilio voice webhook: missed-call classification + compliant text-back.
+    missed_call = { role = aws_iam_role.missed_call.arn, timeout = 15, memory = 256, description = "Missed-call text-back: TwiML greeting, dedup, suppression/quiet-hours, consent record, lead + conv seed.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
   }
 
 

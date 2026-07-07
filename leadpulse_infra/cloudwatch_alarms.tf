@@ -159,26 +159,36 @@ resource "aws_cloudwatch_metric_alarm" "escalation_dlq" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
-# ── Cognito failed auth > 10/min ──────────────────────────────────────────────
-resource "aws_cloudwatch_metric_alarm" "cognito_auth_fail" {
-  for_each = {
-    brokers = aws_cognito_user_pool.brokers.id
-    agents  = aws_cognito_user_pool.agents.id
-  }
+# ── Cognito failed auth > 10/min (KAN-63) ────────────────────────────────────
+# BUG FIX: the previous alarm counted AWS/Cognito "SignInSuccesses" — it paged
+# on healthy login traffic and was blind to brute force. AWS/Cognito has no
+# failure metric at all; real failures are CloudTrail cognito-idp events with
+# an errorCode. Filter those from the trail log group (cloudtrail.tf, KAN-63).
+# Note: one aggregated alarm across both pools (CloudTrail events don't carry
+# a per-pool dimension worth splitting on at this volume).
+resource "aws_cloudwatch_log_metric_filter" "cognito_auth_fail" {
+  name           = "${local.prefix}-cognito-auth-failures"
+  log_group_name = aws_cloudwatch_log_group.trail.name
+  pattern        = "{ ($.eventSource = \"cognito-idp.amazonaws.com\") && (($.errorCode = \"NotAuthorizedException\") || ($.errorCode = \"UserNotFoundException\") || ($.errorCode = \"TooManyRequestsException\")) }"
 
-  alarm_name          = "${local.prefix}-${each.key}-auth-fail"
+  metric_transformation {
+    name          = "CognitoAuthFailures"
+    namespace     = "${local.prefix}/Security"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "cognito_auth_fail" {
+  alarm_name          = "${local.prefix}-cognito-auth-fail"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
-  metric_name         = "SignInSuccesses"
-  namespace           = "AWS/Cognito"
+  metric_name         = "CognitoAuthFailures"
+  namespace           = "${local.prefix}/Security"
   period              = 60
   statistic           = "Sum"
   threshold           = 10
-  alarm_description   = "Cognito ${each.key} pool: high failed authentication rate. Possible brute force."
+  alarm_description   = "Cognito: >10 failed authentications/min across pools. Possible brute force."
   treat_missing_data  = "notBreaching"
-  dimensions = {
-    UserPool       = each.value
-    UserPoolClient = each.key == "brokers" ? aws_cognito_user_pool_client.broker_dashboard.id : aws_cognito_user_pool_client.agent_dashboard.id
-  }
-  alarm_actions = [aws_sns_topic.alerts.arn]
+  alarm_actions       = [aws_sns_topic.alerts.arn]
 }

@@ -26,6 +26,7 @@ import {
   isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders,
 } from "./fub.mjs";
 import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
+import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm = new SecretsManagerClient({});
@@ -114,6 +115,19 @@ async function enrollPerson(person, team, teamId) {
   const personId = String(person.id);
   const nowS = Math.floor(Date.now() / 1000);
 
+  // Per-source consent verification (KAN-62): the FUB channel's registered
+  // policy is proof-required with the provider event as proof — the re-fetched
+  // person id pins the genuine inbound inquiry the gate just verified.
+  // Alertable: wire a metric filter on event=CONSENT_POLICY_REJECT.
+  const consent = evaluateSourceConsent("fub", { eventRef: personId });
+  if (!consent.allow) {
+    console.log(JSON.stringify({
+      level: "WARN", event: "CONSENT_POLICY_REJECT", teamId,
+      source: "fub", reason: consent.reason, fubId: personId, ts: Date.now(),
+    }));
+    return; // ack — rejected leads are not retried
+  }
+
   // Dedup — conditional put fails if we've already enrolled this FUB person.
   try {
     await ddb.send(new PutCommand({
@@ -165,14 +179,14 @@ async function enrollPerson(person, team, teamId) {
     ExpressionAttributeValues: { ":one": 1 },
   })).catch((e) => console.log(JSON.stringify({ level: "WARN", event: "LEAD_COUNTER_FAIL", teamId, error: e.message, ts: Date.now() })));
 
-  // Consent provenance (KAN-25): the inbound inquiry is the consumer's consent
-  // basis. FUB doesn't pass verbatim text/IP, so we record source + the inbound
-  // event + the agent's account-level PEWC attestation.
+  // Consent provenance (KAN-25/KAN-62): FUB doesn't pass verbatim text/IP, so
+  // the proof is the provider event reference the policy verified above; the
+  // basis comes from the FUB channel's registered policy.
   await ddb.send(new PutCommand({
     TableName: process.env.CONSENT_TABLE,
     Item: buildConsentRecord({
       teamId, leadId: norm.lead_id, phone: norm.phone, source: norm.source,
-      basis: "inbound_inquiry", eventRef: personId, agentAttested: true,
+      basis: consent.basis, eventRef: consent.proof.eventRef, agentAttested: true,
     }),
   }));
 

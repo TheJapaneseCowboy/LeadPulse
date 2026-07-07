@@ -30,6 +30,7 @@ import { S3Client, ListObjectsV2Command, GetObjectCommand, ListObjectVersionsCom
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs"; // durable Stripe-cancel intent (account delete)
 import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3DeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
+import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./billing_config.mjs"; // KAN-65 (pure, tested)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -222,10 +223,12 @@ export const handler = async (event) => {
       });
     }
 
-    // ── Agent: POST /v1/leads/claim ─────────────────────────────────────────
+    // ── Agent (or solo broker, KAN-19): POST /v1/leads/claim ────────────────
     // FIX 1 — was: always return { claimed: true } with no verification or DB write
     if (route === "POST /v1/leads/claim") {
-      if (role !== "agent") return json(403, { error: "agents only" });
+      // KAN-19: solo tenants have no agent roster — routing dispatches to the
+      // broker with agent_id "SOLO_BROKER", and the broker completes the claim.
+      if (role !== "agent" && role !== "broker") return json(403, { error: "agents only" });
 
       const { token } = JSON.parse(event.body ?? "{}");
       if (!token)    return json(400, { error: "missing token" });
@@ -235,11 +238,15 @@ export const handler = async (event) => {
       const payload   = verifyClaimToken(token, jwtSecret);
       if (!payload)  return json(400, { error: "invalid or expired claim token" });
 
-      // FIX 1b — assert the agent claiming is the one named in the token
-      //           (prevents one agent from using another agent's claim link)
-      if (payload.agent_id !== sub && payload.agent_id !== "FAILOVER") {
+      // FIX 1b — assert the claimer is the one named in the token
+      //           (prevents one agent from using another agent's claim link).
+      // SOLO_BROKER tokens are claimable only by the tenant's broker (KAN-19);
+      // brokers cannot use tokens issued to roster agents.
+      const soloClaim = payload.agent_id === "SOLO_BROKER" && role === "broker";
+      if (payload.agent_id !== sub && payload.agent_id !== "FAILOVER" && !soloClaim) {
         return json(403, { error: "token not issued to this agent" });
       }
+      if (role === "broker" && !soloClaim) return json(403, { error: "agents only" });
 
       // FIX 1c — assert tenant isolation (Law 1)
       if (payload.team_id !== teamId) {
@@ -317,6 +324,60 @@ export const handler = async (event) => {
       }));
       assertOwnership(res.Items ?? [], teamId);
       return json(200, { agents: res.Items ?? [] });
+    }
+
+    // ── KAN-65: Broker billing + CRM config (previously routed-but-unhandled) ──
+    if (route === "GET /v1/billing") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const meta = await doc.send(new GetCommand({
+        TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      }));
+      if (!meta.Item) return json(404, { error: "team not found" });
+      assertOwnership([meta.Item], teamId);
+      return json(200, buildBillingSummary(meta.Item));
+    }
+
+    if (route === "POST /v1/billing") {
+      // Opens a Stripe Billing Portal session (card update, invoices, cancel).
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const meta = await doc.send(new GetCommand({
+        TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      }));
+      if (!meta.Item) return json(404, { error: "team not found" });
+      assertOwnership([meta.Item], teamId);
+      if (!meta.Item.stripe_customer_id) return json(409, { error: "no billing account on file" });
+
+      const stripeKey = JSON.parse(
+        (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE }))).SecretString
+      ).secret_key;
+      const returnUrl = `${process.env.APP_BASE_URL ?? "https://app.appointmentturn.com"}/dashboard`;
+      const resp = await fetch("https://api.stripe.com/v1/billing_portal/sessions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${stripeKey}`, "Content-Type": "application/x-www-form-urlencoded" },
+        body: portalSessionForm(meta.Item.stripe_customer_id, returnUrl),
+      });
+      if (!resp.ok) {
+        const detail = await resp.text().catch(() => "");
+        console.log(JSON.stringify({ level: "ERROR", event: "BILLING_PORTAL_FAILED", teamId, status: resp.status, detail: detail.slice(0, 200), ts: Date.now() }));
+        return json(502, { error: "billing portal unavailable" });
+      }
+      const session = await resp.json();
+      return json(200, { url: session.url });
+    }
+
+    if (route === "PUT /v1/config/crm") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const v = validateCrmConfig(JSON.parse(event.body ?? "{}"));
+      if (!v.ok) return json(400, { error: v.error });
+      await doc.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+        UpdateExpression: "SET crm_type = :c, updated_at = :t",
+        ConditionExpression: "attribute_exists(PK)", // no upsert of a phantom team
+        ExpressionAttributeValues: { ":c": v.crm_type, ":t": Date.now() },
+      }));
+      console.log(JSON.stringify({ level: "INFO", event: "CRM_TYPE_UPDATED", teamId, crm_type: v.crm_type, ts: Date.now() }));
+      return json(200, { crm_type: v.crm_type });
     }
 
     // ── Broker: POST /v1/account/delete — purge the entire tenant ───────────

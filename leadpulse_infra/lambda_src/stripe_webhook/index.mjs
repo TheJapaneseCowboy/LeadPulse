@@ -32,6 +32,7 @@ import {
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // welcome + register-link email
 import crypto from "crypto";
 import twilio from "twilio";   // D-2: number provisioning
+import { numberPurchaseParams } from "./numbers.mjs";   // KAN-60: voice webhook on purchased numbers (pure, tested)
 import {                       // payment-boundary helpers (KAN-66, pure/tested)
   verifyStripeSignature, subscriptionStatusFor,
   buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
@@ -117,16 +118,17 @@ async function provisionAndStoreTwilioNumber(teamId) {
     const t       = await getTwilioSecret();
     const client  = twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
     const webhook = process.env.TWILIO_INBOUND_WEBHOOK_URL; // https://api[.dev].appointmentturn.com/v1/webhook/twilio
+    // KAN-60: point the number's voice webhook at the missed-call handler
+    // (…/v1/webhook/twilio/voice). Optional — unset env keeps SMS-only config.
+    const voiceWebhook = process.env.TWILIO_VOICE_WEBHOOK_URL ?? null;
     const [avail] = await client.availablePhoneNumbers("US").local.list({ smsEnabled: true, limit: 1 });
     if (!avail) {
       console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_NO_NUMBER_AVAILABLE", teamId, ts: Date.now() }));
       return;
     }
-    const purchased = await client.incomingPhoneNumbers.create({
-      phoneNumber: avail.phoneNumber,
-      smsMethod:   "POST",
-      smsUrl:      webhook,
-    });
+    const purchased = await client.incomingPhoneNumbers.create(
+      numberPurchaseParams(avail.phoneNumber, webhook, voiceWebhook),
+    );
     await ddb.send(new UpdateCommand({
       TableName:                 process.env.TABLE_NAME,
       Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },

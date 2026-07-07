@@ -23,6 +23,7 @@
  *   - Password strength is enforced by the Cognito pool policy (min 12, mixed).
  */
 import { signToken, verifyToken } from "./token.mjs";
+import { toE164, validateProfile, welcomeSmsBody, welcomeSmsFrom } from "./profile.mjs";   // KAN-29 (pure, tested)
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
@@ -39,16 +40,6 @@ const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
 const cognito = new CognitoIdentityProviderClient({});
 
-// Best-effort E.164 (US default) — Twilio requires it.
-function toE164(raw) {
-  let d = String(raw || "").replace(/[^\d+]/g, "");
-  if (d.startsWith("+")) return d;
-  d = d.replace(/\D/g, "");
-  if (d.length === 10) return "+1" + d;
-  if (d.length === 11 && d.startsWith("1")) return "+" + d;
-  return d ? "+" + d : "";
-}
-
 // Welcome SMS — NON-FATAL. Needs the team's provisioned twilio_number (FROM) and
 // Twilio creds in SECRET_TWILIO. A failure (no number, A2P not approved, bad
 // number) is logged and never blocks onboarding.
@@ -63,8 +54,8 @@ async function sendWelcomeSms(team, toRaw, name) {
     // The welcome SMS is a PLATFORM → customer message, so it sends from the
     // platform's own AppointmentTurn number (twilio secret `platform_number`),
     // NOT the tenant's per-team lead-routing number. Falls back to the team
-    // number only if no platform number is configured.
-    const from = t.platform_number || team?.twilio_number;
+    // number only if no platform number is configured. (Pure + tested — KAN-29.)
+    const from = welcomeSmsFrom(t, team);
     if (!from) {
       console.log(JSON.stringify({ level: "WARN", event: "WELCOME_SMS_SKIPPED", reason: "no_from_number", ts: Date.now() }));
       return;
@@ -73,7 +64,7 @@ async function sendWelcomeSms(team, toRaw, name) {
     await client.messages.create({
       from,
       to,
-      body: `Welcome to AppointmentTurn${name ? ", " + name.split(" ")[0] : ""}! Your account is ready. Reply STOP to opt out.`,
+      body: welcomeSmsBody(name),
     });
     console.log(JSON.stringify({ level: "INFO", event: "WELCOME_SMS_SENT", to: `***${to.slice(-4)}`, ts: Date.now() }));
   } catch (err) {
@@ -166,14 +157,16 @@ async function complete(event) {
   if (!claims) return json(401, { error: "invalid_or_expired_token" });
 
   const teamId = claims.t;
-  const mail   = String(email || "").trim().toLowerCase();
-  const nm     = String(name  || "").trim();
-  const ph     = String(phone || "").trim();
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return json(400, { error: "invalid_email" });
-  if (!nm)                                      return json(400, { error: "missing_name" });
-  if (ph.replace(/\D/g, "").length < 10)        return json(400, { error: "invalid_phone" });
-  if (String(password || "").length < 12)       return json(400, { error: "weak_password" });
+  // Validation contract extracted to ./profile.mjs (KAN-29) — same checks, same
+  // order, same error codes as before. broker_phone is stored as E.164 so the
+  // downstream sends that reuse it (ai escalation SMS, routing solo-broker
+  // claim SMS) always get a dialable number.
+  const v = validateProfile({ email, name, phone, password });
+  if (!v.ok) return json(400, { error: v.error });
+  const mail = v.email;
+  const nm   = v.name;
+  const ph   = v.phoneE164 || v.phone;
 
   // Re-verify the team exists and isn't already onboarded (defense in depth).
   const team = await teamItem(teamId);

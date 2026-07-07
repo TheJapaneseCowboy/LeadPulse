@@ -69,6 +69,44 @@ resource "aws_s3_bucket_policy" "trail" {
   policy = data.aws_iam_policy_document.trail_bucket.json
 }
 
+# ── KAN-63: CloudTrail → CloudWatch Logs ─────────────────────────────────────
+# AWS/Cognito exposes NO failure metric, so the failed-auth alarm must be built
+# from CloudTrail events (cognito-idp calls carrying an errorCode). That
+# requires the trail to also deliver to a CloudWatch Logs group.
+# kms_key_id intentionally omitted (same shared-CMK reasoning as the trail).
+resource "aws_cloudwatch_log_group" "trail" {
+  name              = "/aws/cloudtrail/${local.prefix}-trail"
+  retention_in_days = 30 # alarms evaluate minutes; S3 keeps the long-term audit copy
+}
+
+data "aws_iam_policy_document" "trail_to_logs_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudtrail.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "trail_to_logs" {
+  name               = "${local.prefix}-trail-to-logs"
+  assume_role_policy = data.aws_iam_policy_document.trail_to_logs_assume.json
+}
+
+resource "aws_iam_role_policy" "trail_to_logs" {
+  name = "${local.prefix}-trail-to-logs"
+  role = aws_iam_role.trail_to_logs.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.trail.arn}:*"
+    }]
+  })
+}
+
 resource "aws_cloudtrail" "main" {
   name                          = "${local.prefix}-trail"
   s3_bucket_name                = aws_s3_bucket.trail.bucket
@@ -78,6 +116,10 @@ resource "aws_cloudtrail" "main" {
   # kms_key_id omitted: CloudTrail requires a specific key policy condition
   # (kms:EncryptionContext:aws:cloudtrail:arn) that conflicts with the shared CMK.
   # S3 server-side encryption on the trail bucket already protects the logs.
+
+  # KAN-63: feed CloudWatch Logs for the Cognito failed-auth metric filter.
+  cloud_watch_logs_group_arn = "${aws_cloudwatch_log_group.trail.arn}:*"
+  cloud_watch_logs_role_arn  = aws_iam_role.trail_to_logs.arn
 
   event_selector {
     read_write_type           = "All"

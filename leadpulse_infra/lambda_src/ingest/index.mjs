@@ -41,6 +41,7 @@ import {                                            // security helpers (KAN-66,
   verifyWebhookSignature, isFresh, hasConsent,
   nonceKey, dedupKey, replyAction, suppressionItem,
 } from "./security.mjs";
+import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -123,6 +124,27 @@ export const handler = async (event) => {
       return res(202, "accepted_no_contact");
     }
 
+    // Per-source consent verification (KAN-62): the caller's opted_in boolean
+    // alone is no longer trusted. The source must have a registered policy;
+    // proof-required sources must carry the verbatim consent text + capture
+    // URL, and documented-basis sources must be enabled (terms reviewed).
+    // Unregistered sources are rejected — default-deny.
+    const consentVerdict = evaluateSourceConsent(payload.source, {
+      verbatim: payload.consent_text,
+      url:      payload.consent_url,
+      ip:       payload.consent_ip,
+    });
+    if (!consentVerdict.allow) {
+      // Alertable: wire a metric filter on event=CONSENT_POLICY_REJECT.
+      log("WARN", "CONSENT_POLICY_REJECT", {
+        teamId,
+        source:  payload.source ?? "unknown",
+        reason:  consentVerdict.reason,
+        missing: consentVerdict.missing,
+      });
+      return res(202, "accepted_no_contact"); // same opaque ack as the TCPA gate — no probing
+    }
+
     // Subscription check (fail closed)
     const team = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
     if (!team.Item) return res(401);
@@ -178,17 +200,17 @@ export const handler = async (event) => {
       ExpressionAttributeValues: { ":one": 1 },
     })).catch((e) => log("WARN", "LEAD_COUNTER_FAIL", { teamId, error: e.message }));
 
-    // Consent provenance (KAN-25): record the consumer's consent basis (the
-    // inbound inquiry) + the agent's PEWC attestation. Verbatim text / IP / URL
-    // are stored only when the inbound payload carries them.
+    // Consent provenance (KAN-25/KAN-62): the consent basis now comes from the
+    // source's registered policy, and the proof (verbatim text / IP / URL) is
+    // the evidence that policy verified above.
     await ddb.send(new PutCommand({
       TableName: process.env.CONSENT_TABLE,
       Item: buildConsentRecord({
         teamId, leadId, phone: payload.phone, source: payload.source ?? "unknown",
-        basis: "inbound_inquiry",
-        verbatim: payload.consent_text ?? null,
-        ip: payload.consent_ip ?? null,
-        url: payload.consent_url ?? null,
+        basis: consentVerdict.basis,
+        verbatim: consentVerdict.proof?.verbatim ?? null,
+        ip: consentVerdict.proof?.ip ?? null,
+        url: consentVerdict.proof?.url ?? null,
         agentAttested: true,
       }),
     }));

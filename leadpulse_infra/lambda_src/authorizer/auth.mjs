@@ -79,8 +79,11 @@ export function extractToken(event) {
 }
 
 // Security Spec §4: role-based route enforcement.
+// KAN-19: /v1/leads/claim moved OUT of AGENT_ONLY — solo tenants' brokers
+// claim leads too. The dashboard handler enforces the finer rule (roster
+// agents claim their own tokens; brokers claim only SOLO_BROKER tokens).
 export const BROKER_ONLY = ["/v1/agents", "/v1/billing", "/v1/config", "/v1/lpp/scores", "/v1/team", "/v1/crm"];
-export const AGENT_ONLY  = ["/v1/leads/claim", "/v1/dashboard/me", "/v1/leads/mine"];
+export const AGENT_ONLY  = ["/v1/dashboard/me", "/v1/leads/mine"];
 
 export function isAuthorized(role, routeKey) {
   const path = routeKey.split(" ")[1] ?? "";

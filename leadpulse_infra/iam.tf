@@ -140,6 +140,7 @@ resource "aws_iam_role_policy" "ai" {
         Resource = [
           aws_secretsmanager_secret.anthropic.arn,
           aws_secretsmanager_secret.twilio.arn,
+          aws_secretsmanager_secret.cal_google.arn, # KAN-67: booking — read Google Calendar creds for slot lookup
         ]
       },
       {
@@ -1097,6 +1098,56 @@ resource "aws_iam_role_policy" "cal_google_oauth" {
         Resource = [
           aws_secretsmanager_secret.cal_google.arn,
         ]
+      },
+      {
+        Sid      = "KMS"
+        Effect   = "Allow"
+        Action   = local.kms_use_actions
+        Resource = aws_kms_key.main.arn
+      },
+    ]
+  })
+}
+
+# ── KAN-59/60/61: missed_call role — Twilio voice webhook / text-back ─────────
+# DDB: tenant lookup via twilio-number-index, CallSid dedup (Put/Get/Delete),
+# suppression check, LEAD + CONV seed, outbox defer; consent table write.
+resource "aws_iam_role" "missed_call" {
+  name               = "${local.prefix}-missed_call"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "missed_call_basic" {
+  role       = aws_iam_role.missed_call.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "missed_call" {
+  name = "${local.prefix}-missed_call-policy"
+  role = aws_iam_role.missed_call.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "MainTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
+          "dynamodb:DeleteItem", "dynamodb:Query",
+        ]
+        Resource = [local.table_arn, "${local.table_arn}/index/*"]
+      },
+      {
+        Sid      = "ConsentTable"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = aws_dynamodb_table.consent.arn
+      },
+      {
+        Sid      = "TwilioSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.twilio.arn
       },
       {
         Sid      = "KMS"

@@ -6,8 +6,22 @@
  * ── FIXES INCLUDED ────────────────────────────────────────────────────────
  * FIX 1: Fully implemented the Follow Up Boss REST API integration engine.
  * FIX 2: Parsed and deserialized qualification metrics safely out of the AI stream.
- * FIX 3: Extracted business metric logic into an enterprise Type-Safety utility 
+ * FIX 3: Extracted business metric logic into an enterprise Type-Safety utility
  * to defend against LLM truthy string-coercion bugs.
+ * ───────────────────────────────────────────────────────────────────────────
+ *
+ * ── KAN-20: FULL WRITE-BACK, IDEMPOTENT + RETRIED ─────────────────────────
+ * - The AI lambda now passes the full qualifying transcript in the invoke
+ *   payload (this role has GetItem only — no Query on CONV history).
+ * - The FUB note carries lead + qualification + appointment + transcript;
+ *   when an appointment is present it is ALSO synced via /v1/appointments.
+ * - Idempotent: a deterministic marker record (TEAM#<id>#CRMSYNC /
+ *   KEY#<hash>) is checked before and written after a successful sync, so
+ *   Lambda async re-deliveries never double-post to the tenant's CRM.
+ * - Resilient: transient CRM errors (network, 408/425/429, 5xx) are retried
+ *   in-lambda with backoff, then rethrown so the Lambda async-invoke retry
+ *   (built-in, no new infra) re-runs the sync later. Permanent errors are
+ *   logged loudly and NOT retried. The sync log now records the real status.
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }  from "@aws-sdk/client-dynamodb";
@@ -17,6 +31,11 @@ import {
   chooseFubAuthMethod, isFubTokenExpired, basicAuthHeader,
   buildFubHeaders, buildRefreshForm, mergeRefreshedCreds,
 } from "./fub.mjs";
+import {
+  buildWritebackNote, buildFubEventBody, buildFubAppointmentBody,
+  normalizeAppointment, extractFubPersonId,
+  deriveIdempotencyKey, isRetryableSyncError,
+} from "./writeback.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -33,76 +52,12 @@ async function getSecrets() {
   return _sec;
 }
 
-// ── UTILITIES & NORMALIZERS ────────────────────────────────────────────────
-
-/**
- * Normalizes loose model outputs into a strict, clean boolean string ("Yes" or "No").
- * Protects the codebase from the classic JavaScript truthy string-coercion trap
- * where an LLM returns the string literal "false" but it evaluates to true.
- */
-function normalizeBooleanIndicator(value) {
-  if (value === true || String(value).trim().toLowerCase() === "true") {
-    return "Yes";
-  }
-  return "No";
-}
-
-/**
- * Extracts and deserializes structured qualification parameters from the raw AI signal string.
- * Expects the signal pattern: "QUALIFICATION_COMPLETE: { JSON_PAYLOAD }"
- */
-function parseQualification(qualString) {
-  if (!qualString) return null;
-  
-  const match = qualString.match(/QUALIFICATION_COMPLETE:\s*(\{.*\})/s);
-  if (!match) return null;
-  
-  try { 
-    return JSON.parse(match[1]); 
-  } catch (parseError) { 
-    console.log(JSON.stringify({ 
-      level: "WARN", 
-      event: "CRM_QUAL_JSON_PARSE_FAILED", 
-      error: parseError.message, 
-      ts: Date.now() 
-    }));
-    return null; 
-  }
-}
-
-/**
- * Compiles a clean, human-readable workspace dispatch note for the CRM agent.
- * Uses strict normalizers to guarantee input stream data formatting.
- */
-function formatConversationNote(qual, lead) {
-  const q = parseQualification(qual);
-  
-  const headerSection = [
-    `📱 LeadPulse AI Qualification Summary`,
-    `Lead: ${lead?.name ?? "Unknown"} | ${lead?.phone ?? ""}`,
-    `Source: ${lead?.source ?? "unknown"} | Property: ${lead?.property_address ?? "N/A"}`,
-    ``
-  ];
-
-  if (!q) {
-    return [...headerSection, "Qualification data not available."].join("\n");
-  }
-
-  const parameterMetrics = [
-    `⏱ Timeline:          ${q.timeline ?? "not provided"}`,
-    `💰 Price range:      ${q.price_range ?? "not provided"}`,
-    `✅ Pre-approved:     ${normalizeBooleanIndicator(q.pre_approved)}`, 
-    `🏠 Living situation: ${q.living_situation ?? "not provided"}`,
-    `🎯 Motivation:       ${q.motivation ?? "not provided"}`,
-    `🔥 Hot lead:         ${normalizeBooleanIndicator(q.is_hot)}`
-  ];
-
-  return [...headerSection, ...parameterMetrics].join("\n");
-}
-
 // ── ADAPTERS ───────────────────────────────────────────────────────────────
+// (Note/qualification/transcript formatting lives in ./writeback.mjs — pure,
+// node-builtins-only, unit-tested in CI.)
 
 const FUB_EVENTS_URL = "https://api.followupboss.com/v1/events";
+const FUB_APPTS_URL  = "https://api.followupboss.com/v1/appointments";
 const FUB_TOKEN_URL  = "https://app.followupboss.com/oauth/token";
 const REFRESH_BUFFER_S = 120; // refresh when < 2 min of the 60-min access token remains
 
@@ -155,29 +110,18 @@ async function getValidFubAccessToken(team, teamId, secrets) {
  * Follow Up Boss Production Sync Engine.
  * Auth is per-tenant: OAuth tenants use a Bearer access token (auto-refreshed);
  * legacy api-key tenants use the key stored on their own team record.
+ *
+ * Writes the FULL package (KAN-20): contact + note carrying qualification,
+ * appointment, and the entire qualifying transcript via POST /v1/events, then
+ * — when an appointment exists — the appointment itself via /v1/appointments.
+ * Returns "synced" | "synced_partial" (partial = events OK, appointment not).
  */
 async function syncFollowUpBoss(secrets, payload) {
-  const { teamId, lead, qualification, team } = payload;
-  const note = formatConversationNote(qualification, lead);
-  const qObj = parseQualification(qualification);
+  const { teamId, lead, qualification, transcript, appointment, team } = payload;
 
-  // Build person record for FUB
-  const nameParts = (lead.name ?? "").split(" ");
-  const person = {
-    firstName: nameParts[0] ?? "",
-    lastName:  nameParts.slice(1).join(" ") ?? "",
-    phones:    lead.phone ? [{ value: lead.phone, type: "mobile" }] : [],
-    emails:    lead.email ? [{ value: lead.email, type: "personal" }] : [],
-  };
-
-  const eventBody = JSON.stringify({
-    source:   `LeadPulse (${lead.source ?? "website"})`,
-    type:     "Property Inquiry",
-    person,
-    note,
-    tags:     ["LeadPulse AI", lead.source ?? "unknown", qObj?.is_hot ? "hot" : "nurture"],
-    property: lead.property_address ? { address: lead.property_address } : undefined,
-  });
+  const appt = normalizeAppointment(appointment);
+  const note = buildWritebackNote({ qualification, lead, transcript, appointment: appt });
+  const eventBody = JSON.stringify(buildFubEventBody({ lead, qualification, note }));
 
   // Which credential does this tenant use? OAuth if connected via OAuth, else api-key.
   const method = chooseFubAuthMethod(team);
@@ -199,21 +143,55 @@ async function syncFollowUpBoss(secrets, payload) {
     return buildFubHeaders({ method, apiKey, sysName, sysKey });
   }
 
-  // POST /v1/events — creates contact + adds note in one atomic transaction.
-  let resp = await fetch(FUB_EVENTS_URL, { method: "POST", headers: await buildHeaders(false), body: eventBody });
+  // POST helper with the 401-refresh backstop shared by both FUB endpoints.
+  // Failures throw an Error carrying `.status` so the handler can decide
+  // whether the failure is transient (retry) or permanent (log and stop).
+  async function fubPost(url, body) {
+    let resp = await fetch(url, { method: "POST", headers: await buildHeaders(false), body });
 
-  // OAuth tokens are short-lived; a 401 means it expired early — refresh once and retry.
-  if (resp.status === 401 && method === "oauth") {
-    console.log(JSON.stringify({ level: "WARN", event: "FUB_401_REFRESH_RETRY", teamId, ts: Date.now() }));
-    resp = await fetch(FUB_EVENTS_URL, { method: "POST", headers: await buildHeaders(true), body: eventBody });
+    // OAuth tokens are short-lived; a 401 means it expired early — refresh once and retry.
+    if (resp.status === 401 && method === "oauth") {
+      console.log(JSON.stringify({ level: "WARN", event: "FUB_401_REFRESH_RETRY", teamId, ts: Date.now() }));
+      resp = await fetch(url, { method: "POST", headers: await buildHeaders(true), body });
+    }
+
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      const err  = new Error(`FUB API ${resp.status}: ${text}`);
+      err.status = resp.status;
+      throw err;
+    }
+    return resp;
   }
 
-  if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
-    throw new Error(`FUB API ${resp.status}: ${body}`);
-  }
+  // POST /v1/events — creates/dedupes contact + adds the full note in one call.
+  const eventsResp = await fubPost(FUB_EVENTS_URL, eventBody);
 
   console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_FUB_OK", teamId, method, ts: Date.now() }));
+
+  // Appointment branch (defensive — booking hasn't shipped yet, so `appt` is
+  // usually null; when upstream starts passing one, it syncs with zero changes
+  // here). Appointment failure does NOT throw: rethrowing would re-run the
+  // events POST on retry and duplicate the note in the tenant's CRM. It is
+  // logged as ERROR and surfaced via the "synced_partial" sync-log status.
+  if (appt) {
+    try {
+      const eventsJson = await eventsResp.json().catch(() => null);
+      const personId   = extractFubPersonId(eventsJson);
+      if (!personId) {
+        console.log(JSON.stringify({ level: "ERROR", event: "CRM_SYNC_FUB_APPT_NO_PERSON_ID", teamId, ts: Date.now() }));
+        return "synced_partial";
+      }
+      const apptBody = JSON.stringify(buildFubAppointmentBody({ appointment: appt, lead, personId }));
+      await fubPost(FUB_APPTS_URL, apptBody);
+      console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_FUB_APPT_OK", teamId, personId, ts: Date.now() }));
+    } catch (apptErr) {
+      console.log(JSON.stringify({ level: "ERROR", event: "CRM_SYNC_FUB_APPT_FAIL", teamId, error: apptErr.message, ts: Date.now() }));
+      return "synced_partial";
+    }
+  }
+
+  return "synced";
 }
 
 // Sierra Interactive adapter — TODO: implement in next milestone sprint
@@ -236,8 +214,16 @@ const adapters = {
 
 // ── HANDLER ────────────────────────────────────────────────────────────────
 
+// In-lambda retry budget for transient CRM errors. Beyond this the error is
+// rethrown so the Lambda async-invoke retry (built-in — this function is
+// invoked with InvocationType "Event") re-runs the whole sync later; the
+// idempotency marker guarantees a completed sync is never re-posted.
+const MAX_SYNC_ATTEMPTS = 3;
+const RETRY_BASE_MS     = 400;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export const handler = async (event) => {
-  const { teamId, lead, qualification } = event;
+  const { teamId, lead, qualification, transcript, appointment } = event;
   if (!teamId) throw new Error("No teamId — failing closed");
 
   // Read team config securely (GetItem only — lp-crm-role restriction).
@@ -248,28 +234,88 @@ export const handler = async (event) => {
   if (!team.Item) throw new Error("Team not found");
   if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation");
 
+  // ── Idempotency gate (KAN-20) ─────────────────────────────────────────────
+  // One deterministic key per (tenant, lead, qualification event). Async
+  // re-deliveries and our own rethrow-retries land on the same key, so a
+  // sync that already completed is skipped instead of double-posting.
+  const idemKey   = deriveIdempotencyKey({ teamId, phone: lead?.phone, qualification });
+  const syncLogPK = `TEAM#${teamId}#CRMSYNC`;
+  const marker = await ddb.send(new GetCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: syncLogPK, SK: `KEY#${idemKey}` },
+  }));
+  if (marker.Item) {
+    if (!marker.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation");
+    if (String(marker.Item.status ?? "").startsWith("synced")) {
+      console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_SKIP_DUPLICATE", teamId, idempotency_key: idemKey, ts: Date.now() }));
+      return;
+    }
+  }
+
   const secrets = await getSecrets();
 
   // Use configured CRM adapter, fall back to Follow Up Boss if undefined
   const crmType = team.Item.crm_type ?? "follow_up_boss";
   const adapter = adapters[crmType] ?? adapters.follow_up_boss;
 
-  try {
-    await adapter(secrets, { teamId, lead, qualification, team: team.Item });
-  } catch (err) {
-    // Log CRM failure but don't crash loop — external API sync issues shouldn't break core systems
-    console.log(JSON.stringify({ level: "ERROR", event: "CRM_SYNC_FAIL", teamId, crm: crmType, error: err.message, ts: Date.now() }));
+  const payload = { teamId, lead, qualification, transcript, appointment, team: team.Item };
+
+  let status = null, lastErr = null;
+  for (let attempt = 1; attempt <= MAX_SYNC_ATTEMPTS; attempt++) {
+    try {
+      status = (await adapter(secrets, payload)) ?? "synced";
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (isRetryableSyncError(err) && attempt < MAX_SYNC_ATTEMPTS) {
+        console.log(JSON.stringify({ level: "WARN", event: "CRM_SYNC_RETRY", teamId, crm: crmType, attempt, error: err.message, ts: Date.now() }));
+        await sleep(RETRY_BASE_MS * attempt);
+        continue;
+      }
+      break;
+    }
   }
 
-  // Write transactional sync log record (PutItem only — lp-crm-role permission).
+  if (lastErr) {
+    // Loud, structured failure — never silently dropped (KAN-20 AC).
+    console.log(JSON.stringify({ level: "ERROR", event: "CRM_SYNC_FAIL", teamId, crm: crmType, error: lastErr.message, idempotency_key: idemKey, ts: Date.now() }));
+    status = "failed";
+  }
+
+  // Write transactional sync log record (PutItem only — lp-crm-role permission)
+  // with the REAL outcome (previously always "synced", even on failure).
   await ddb.send(new PutCommand({
     TableName: process.env.TABLE_NAME,
     Item: {
-      PK:     `TEAM#${teamId}#CRMSYNC`,
+      PK:     syncLogPK,
       SK:     `${lead?.phone}#${Date.now()}`,
-      status: "synced",
+      status,
       crm:    crmType,
+      idempotency_key: idemKey,
+      ...(lastErr ? { error: lastErr.message } : {}),
       ts:     Date.now(),
+    },
+  }));
+
+  if (lastErr) {
+    // Transient after all in-lambda attempts → rethrow so Lambda's built-in
+    // async retry re-invokes us (idempotency marker prevents double-posting).
+    // Permanent errors stay swallowed: retrying a 4xx cannot succeed.
+    if (isRetryableSyncError(lastErr)) throw lastErr;
+    return;
+  }
+
+  // Success — persist the idempotency marker so any re-delivery is a no-op.
+  await ddb.send(new PutCommand({
+    TableName: process.env.TABLE_NAME,
+    Item: {
+      PK:         syncLogPK,
+      SK:         `KEY#${idemKey}`,
+      status,
+      crm:        crmType,
+      lead_phone: lead?.phone,
+      ts:         Date.now(),
     },
   }));
 };

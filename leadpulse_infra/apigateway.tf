@@ -128,6 +128,21 @@ resource "aws_apigatewayv2_route" "ingest_twilio" {
   target    = "integrations/${aws_apigatewayv2_integration.ingest.id}"
 }
 
+# KAN-59/60/61: Twilio voice webhook → missed-call text-back. Public route;
+# Twilio signature is validated in-handler (same pattern as the SMS webhook).
+resource "aws_apigatewayv2_integration" "missed_call" {
+  api_id                 = aws_apigatewayv2_api.main.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["missed_call"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "missed_call_voice" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/webhook/twilio/voice"
+  target    = "integrations/${aws_apigatewayv2_integration.missed_call.id}"
+}
+
 resource "aws_apigatewayv2_route" "stripe" {
   api_id    = aws_apigatewayv2_api.main.id
   route_key = "POST /v1/webhook/stripe"
@@ -211,6 +226,7 @@ locals {
     session_exchange = "session_exchange"
     fub_oauth_init   = "fub_oauth_init"
     onboarding       = "onboarding"
+    missed_call      = "missed_call" # KAN-59/60/61
   }
 }
 

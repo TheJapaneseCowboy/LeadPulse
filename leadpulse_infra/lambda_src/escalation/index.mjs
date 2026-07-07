@@ -16,6 +16,13 @@
  * FIX 3: The steal-link token needs to be signed. Reused the same signing
  *         function from routing Lambda so the dashboard claim endpoint
  *         can verify it identically.
+ *
+ * KAN-19: Solo-tenant timeout path. When routing dispatched to the implicit
+ *         solo broker (agent_id = SOLO_BROKER, no roster rows), there is no
+ *         AGENT# item to penalise (an LPP ADD would upsert a phantom row and
+ *         poison future routing — see ./solo.mjs) and nobody else to blast.
+ *         On timeout we re-notify the broker once with a fresh claim link.
+ *         Multi-agent behavior is unchanged.
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -23,6 +30,7 @@ import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand, QueryCom
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";    // FIX 1 — import Twilio
 import crypto from "crypto";
+import { SOLO_BROKER_AGENT_ID, isSoloBrokerAgent, timeoutDecision, buildSoloRenotifySms } from "./solo.mjs"; // KAN-19 (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -146,6 +154,52 @@ async function fireFailoverBlast(teamId, leadId, lead, originalAgentId) {
   console.log(JSON.stringify({ level: "INFO", event: "FAILOVER_BLAST_SENT", teamId, leadId, count: eligible.length, ts: now }));
 }
 
+// KAN-19 — solo-tenant timeout: one reminder SMS to the broker with a fresh
+// claim token. No LPP write (no roster row exists; an ADD would create a
+// phantom AGENT#SOLO_BROKER item) and no blast (there are no other agents).
+// A Twilio failure here throws → the SQS record lands in batchItemFailures →
+// the queue redrives it, so the re-notify is retried, not dropped.
+async function renotifySoloBroker(teamId, leadId, lead) {
+  const teamRes = await ddb.send(new GetCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+  }));
+  // Law 8: post-read ownership check.
+  if (teamRes.Item && !teamRes.Item.PK.startsWith(`TEAM#${teamId}`))
+    throw new Error("TenantViolation");
+
+  const decision = timeoutDecision({ agentId: SOLO_BROKER_AGENT_ID, teamMeta: teamRes.Item });
+  if (decision.action !== "RENOTIFY_BROKER") {
+    console.log(JSON.stringify({ level: "WARN", event: "SOLO_BROKER_RENOTIFY_SKIPPED", teamId, leadId, reason: decision.reason, ts: Date.now() }));
+    return;
+  }
+  if (!teamRes.Item?.twilio_number) {
+    console.log(JSON.stringify({ level: "WARN", event: "SOLO_BROKER_RENOTIFY_SKIPPED", teamId, leadId, reason: "NO_TWILIO_NUMBER", ts: Date.now() }));
+    return;
+  }
+
+  const secrets = await getSecrets();
+  const now     = Date.now();
+  const claimToken = signToken(
+    { lead_id: leadId, team_id: teamId, agent_id: SOLO_BROKER_AGENT_ID, exp: Math.floor(now / 1000) + 180 },
+    secrets.jwt.private_key,
+  );
+  const claimUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(claimToken)}`;
+
+  const client = twilio(
+    secrets.twilio.apiKeySid,
+    secrets.twilio.apiKeySecret,
+    { accountSid: secrets.twilio.accountSid },
+  );
+  await client.messages.create({
+    body: buildSoloRenotifySms(lead, claimUrl),
+    from: teamRes.Item.twilio_number,
+    to:   decision.broker.phone_number,
+  });
+
+  console.log(JSON.stringify({ level: "INFO", event: "SOLO_BROKER_RENOTIFIED", teamId, leadId, ts: now }));
+}
+
 export const handler = async (event) => {
   const failures = [];
 
@@ -173,20 +227,32 @@ export const handler = async (event) => {
       if (status === "PENDING") {
         // Timeout — penalise and failover.
         console.log(JSON.stringify({ level: "INFO", event: "LEAD_TIMEOUT", teamId, leadId, agentId, ts: Date.now() }));
-        await writeLPPEvent(teamId, agentId, -1, "TIMEOUT", leadId);
 
-        // FIX 1 — fire the failover blast (was a TODO)
-        await fireFailoverBlast(teamId, leadId, lead, agentId);
+        if (isSoloBrokerAgent(agentId)) {
+          // KAN-19: solo tenant — no roster row to penalise, nobody to blast.
+          await renotifySoloBroker(teamId, leadId, lead);
+        } else {
+          await writeLPPEvent(teamId, agentId, -1, "TIMEOUT", leadId);
+
+          // FIX 1 — fire the failover blast (was a TODO)
+          await fireFailoverBlast(teamId, leadId, lead, agentId);
+        }
 
       } else if (status === "CLAIMED") {
-        const claimedAt  = leadRec.Item?.claimed_at  ?? 0;
-        const callLogged = leadRec.Item?.call_logged_at ?? 0;
-        const ghostWindow = 5 * 60 * 1000;
-        if (!callLogged || callLogged - claimedAt > ghostWindow) {
-          console.log(JSON.stringify({ level: "WARN", event: "GHOST_SNATCH", teamId, leadId, agentId, ts: Date.now() }));
-          await writeLPPEvent(teamId, agentId, -3, "GHOST_SNATCH", leadId);
+        if (isSoloBrokerAgent(agentId)) {
+          // KAN-19: no LPP bookkeeping for the implicit broker agent — an LPP
+          // ADD would upsert a phantom AGENT#SOLO_BROKER roster row.
+          console.log(JSON.stringify({ level: "INFO", event: "SOLO_BROKER_CLAIM_RESOLVED", teamId, leadId, ts: Date.now() }));
         } else {
-          await writeLPPEvent(teamId, agentId, +1, "CLAIM_SUCCESS", leadId);
+          const claimedAt  = leadRec.Item?.claimed_at  ?? 0;
+          const callLogged = leadRec.Item?.call_logged_at ?? 0;
+          const ghostWindow = 5 * 60 * 1000;
+          if (!callLogged || callLogged - claimedAt > ghostWindow) {
+            console.log(JSON.stringify({ level: "WARN", event: "GHOST_SNATCH", teamId, leadId, agentId, ts: Date.now() }));
+            await writeLPPEvent(teamId, agentId, -3, "GHOST_SNATCH", leadId);
+          } else {
+            await writeLPPEvent(teamId, agentId, +1, "CLAIM_SUCCESS", leadId);
+          }
         }
       }
 

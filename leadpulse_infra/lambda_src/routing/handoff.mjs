@@ -1,0 +1,120 @@
+/**
+ * Pure agent-handoff decision helpers (KAN-19) — node builtins only, so they
+ * are unit-testable in CI without npm install AND bundled into the routing zip
+ * (pattern: lpp.mjs, ingest/security.mjs). Tested in tests/handoff.test.mjs.
+ *
+ * KAN-19 defect: a SOLO tenant has no TEAM#<id> / AGENT#<sub> roster rows
+ * (provisioning seeds only TEAM METADATA), so the old inline logic built an
+ * empty eligible pool, logged ALL_AGENTS_RED_ZONE and "blasted" zero agents —
+ * qualified leads were never dispatched. The fix: when the roster is EMPTY,
+ * the broker on TEAM METADATA (broker_name / broker_phone, written by
+ * POST /v1/onboarding/complete) is the implicit sole ACTIVE routing target.
+ *
+ * Mode precedence (multi-agent behavior preserved exactly):
+ *   1. roster has eligible agents           → ROUND_ROBIN   (unchanged)
+ *   2. roster non-empty, all in Red Zone    → RED_ZONE_BLAST (unchanged)
+ *   3. roster EMPTY, broker contact on META → SOLO_BROKER   (KAN-19, new)
+ *   4. roster EMPTY, no broker contact      → UNROUTABLE    (KAN-19, fail loud)
+ */
+
+// Marker agent_id for the implicit solo-broker target. Signed into the claim
+// JWT and threaded through the escalation queue message. Escalation keeps its
+// own copy (each Lambda zip contains only its own dir — lambda.tf archive_file);
+// tests/escalation_solo.test.mjs asserts the two constants stay in sync.
+export const SOLO_BROKER_AGENT_ID = "SOLO_BROKER";
+
+/** The exact eligibility predicate the roster path has always used. */
+export function eligibleAgents(agents) {
+  return (Array.isArray(agents) ? agents : []).filter(a =>
+    a.status === "ACTIVE" && (a.lpp_score ?? 5.0) >= 4.0
+  );
+}
+
+// Best-effort E.164 (US default) — Twilio requires it. Same algorithm the
+// onboarding Lambda uses for the welcome SMS; METADATA.broker_phone is stored
+// as raw trimmed user input, so normalize before dialing.
+export function toE164(raw) {
+  let d = String(raw || "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) return d;
+  d = d.replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d.startsWith("1")) return "+" + d;
+  return d ? "+" + d : "";
+}
+
+/**
+ * KAN-19: synthesize the implicit sole agent from TEAM METADATA broker fields.
+ * Returns null when there is no usable broker phone (caller fails loudly).
+ * Shaped like a roster AGENT# item so the dispatch path treats it uniformly.
+ */
+export function brokerAsImplicitAgent(teamMeta) {
+  const phone = toE164(teamMeta?.broker_phone);
+  if (!phone) return null;
+  return {
+    SK:           `AGENT#${SOLO_BROKER_AGENT_ID}`,
+    agent_id:     SOLO_BROKER_AGENT_ID,
+    name:         teamMeta.broker_name ?? "Broker",
+    phone_number: phone,
+    status:       "ACTIVE",
+    lpp_score:    5.0,
+    implicit:     true,
+  };
+}
+
+/**
+ * The handoff decision. Inputs are plain data (roster items, METADATA item,
+ * raw round-robin pointer); no I/O.
+ *
+ * Returns one of:
+ *   { mode: "ROUND_ROBIN", selected, pointer, newPointer }
+ *   { mode: "RED_ZONE_BLAST" }
+ *   { mode: "SOLO_BROKER", selected }
+ *   { mode: "UNROUTABLE", reason }
+ */
+export function selectHandoff({ agents, teamMeta, pointer }) {
+  const roster   = Array.isArray(agents) ? agents : [];
+  const eligible = eligibleAgents(roster);
+
+  // Identical pointer math to the historical inline code.
+  const p = (pointer ?? 0) % Math.max(eligible.length, 1);
+
+  if (eligible.length > 0) {
+    return {
+      mode:       "ROUND_ROBIN",
+      selected:   eligible[p],
+      pointer:    p,
+      newPointer: (p + 1) % eligible.length,
+    };
+  }
+
+  if (roster.length > 0) {
+    // Multi-agent team with every agent in the Red Zone — preserved exactly
+    // (emergency blast to the whole roster; never falls through to the broker).
+    return { mode: "RED_ZONE_BLAST" };
+  }
+
+  // Empty roster — solo tenant. The broker IS the routing target (KAN-19).
+  const broker = brokerAsImplicitAgent(teamMeta);
+  if (broker) return { mode: "SOLO_BROKER", selected: broker };
+
+  return { mode: "UNROUTABLE", reason: "EMPTY_ROSTER_NO_BROKER_CONTACT" };
+}
+
+/** Claim/steal URL builder — byte-identical to the historical inline strings. */
+export function claimUrlFor(token, { steal = false } = {}) {
+  return `https://app.appointmentturn.com/claim?token=${encodeURIComponent(token)}${steal ? "&steal=1" : ""}`;
+}
+
+/**
+ * Claim-notification SMS body (AC 3: lead details + takeover/claim path).
+ * Byte-identical to the historical inline body for roster agents; the solo
+ * broker gets the same contract.
+ */
+export function buildClaimSms(lead, claimUrl) {
+  const leadName = lead?.name ?? "New lead";
+  const property = lead?.property_address ?? "a property";
+  return [
+    `🔔 Hot lead: ${leadName} is interested in ${property}.`,
+    `Tap to claim (3 min window): ${claimUrl}`,
+  ].join(" ");
+}

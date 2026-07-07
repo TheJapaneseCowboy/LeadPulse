@@ -17,6 +17,14 @@
  * FIX 3: Agent phone_number field was referenced as selected.phone_number
  *         but the DynamoDB agent record uses phone_number as the attribute
  *         name. Added guard to log and skip if missing rather than throw.
+ *
+ * KAN-19: Solo-tenant handoff. Provisioning seeds no AGENT# roster rows for a
+ *         solo tenant, so the empty pool fell into the red-zone blast and
+ *         "notified" zero agents — qualified leads silently died. The handoff
+ *         decision now lives in ./handoff.mjs (pure, tested): an EMPTY roster
+ *         routes to the broker on TEAM METADATA (broker_phone) as the implicit
+ *         sole active agent, with the same claim JWT + SMS + 3-min escalation
+ *         contract. Multi-agent behavior is unchanged.
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -26,6 +34,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import twilio from "twilio";                               // FIX 1 — import Twilio
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
+import { selectHandoff, buildClaimSms, claimUrlFor } from "./handoff.mjs"; // KAN-19 handoff decision (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -78,17 +87,22 @@ export const handler = async (event) => {
     ExpressionAttributeValues: { ":pk": `TEAM#${teamId}`, ":sk": "AGENT#" },
   }));
 
-  const eligible = (agentsRes.Items ?? []).filter(a =>
-    a.status === "ACTIVE" && (a.lpp_score ?? 5.0) >= 4.0
-  );
-
   const queueRes = await ddb.send(new GetCommand({
     TableName: process.env.TABLE_NAME,
     Key: { PK: `TEAM#${teamId}`, SK: "QUEUE#ROUND_ROBIN" },
   }));
-  const pointer = (queueRes.Item?.pointer ?? 0) % Math.max(eligible.length, 1);
 
-  if (eligible.length === 0) {
+  // KAN-19 — pure handoff decision (tested in tests/handoff.test.mjs):
+  // ROUND_ROBIN / RED_ZONE_BLAST are the unchanged multi-agent paths;
+  // SOLO_BROKER (empty roster → broker on METADATA is the implicit sole
+  // active agent) and UNROUTABLE (empty roster, no broker contact) are new.
+  const decision = selectHandoff({
+    agents:   agentsRes.Items ?? [],
+    teamMeta: teamRes.Item,
+    pointer:  queueRes.Item?.pointer ?? 0,
+  });
+
+  if (decision.mode === "RED_ZONE_BLAST") {
     // Failover: all agents in Red Zone — blast all agents (never drop a lead).
     console.log(JSON.stringify({ level: "WARN", event: "ALL_AGENTS_RED_ZONE", teamId, ts: Date.now() }));
 
@@ -97,8 +111,31 @@ export const handler = async (event) => {
     return { ok: true, failover: true };
   }
 
-  const selected    = eligible[pointer];
-  const newPointer  = (pointer + 1) % eligible.length;
+  if (decision.mode === "UNROUTABLE") {
+    // KAN-19: previously an empty roster fell into the red-zone blast and
+    // "notified" zero agents — the lead silently died. Fail loudly instead:
+    // the ai Lambda invokes us async (InvocationType: Event), so a throw
+    // triggers Lambda's built-in retries and leaves an ERROR for alarms.
+    console.log(JSON.stringify({ level: "ERROR", event: "HANDOFF_UNROUTABLE", teamId, leadId, reason: decision.reason, ts: Date.now() }));
+    throw new Error("Handoff unroutable — empty roster and no broker contact on METADATA");
+  }
+
+  if (decision.mode === "SOLO_BROKER") {
+    // KAN-19: solo tenant — dispatch to the broker exactly like a roster
+    // agent (claim JWT + SMS with lead details + 3-min escalation timer).
+    // No round-robin pointer to advance for a pool of one implicit agent.
+    await dispatchClaim({
+      teamId, leadId, lead,
+      team:     teamRes.Item,
+      selected: decision.selected,
+      logEvent: "SOLO_BROKER_DISPATCHED",
+    });
+    return { ok: true, dispatched: decision.selected.SK, solo: true };
+  }
+
+  // ROUND_ROBIN — unchanged multi-agent path.
+  const selected   = decision.selected;
+  const newPointer = decision.newPointer;
 
   // Atomic pointer update.
   await ddb.send(new TransactWriteCommand({
@@ -112,9 +149,24 @@ export const handler = async (event) => {
     }],
   }));
 
+  await dispatchClaim({
+    teamId, leadId, lead,
+    team:     teamRes.Item,
+    selected,
+    logEvent: "AGENT_DISPATCHED",
+  });
+
+  return { ok: true, dispatched: selected.SK };
+};
+
+// Sign the one-time claim JWT, send the claim SMS, log, set the 3-minute
+// escalation timer. Shared by the multi-agent round-robin path and the KAN-19
+// solo-broker path — both use the SAME claim contract, so escalation and the
+// dashboard claim endpoint verify the token identically.
+async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent }) {
   const secrets = await getSecrets();
 
-  // Sign one-time claim JWT (3-min expiry). leadId is the canonical id from above.
+  // Sign one-time claim JWT (3-min expiry). leadId is the canonical id.
   const agentId    = selected.SK.replace("AGENT#", "");
   const claimToken = signClaimToken(
     { lead_id: leadId, team_id: teamId, agent_id: agentId, exp: Math.floor(Date.now() / 1000) + 180 },
@@ -127,14 +179,8 @@ export const handler = async (event) => {
     // FIX 3 — guard missing phone_number gracefully instead of throwing
     console.log(JSON.stringify({ level: "WARN", event: "AGENT_NO_PHONE", teamId, agentSK: selected.SK, ts: Date.now() }));
   } else {
-    const claimUrl  = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(claimToken)}`;
-    const leadName  = lead.name ?? "New lead";
-    const property  = lead.property_address ?? "a property";
-
-    const smsBody = [
-      `🔔 Hot lead: ${leadName} is interested in ${property}.`,
-      `Tap to claim (3 min window): ${claimUrl}`,
-    ].join(" ");
+    // AC 3 (KAN-19): notification carries lead details + takeover/claim path.
+    const smsBody = buildClaimSms(lead, claimUrlFor(claimToken));
 
     const client = twilio(
       secrets.twilio.apiKeySid,
@@ -143,12 +189,12 @@ export const handler = async (event) => {
     );
     await client.messages.create({
       body: smsBody,
-      from: teamRes.Item.twilio_number,   // FIX 2 — use team's Twilio number
+      from: team.twilio_number,   // FIX 2 — use team's Twilio number
       to:   agentPhone,
     });
   }
 
-  console.log(JSON.stringify({ level: "INFO", event: "AGENT_DISPATCHED", teamId, agentSK: selected.SK, leadId, ts: Date.now() }));
+  console.log(JSON.stringify({ level: "INFO", event: logEvent, teamId, agentSK: selected.SK, leadId, ts: Date.now() }));
 
   // Set 3-minute escalation timer (DelaySeconds=180).
   await sqs.send(new SendMessageCommand({
@@ -156,9 +202,7 @@ export const handler = async (event) => {
     MessageBody:  JSON.stringify({ teamId, leadId, agentId, lead, claimToken }),
     DelaySeconds: 180,
   }));
-
-  return { ok: true, dispatched: selected.SK };
-};
+}
 
 // Emergency blast to ALL agents when entire pool is in Red Zone
 async function blastAllAgents(agents, teamId, lead, team, leadId) {
