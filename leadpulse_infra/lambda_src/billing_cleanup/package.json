@@ -1,0 +1,9 @@
+{
+  "name": "billing_cleanup",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Guaranteed Stripe subscription cancellation (retry consumer).",
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.600.0"
+  }
+}

@@ -372,6 +372,13 @@ resource "aws_iam_role_policy" "dashboard" {
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = aws_kms_key.main.arn
       },
+      {
+        # Account delete: durable Stripe-cancellation intent (billing_cleanup.tf).
+        Sid      = "BillingCleanupEnqueue"
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.billing_cleanup.arn
+      },
     ]
   })
 }

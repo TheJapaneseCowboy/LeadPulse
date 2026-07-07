@@ -27,6 +27,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
 import { S3Client, ListObjectsV2Command, GetObjectCommand, ListObjectVersionsCommand, DeleteObjectsCommand } from "@aws-sdk/client-s3"; // KAN-69 — Archive view + purge sweep
+import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs"; // durable Stripe-cancel intent (account delete)
 import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3DeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 
@@ -34,6 +35,7 @@ const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
 const cognito = new CognitoIdentityProviderClient({});
 const s3      = new S3Client({});               // KAN-69 — archive bucket (prefix scoped by JWT teamId in code)
+const sqsBilling = new SQSClient({});           // durable Stripe-cancellation intents (account delete)
 
 // 5-minute JWT secret cache
 let _jwtSecret = null, _jwtExp = 0;
@@ -333,6 +335,26 @@ export const handler = async (event) => {
         subId = meta.Item?.stripe_subscription_id ?? null;
       } catch (e) { /* non-fatal */ }
 
+      // 0) DURABLE cancellation intent, enqueued BEFORE any destructive step.
+      // The billing_cleanup consumer retries until Stripe confirms, so billing
+      // stops even if this Lambda dies mid-purge or the immediate cancel below
+      // fails. Message shape must match billing_cleanup/stripe_cancel.mjs parseIntent.
+      if (subId) {
+        try {
+          await sqsBilling.send(new SendMessageCommand({
+            QueueUrl: process.env.BILLING_CLEANUP_QUEUE_URL,
+            MessageBody: JSON.stringify({
+              kind: "stripe_subscription_cancel",
+              team_id: teamId,
+              subscription_id: subId,
+              requested_at: new Date().toISOString(),
+            }),
+          }));
+        } catch (e) {
+          console.log(JSON.stringify({ level: "ERROR", event: "BILLING_CLEANUP_ENQUEUE_FAILED", teamId, subId, error: e.message, ts: Date.now() }));
+        }
+      }
+
       // 1) Purge every partition that belongs to this team (helpers are unit-tested).
       let deleted = 0;
       for (const pk of teamPartitions(teamId)) {
@@ -382,18 +404,30 @@ export const handler = async (event) => {
         console.log(JSON.stringify({ level: "INFO", event: "ACCOUNT_ARCHIVE_PURGED", teamId, objects: archiveDeleted, ts: Date.now() }));
       }
 
-      // 2) Cancel the Stripe subscription so billing stops (best-effort).
+      // 2) Cancel the Stripe subscription so billing stops (best-effort, but
+      // FAILURES MUST BE VISIBLE — a silent miss keeps charging the customer).
       if (subId) {
         try {
           const stripeKey = JSON.parse(
             (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE }))).SecretString
           ).secret_key;
-          await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subId)}`, {
+          const resp = await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subId)}`, {
             method: "DELETE", headers: { Authorization: `Bearer ${stripeKey}` },
           });
+          if (!resp.ok) {
+            const detail = await resp.text().catch(() => "");
+            // 401 = wrong API key (account mismatch); 404 = sub not in this account.
+            console.log(JSON.stringify({ level: "ERROR", event: "ACCOUNT_DELETE_STRIPE_FAILED", teamId, subId, status: resp.status, detail: detail.slice(0, 300), ts: Date.now() }));
+          } else {
+            console.log(JSON.stringify({ level: "INFO", event: "ACCOUNT_DELETE_STRIPE_CANCELED", teamId, subId, ts: Date.now() }));
+          }
         } catch (e) {
-          console.log(JSON.stringify({ level: "WARN", event: "ACCOUNT_DELETE_STRIPE_FAILED", teamId, error: e.message, ts: Date.now() }));
+          console.log(JSON.stringify({ level: "ERROR", event: "ACCOUNT_DELETE_STRIPE_FAILED", teamId, subId, error: e.message, ts: Date.now() }));
         }
+      } else {
+        // No stripe_subscription_id on METADATA — provisioning never recorded it
+        // (typically: webhook misconfigured at signup time). Cancel manually in Stripe.
+        console.log(JSON.stringify({ level: "WARN", event: "ACCOUNT_DELETE_NO_SUBSCRIPTION_ID", teamId, ts: Date.now() }));
       }
 
       // 3) Delete the Cognito login (broker pool; username == email).

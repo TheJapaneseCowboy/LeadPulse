@@ -7,7 +7,7 @@ locals {
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
-    dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request.", env = { ARCHIVE_BUCKET = aws_s3_bucket.lead_archive.bucket } }
+    dashboard         = { role = aws_iam_role.dashboard.arn, timeout = 30, memory = 256, description = "JWT-protected API. Assumes tenant-scoped role per request.", env = { ARCHIVE_BUCKET = aws_s3_bucket.lead_archive.bucket, BILLING_CLEANUP_QUEUE_URL = aws_sqs_queue.billing_cleanup.url } }
     stripe_webhook    = { role = aws_iam_role.stripe_webhook.arn, timeout = 15, memory = 256, description = "Stripe webhook: updates subscription_status in DynamoDB.", env = { FUNCTION_PREFIX = local.prefix } }
     nurture           = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
@@ -36,6 +36,9 @@ locals {
 
     # KAN-69 — DynamoDB stream → S3 lead archive (permanence behind the 180-day hot window).
     archiver = { role = aws_iam_role.archiver.arn, timeout = 60, memory = 256, description = "Archives LEAD/CONV/OPTOUT stream events to the S3 lead archive (KAN-69).", env = { ARCHIVE_BUCKET = aws_s3_bucket.lead_archive.bucket } }
+
+    # Guaranteed Stripe cancellation on account delete (retry consumer + DLQ).
+    billing_cleanup = { role = aws_iam_role.billing_cleanup.arn, timeout = 30, memory = 128, description = "Retries Stripe subscription cancellation from the billing-cleanup queue until confirmed." }
   }
 
 
