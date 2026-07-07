@@ -5,8 +5,15 @@
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import Stripe from "stripe";
 import { randomUUID } from "crypto";                          // FIX 1 — import UUID generator
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";    // KAN-70 — founder slots
+import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import {                                                      // KAN-70 — pure/tested
+  MAX_FOUNDERS, COUNTER_KEY, verifyFounderToken, normalizeEmail,
+  founderRecordKey, grantRecordKey, reservationKey, reservationItem,
+} from "./founders.mjs";
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
+const ddb      = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
 let stripeClient;
 let appConfig;
@@ -42,6 +49,77 @@ const PLAN_MAX_AGENTS = {
   brokerage: 50,
 };
 
+// ── KAN-70: founder eligibility ───────────────────────────────────────────────
+// Decides server-side whether this checkout gets the lifetime coupon.
+// Returns { eligible: false } or { eligible: true, email, grantType, reserved }.
+// Order: consumed-founder re-apply → manual grant → waitlist token + slot reserve.
+// Fail-closed on any error: a broken founder path must never block a full-price sale.
+let _jwtKey = null;
+async function getJwtKey() {
+  if (_jwtKey) return _jwtKey;
+  const r = await smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_JWT }));
+  _jwtKey = JSON.parse(r.SecretString).private_key;
+  return _jwtKey;
+}
+
+async function founderEligibility({ founderToken, userEmail }, log) {
+  const TABLE = process.env.TABLE_NAME;
+  // Candidate email: signed token wins; plain body email is acceptable ONLY
+  // because the session locks customer_email to it — a forged email produces a
+  // checkout payable only under the real founder's email (non-transferable).
+  let email = null, viaToken = false;
+  if (founderToken) {
+    const v = verifyFounderToken(founderToken, await getJwtKey());
+    if (v) { email = v.email; viaToken = true; }
+    else log("WARN", "FOUNDER_TOKEN_INVALID", {});
+  }
+  if (!email) email = normalizeEmail(userEmail);
+  if (!email) return { eligible: false };
+
+  // 1) Already a founder (canceled + resubscribing): lifetime survives.
+  const prior = await ddb.send(new GetCommand({ TableName: TABLE, Key: founderRecordKey(email) }));
+  if (prior.Item) return { eligible: true, email, grantType: prior.Item.founder_grant ?? "waitlist_first50", reapply: true };
+
+  // 2) Manual grant — bypasses the 50-slot counter entirely.
+  const grant = await ddb.send(new GetCommand({ TableName: TABLE, Key: grantRecordKey(email) }));
+  if (grant.Item) return { eligible: true, email, grantType: "manual" };
+
+  // 3) Waitlist first-50: requires the signed token, then a race-safe reserve.
+  if (!viaToken) return { eligible: false };
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: COUNTER_KEY,
+      UpdateExpression: "ADD slots_taken :one",
+      ConditionExpression: "attribute_not_exists(slots_taken) OR slots_taken < :max",
+      ExpressionAttributeValues: { ":one": 1, ":max": MAX_FOUNDERS },
+    }));
+  } catch (err) {
+    if (err.name === "ConditionalCheckFailedException") {
+      log("INFO", "FOUNDER_SLOTS_FULL", { email });
+      return { eligible: false };
+    }
+    throw err;
+  }
+  // Reservation record. If one already exists (re-click while a session is
+  // open), undo our increment — that email's slot is already counted.
+  try {
+    await ddb.send(new PutCommand({
+      TableName: TABLE,
+      Item: reservationItem(email),
+      ConditionExpression: "attribute_not_exists(PK)",
+    }));
+  } catch (err) {
+    if (err.name !== "ConditionalCheckFailedException") throw err;
+    await ddb.send(new UpdateCommand({
+      TableName: TABLE, Key: COUNTER_KEY,
+      UpdateExpression: "ADD slots_taken :minus",
+      ExpressionAttributeValues: { ":minus": -1 },
+    }));
+  }
+  return { eligible: true, email, grantType: "waitlist_first50", reserved: true };
+}
+
 export const handler = async (event) => {
   if (event.requestContext?.http?.method === "OPTIONS")
     return { statusCode: 200, body: "" };
@@ -64,10 +142,36 @@ export const handler = async (event) => {
     // FIX 1 — generate a stable team_id for this new customer
     const teamId = `TEAM-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 
+    // ── KAN-70: server-side founder discount decision ────────────────────────
+    // Fail-closed: any error in the founder path logs and falls back to full
+    // price — it must never block a sale.
+    const log = (level, ev, data) => console.log(JSON.stringify({ level, event: ev, ...data, ts: Date.now() }));
+    let founder = { eligible: false };
+    if (appConfig.COUPON_FOUNDER) {
+      try {
+        founder = await founderEligibility(
+          { founderToken: body.founder_token, userEmail: user_email }, log);
+      } catch (err) {
+        log("ERROR", "FOUNDER_ELIGIBILITY_FAILED", { error: err.message });
+        founder = { eligible: false };
+      }
+    } else if (body.founder_token) {
+      log("ERROR", "FOUNDER_COUPON_NOT_CONFIGURED", {});
+    }
+
     const session = await stripeClient.checkout.sessions.create({
       payment_method_types: ["card"],
       line_items: [{ price: priceId, quantity: 1 }],
       mode: "subscription",
+
+      // KAN-70: founder sessions get the forever coupon, are locked to the
+      // recipient's email (non-transferable), and expire in 60 min so an
+      // abandoned checkout frees its reserved slot quickly.
+      ...(founder.eligible ? {
+        discounts:      [{ coupon: appConfig.COUPON_FOUNDER }],
+        customer_email: founder.email,
+        expires_at:     Math.floor(Date.now() / 1000) + 3_600,
+      } : {}),
       // Env-correct redirects. prod injects NO base-url envs (lambda.tf), so the
       // ?? fallbacks resolve to the exact original prod literals → prod byte-identical.
       // dev gets APP_BASE_URL / MARKETING_BASE_URL pointing at app.dev / dev hosts.
@@ -78,6 +182,11 @@ export const handler = async (event) => {
       metadata: {
         team_id: teamId,
         plan,
+        // KAN-70: lets stripe_webhook consume/release the slot + stamp the team.
+        ...(founder.eligible ? {
+          founder_email: founder.email,
+          founder_grant: founder.grantType,
+        } : {}),
       },
 
       // FIX 3 — subscription_data.metadata: propagates to ALL future subscription
@@ -92,10 +201,23 @@ export const handler = async (event) => {
       },
     });
 
+    // KAN-70: bind the reservation to THIS session so a later
+    // checkout.session.expired event only releases its own reservation
+    // (a re-click that opened a newer session overwrites session_id).
+    if (founder.eligible && founder.reserved) {
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: reservationKey(founder.email),
+        UpdateExpression: "SET session_id = :s",
+        ExpressionAttributeValues: { ":s": session.id },
+      })).catch((e) => log("WARN", "FOUNDER_RESERVATION_BIND_FAILED", { error: e.message }));
+      log("INFO", "FOUNDER_RESERVED", { email: founder.email, session: session.id });
+    }
+
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: session.url }),
+      body: JSON.stringify({ url: session.url, founder: founder.eligible === true }),
     };
 
   } catch (err) {

@@ -18,7 +18,10 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, UpdateCommand, PutCommand, GetCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
+import {                          // KAN-70 — founders (local copy; drift-guarded in tests)
+  COUNTER_KEY, reservationKey, founderRecord, founderRecordKey,
+} from "./founders.mjs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import {
@@ -231,6 +234,88 @@ async function createBrokerUser(teamId, email, name) {
   }
 }
 
+// ── KAN-70: founder slot consume / release ───────────────────────────────────
+// Consume on checkout.session.completed: reservation → permanent founder record
+// + founder fields stamped on TEAM METADATA. NON-FATAL: a failure here logs
+// ERROR but never blocks provisioning (the customer paid).
+async function consumeFounderSlot(session, teamId) {
+  const email = session.metadata?.founder_email;
+  const grantType = session.metadata?.founder_grant;
+  if (!email || !grantType) return;
+  const now = Date.now();
+  try {
+    // Permanent record, idempotent under webhook retries: first write wins.
+    // founder_number = monotonic consumed counter (registration order).
+    let founderNumber = null;
+    try {
+      const r = await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: COUNTER_KEY,
+        UpdateExpression: "ADD consumed :one",
+        ExpressionAttributeValues: { ":one": 1 },
+        ReturnValues: "UPDATED_NEW",
+      }));
+      founderNumber = r.Attributes?.consumed ?? null;
+      await ddb.send(new PutCommand({
+        TableName: process.env.TABLE_NAME,
+        Item: founderRecord(email, founderNumber, grantType),
+        ConditionExpression: "attribute_not_exists(PK)",
+      }));
+    } catch (err) {
+      if (err.name !== "ConditionalCheckFailedException") throw err;
+      // Retry or resubscribe of an existing founder: reuse the original number,
+      // and undo the counter bump we just made.
+      await ddb.send(new UpdateCommand({
+        TableName: process.env.TABLE_NAME, Key: COUNTER_KEY,
+        UpdateExpression: "ADD consumed :minus", ExpressionAttributeValues: { ":minus": -1 },
+      }));
+      const prior = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: founderRecordKey(email) }));
+      founderNumber = prior.Item?.founder_number ?? null;
+    }
+
+    // Waitlist path: clear the in-flight reservation (slot stays counted in
+    // slots_taken forever — that IS the consumption).
+    if (grantType === "waitlist_first50") {
+      await ddb.send(new DeleteCommand({
+        TableName: process.env.TABLE_NAME, Key: reservationKey(email),
+      })).catch(() => {});
+    }
+
+    // Stamp the team (provisionNewTenant has already written METADATA).
+    await ddb.send(new UpdateCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+      UpdateExpression: "SET founder = :t, founder_number = :n, founder_grant = :g, updated_at = :u",
+      ExpressionAttributeValues: { ":t": true, ":n": founderNumber, ":g": grantType, ":u": now },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "FOUNDER_CONSUMED", teamId, email, founderNumber, grantType, ts: now }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "FOUNDER_CONSUME_FAILED", teamId, email, error: err.message, ts: now }));
+  }
+}
+
+// Release on checkout.session.expired: only the session that owns the
+// reservation may release it (re-clicks rebind session_id to a newer session).
+async function releaseFounderSlot(session) {
+  const email = session.metadata?.founder_email;
+  if (!email || session.metadata?.founder_grant !== "waitlist_first50") return;
+  try {
+    const res = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: reservationKey(email) }));
+    if (!res.Item || res.Item.session_id !== session.id) return; // superseded or already consumed
+    await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: reservationKey(email) }));
+    await ddb.send(new UpdateCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: COUNTER_KEY,
+      UpdateExpression: "ADD slots_taken :minus",
+      ConditionExpression: "slots_taken > :zero",
+      ExpressionAttributeValues: { ":minus": -1, ":zero": 0 },
+    }));
+    console.log(JSON.stringify({ level: "INFO", event: "FOUNDER_RESERVATION_RELEASED", email, session: session.id, ts: Date.now() }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "ERROR", event: "FOUNDER_RELEASE_FAILED", email, error: err.message, ts: Date.now() }));
+  }
+}
+
 // ── PROVISION: Write tenant records on checkout.session.completed ────────────
 async function provisionNewTenant(session) {
   const now  = Date.now();
@@ -327,12 +412,21 @@ export const handler = async (event) => {
         console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
       }
 
+      // KAN-70: consume the founder slot + stamp the team (non-fatal).
+      await consumeFounderSlot(session, teamId);
+
       // Welcome + register-link email (non-fatal) — lets a paid-but-abandoned
       // customer finish onboarding via a signed resume link.
       await sendWelcomeEmail(teamId, session.customer_details?.email, session.customer_details?.name);
 
       // P2-2: removed dead `triggerFubOnboardingEmail(...)` call that threw here.
       return { statusCode: 200, body: 'provisioned' };
+    }
+
+    // ── KAN-70: abandoned founder checkout → release the reserved slot ──────
+    if (stripeEvent.type === 'checkout.session.expired') {
+      await releaseFounderSlot(stripeEvent.data.object);
+      return { statusCode: 200, body: "released" };
     }
 
     // ── Subscription lifecycle events ────────────────────────────────────────

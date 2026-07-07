@@ -6,15 +6,29 @@
   var API_BASE = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
   var APP_BASE = IS_DEV ? "https://app.dev.appointmentturn.com" : "https://app.appointmentturn.com";
 
+  // ---- KAN-70: founders token ----
+  // Waitlist emails link to /pricing?ft=<signed token>. Capture it so it
+  // survives navigation until the subscribe click; the SERVER decides
+  // eligibility — this token is opaque to the browser and useless if forged.
+  try {
+    var ft = new URLSearchParams(location.search).get("ft");
+    if (ft) sessionStorage.setItem("at_founder_token", ft);
+  } catch (e) { /* sessionStorage unavailable → full-price checkout still works */ }
+
   // ---- Secure Stripe checkout: browser only sends a plan name ----
   async function startCheckout(plan, btn) {
     var original;
     if (btn) { original = btn.textContent; btn.disabled = true; btn.textContent = "Starting…"; }
     try {
+      var payload = { plan: plan };
+      try {
+        var tok = sessionStorage.getItem("at_founder_token");
+        if (tok) payload.founder_token = tok;
+      } catch (e) { /* ignore */ }
       var res = await fetch(API_BASE + "/v1/checkout/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan: plan }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error("checkout unavailable");
       var data = await res.json();

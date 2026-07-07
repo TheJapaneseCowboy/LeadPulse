@@ -414,8 +414,28 @@ resource "aws_iam_role_policy" "checkout" {
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
           # Env-scoped: prod → leadpulse/stripe/prices-* (zero-diff); dev → leadpulse/dev/stripe/prices-*
-          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:${local.secret_ns}/stripe/prices-*"
+          "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:${local.secret_ns}/stripe/prices-*",
+          aws_secretsmanager_secret.jwt_signing.arn, # KAN-70: verifies founder tokens
         ]
+      },
+      {
+        # KAN-70: founder slot accounting — strictly limited to the SYS# founder
+        # partitions via LeadingKeys; this role can never touch tenant data.
+        Sid      = "FounderSlots"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = local.table_arn
+        Condition = {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["SYS#FOUNDERS", "SYS#FOUNDER#*", "SYS#FOUNDER_GRANT#*"]
+          }
+        }
+      },
+      {
+        Sid      = "FounderKms"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:DescribeKey"]
+        Resource = aws_kms_key.main.arn
       },
       {
         Sid    = "AllowCloudWatchLogsAccess"
@@ -485,7 +505,9 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         Effect = "Allow"
         Action = [
           "dynamodb:PutItem",
-          "dynamodb:UpdateItem"
+          "dynamodb:UpdateItem",
+          "dynamodb:GetItem",    # KAN-70: read founder reservation / prior record
+          "dynamodb:DeleteItem", # KAN-70: clear reservation on consume/release
         ]
         Resource = local.table_arn
       },
