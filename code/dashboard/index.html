@@ -198,10 +198,14 @@
         <a class="btn btn-ghost" href="mailto:support@appointmentturn.com">Contact setup</a>
       </div>
 
+      <!-- KAN-72: real Google Calendar connect (replaced the dead third-party placeholder) -->
       <div class="card">
-        <h3>Calendar <span class="chip pending">Setup</span></h3>
-        <p>Connect Cal.com so the AI books showings directly onto your calendar.</p>
-        <a class="btn btn-ghost" href="mailto:support@appointmentturn.com">Contact setup</a>
+        <h3>Google Calendar
+          <span class="chip pending" id="gcal-chip">Not connected</span>
+        </h3>
+        <p>Connect your Google Calendar so the AI only offers times you're actually free and books showings straight onto it.</p>
+        <button class="btn btn-primary" id="gcal-action" type="button">Connect</button>
+        <p id="gcal-msg" class="hidden" role="status" aria-live="polite" style="margin-top:10px;font-size:12.5px;color:#a9adb8"></p>
       </div>
     </div>
 
@@ -260,6 +264,52 @@
   document.getElementById('yr').textContent = new Date().getFullYear();
   // FUB connect is a plain href hardcoded to prod in markup — repoint per env.
   (function () { var f = document.getElementById('fub-action'); if (f) f.href = API_BASE + "/v1/crm/fub/oauth/start"; })();
+
+  // ── KAN-72: Google Calendar connect ─────────────────────────────────────────
+  // Start: authenticated POST → { authorize_url } → redirect to Google.
+  // Return: the OAuth callback 302s here with ?gcal_connected=1 or ?gcal_error=<code>.
+  // Chip state persists per-browser (localStorage); the backend is the source
+  // of truth for actual booking behavior (no status read-endpoint yet).
+  (function () {
+    var chip = document.getElementById('gcal-chip');
+    var btn  = document.getElementById('gcal-action');
+    var msg  = document.getElementById('gcal-msg');
+    if (!btn || !chip || !msg) return;
+
+    function setConnected() {
+      chip.className = 'chip connected';
+      chip.textContent = 'Connected';
+      btn.textContent = 'Reconnect';
+    }
+    function say(text) { msg.textContent = text; msg.classList.remove('hidden'); }
+
+    var qs = new URLSearchParams(location.search);
+    if (qs.get('gcal_connected') === '1') {
+      try { localStorage.setItem('at_gcal_connected', '1'); } catch (e) {}
+      setConnected();
+      say('Google Calendar connected — the AI now offers times around your real availability.');
+    } else if (qs.get('gcal_error')) {
+      say('Calendar connection failed (' + qs.get('gcal_error') + '). Please try again.');
+    } else {
+      try { if (localStorage.getItem('at_gcal_connected') === '1') setConnected(); } catch (e) {}
+    }
+
+    btn.addEventListener('click', async function () {
+      btn.disabled = true; var original = btn.textContent; btn.textContent = 'Starting…';
+      try {
+        var res = await fetch(API_BASE + '/v1/calendar/google/oauth/start', {
+          method: 'POST', credentials: 'include'
+        });
+        if (!res.ok) throw new Error('http ' + res.status);
+        var data = await res.json();
+        if (!data.authorize_url) throw new Error('no authorize_url');
+        window.location.href = data.authorize_url;
+      } catch (e) {
+        btn.disabled = false; btn.textContent = original;
+        say('Could not start the Google connection — try again or contact support@appointmentturn.com.');
+      }
+    });
+  })();
 
   const gate    = document.getElementById('gate');
   const gateMsg = document.getElementById('gate-msg');

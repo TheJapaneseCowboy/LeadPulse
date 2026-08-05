@@ -97,10 +97,18 @@ resource "null_resource" "install_dependencies" {
     # Unset → defaults to the historical flat path, so every existing function
     # resolves byte-identically and produces ZERO plan diff.
     package_json = filesha1("${path.module}/${try(each.value.src, "lambda_src/${each.key}")}/package.json")
+
+    # ALWAYS run. The sha-only trigger shipped dependency-less zips: on a fresh
+    # clone with an unchanged package.json, Terraform skipped npm install and
+    # archive_file zipped source without node_modules — every lambda importing
+    # a non-runtime package (stripe, twilio) crashed at import
+    # (ERR_MODULE_NOT_FOUND, seen on dev checkout 2026-08-05). npm install is
+    # idempotent and near-instant when node_modules is already current.
+    always = timestamp()
   }
 
   provisioner "local-exec" {
-    command = "cd ${path.module}/${try(each.value.src, "lambda_src/${each.key}")} && npm install --production"
+    command = "cd ${path.module}/${try(each.value.src, "lambda_src/${each.key}")} && npm install --omit=dev --no-audit --no-fund"
   }
 }
 
