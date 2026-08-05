@@ -71,9 +71,11 @@ resource "aws_cognito_identity_provider" "google" {
     username       = "sub"
   }
 
-  lifecycle {
-    ignore_changes = [provider_details]
-  }
+  # NOTE: an earlier `ignore_changes = [provider_details]` lifecycle block here
+  # silently decoupled this resource from the leadpulse[/env]/google/oauth
+  # secret — credential rotations updated the secret but NEVER reached Cognito
+  # (2026-08-05 dev incident). The secret is the source of truth; Terraform must
+  # converge on it. Do not re-add ignore_changes.
 }
 
 # ── Pre-sign-up linking Lambda: IAM ──────────────────────────────────────────
