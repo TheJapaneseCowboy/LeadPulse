@@ -55,7 +55,7 @@ test("keys are email-scoped and mutually distinct", () => {
   assert.deepEqual(grantRecordKey("a@b.co"), { PK: "SYS#FOUNDER_GRANT#a@b.co", SK: "GRANT" });
   assert.deepEqual(reservationKey("a@b.co"), { PK: "SYS#FOUNDERS", SK: "RES#a@b.co" });
   assert.deepEqual(COUNTER_KEY, { PK: "SYS#FOUNDERS", SK: "COUNTER" });
-  assert.equal(MAX_FOUNDERS, 50);
+  assert.equal(MAX_FOUNDERS, 100); // 100 public + 1 reserved manual grant = 101 founders
 });
 test("reservation carries a TTL backstop slightly beyond the Stripe session hour", () => {
   const r = reservationItem("a@b.co", NOW);

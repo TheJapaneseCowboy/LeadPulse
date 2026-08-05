@@ -1,7 +1,7 @@
 /**
  * Pure founders-program helpers (KAN-70) — node builtins only, unit-testable.
  *
- * First 50 REGISTRATIONS get a lifetime (Stripe duration:"forever") discount.
+ * First 100 public REGISTRATIONS (plus one reserved founder via manual grant) get a lifetime (Stripe duration:"forever") discount.
  * No shareable codes exist: eligibility is decided server-side and the Checkout
  * Session locks customer_email to the token's email, so forwarding a link is
  * useless. Slots are CONSUMED only on checkout.session.completed; a click only
@@ -22,7 +22,7 @@
  */
 import crypto from "node:crypto";
 
-export const MAX_FOUNDERS = 50;
+export const MAX_FOUNDERS = 100;
 export const COUNTER_KEY = { PK: "SYS#FOUNDERS", SK: "COUNTER" };
 export const RESERVATION_TTL_S = 3_900; // Stripe session 3600s + 5 min grace
 
