@@ -112,10 +112,19 @@ resource "aws_iam_role_policy" "ai" {
         Resource = [aws_sqs_queue.lead_queue.arn]
       },
       {
-        Sid      = "DynamoConvAndLead"
-        Effect   = "Allow"
-        Action   = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"]
+        Sid    = "DynamoConvAndLead"
+        Effect = "Allow"
+        # KAN-18: TransactWriteItems (APPT + slot-lock atomic booking, no double-book),
+        # DeleteItem (release slot lock on reschedule/cancel).
+        Action   = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
+      },
+      {
+        # KAN-18 (AC3): agent booking-notification email via SES.
+        Sid      = "SESAgentBookingEmail"
+        Effect   = "Allow"
+        Action   = "ses:SendEmail"
+        Resource = "arn:aws:ses:${local.region}:${local.account_id}:identity/*"
       },
       {
         Sid      = "SQSEscalation"

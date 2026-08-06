@@ -21,27 +21,32 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, PutCommand, GetCommand, UpdateCommand, DeleteCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // KAN-18: agent booking email
 import twilio from "twilio";
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 import { generateCandidateSlots, DURATIONS_MIN } from "./slots.mjs";   // local copy of calendar/availability/slots.mjs (per-dir zip; drift-guarded in tests)
 import {                                        // KAN-33 time negotiation (pure, tested)
-  DEFAULT_WORKING_HOURS, MIN_NOTICE_MS, chooseSchedulingAgent, buildSchedulingSection,
+  DEFAULT_WORKING_HOURS, MIN_NOTICE_MS, chooseSchedulingAgent, buildSchedulingSection, formatSlotLabel,
   parseSlotConfirmation, stripSlotConfirmation, validateConfirmedSlot,
   busyFromAppointments, buildFreeBusyBody, parseBusyIntervals,
   isGoogleTokenExpired, buildGoogleRefreshForm,
   hasBookingLink, stripBookingLinks, buildSlotFallbackText,
+  buildGoogleEventsUrl, buildGoogleEventUrl, buildSlotTakenText,   // KAN-18
 } from "./scheduling.mjs";
-import {                                        // KAN-32 appointment record + writer helpers (pure, tested)
+import {                                        // KAN-32/KAN-18 appointment record + writer helpers (pure, tested)
   buildAppointmentItem, buildConversionEvent, toCrmAppointment, APPT_PUT_CONDITION,
+  SLOT_LOCK_CONDITION, buildSlotLockItem, slotLockKey, findReschedulableAppointments,
+  buildCalendarEventBody, buildAgentBookingSms, buildAgentBookingEmail,
 } from "./appointment.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
 const lam = new LambdaClient({});
+const ses = new SESClient({});   // KAN-18: agent booking email
 
 let _sec = {}, _exp = 0;
 async function getSecrets() {
@@ -137,26 +142,32 @@ async function sendOrDefer(to, body, team, teamId) {
 // the calendar oauth lambda owns credential persistence.
 const GOOGLE_TOKEN_URL    = "https://oauth2.googleapis.com/token";
 const GOOGLE_FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy";
+
+// Acquire a usable Google access token for the agent: the stored one if still
+// valid, else a refresh_token grant. Returns null on any failure (no creds,
+// unrefreshable, missing client secret). Shared by freeBusy READ and event WRITE.
+async function getGoogleToken(agent) {
+  const creds = agent?.gcal_credentials;
+  if (!creds?.access_token) return null;
+  if (!isGoogleTokenExpired(creds, Math.floor(Date.now() / 1000))) return creds.access_token;
+  if (!creds.refresh_token) return null;
+  const g = JSON.parse((await sm.send(new GetSecretValueCommand({
+    SecretId: process.env.SECRET_CAL_GOOGLE || "leadpulse/calendar/google",
+  }))).SecretString || "{}");
+  if (!g.client_id || !g.client_secret) return null;
+  const r = await fetch(GOOGLE_TOKEN_URL, {
+    method:  "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body:    buildGoogleRefreshForm({ refreshToken: creds.refresh_token, clientId: g.client_id, clientSecret: g.client_secret }),
+  });
+  if (!r.ok) return null;
+  return (await r.json()).access_token ?? null;
+}
+
 async function fetchGoogleBusy(agent) {
   try {
-    const creds = agent?.gcal_credentials;
-    if (!creds?.access_token) return [];
-    let token = creds.access_token;
-    if (isGoogleTokenExpired(creds, Math.floor(Date.now() / 1000))) {
-      if (!creds.refresh_token) return [];
-      const g = JSON.parse((await sm.send(new GetSecretValueCommand({
-        SecretId: process.env.SECRET_CAL_GOOGLE || "leadpulse/calendar/google",
-      }))).SecretString || "{}");
-      if (!g.client_id || !g.client_secret) return [];
-      const r = await fetch(GOOGLE_TOKEN_URL, {
-        method:  "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-        body:    buildGoogleRefreshForm({ refreshToken: creds.refresh_token, clientId: g.client_id, clientSecret: g.client_secret }),
-      });
-      if (!r.ok) return [];
-      token = (await r.json()).access_token;
-      if (!token) return [];
-    }
+    const token = await getGoogleToken(agent);
+    if (!token) return [];
     const fb = await fetch(GOOGLE_FREEBUSY_URL, {
       method:  "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -166,6 +177,74 @@ async function fetchGoogleBusy(agent) {
     return parseBusyIntervals(await fb.json());
   } catch {
     return [];
+  }
+}
+
+// ── KAN-18 (AC2): create the confirmed appointment on the agent's Google
+// Calendar. BEST-EFFORT: returns the created event id (stored on the APPT row
+// for later reschedule/cancel) or null. A failure never blocks the booking —
+// the APPT row in DynamoDB is the source of truth; the calendar is a projection.
+async function insertGoogleEvent(agent, eventBody) {
+  try {
+    const token = await getGoogleToken(agent);
+    if (!token) return null;
+    const calId = agent?.gcal_calendar_id ?? "primary";
+    const r = await fetch(buildGoogleEventsUrl(calId), {
+      method:  "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body:    JSON.stringify(eventBody),
+    });
+    if (!r.ok) return null;
+    return (await r.json())?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// ── KAN-18 (AC4): remove the old event when a booking is rescheduled. Best-effort.
+async function deleteGoogleEvent(agent, eventId) {
+  if (!eventId) return;
+  try {
+    const token = await getGoogleToken(agent);
+    if (!token) return;
+    const calId = agent?.gcal_calendar_id ?? "primary";
+    await fetch(buildGoogleEventUrl(calId, eventId), {
+      method:  "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  } catch { /* best-effort */ }
+}
+
+// ── KAN-18 (AC3): notify the agent (SMS + email) that a booking landed. Both
+// channels best-effort; failures log and never block the lead flow.
+async function notifyAgentBooking({ team, agentPhone, agentEmail, apptItem, whenLabel, rescheduled = false, calendarAdded = false }) {
+  const teamId = team.team_id ?? apptItem.team_id;
+  if (agentPhone) {
+    try {
+      await sendTwilioSms(
+        agentPhone,
+        buildAgentBookingSms({ leadName: apptItem.lead_name, phone: apptItem.phone, whenLabel, propertyAddress: apptItem.property_address, rescheduled }),
+        team,
+      );
+    } catch (e) {
+      console.log(JSON.stringify({ level: "WARN", event: "AGENT_BOOKING_SMS_FAILED", teamId, error: e.message, ts: Date.now() }));
+    }
+  }
+  if (agentEmail) {
+    try {
+      const mail = buildAgentBookingEmail({ leadName: apptItem.lead_name, phone: apptItem.phone, whenLabel, propertyAddress: apptItem.property_address, rescheduled, calendarAdded });
+      const from = process.env.SES_FROM_ADDRESS || "no-reply@appointmentturn.com";
+      await ses.send(new SendEmailCommand({
+        Source:      `AppointmentTurn <${from}>`,
+        Destination: { ToAddresses: [agentEmail] },
+        Message: {
+          Subject: { Data: mail.subject },
+          Body:    { Text: { Data: mail.text }, Html: { Data: mail.html } },
+        },
+      }));
+    } catch (e) {
+      console.log(JSON.stringify({ level: "WARN", event: "AGENT_BOOKING_EMAIL_FAILED", teamId, error: e.message, ts: Date.now() }));
+    }
   }
 }
 
@@ -221,7 +300,7 @@ export const handler = async (event) => {
       // (existing APPT rows + Google freeBusy); the AI proposes from these and
       // never invents times. Best-effort: any failure degrades to "no slots"
       // (the prompt then gathers a preference) and never blocks the message.
-      let slots = [], schedTz = "America/New_York", schedAgent = null;
+      let slots = [], schedTz = "America/New_York", schedAgent = null, existingAppts = [];
       try {
         const [agentsRes, apptsRes] = await Promise.all([
           ddb.send(new QueryCommand({
@@ -235,9 +314,10 @@ export const handler = async (event) => {
             ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#APPT` },
           })),
         ]);
-        schedAgent = chooseSchedulingAgent(agentsRes.Items ?? []);
+        schedAgent    = chooseSchedulingAgent(agentsRes.Items ?? []);
+        existingAppts = apptsRes.Items ?? [];   // KAN-18: reused for reschedule detection
         schedTz    = schedAgent?.gcal_timezone ?? teamRes.Item.timezone ?? schedTz;
-        const busy = busyFromAppointments(apptsRes.Items ?? [])
+        const busy = busyFromAppointments(existingAppts)
           .concat(await fetchGoogleBusy(schedAgent));
         slots = generateCandidateSlots({
           workingHours: schedAgent?.working_hours ?? DEFAULT_WORKING_HOURS,
@@ -291,6 +371,64 @@ export const handler = async (event) => {
       if (filtered.ok && filtered.text && hasBookingLink(filtered.text)) {
         console.log(JSON.stringify({ level: "WARN", event: "AI_BOOKING_LINK_STRIPPED", teamId, ts: now }));
         filtered.text = stripBookingLinks(filtered.text) || buildSlotFallbackText(slots, schedTz);
+      }
+
+      // D-3: canonical lead_id (derive from phone for replies without lead_id).
+      const leadId = lead.lead_id ?? `LEAD#${lead.phone}`;
+
+      // ── KAN-18/32/33: resolve the booking BEFORE sending, so a slot taken by
+      // another lead between offer and confirmation is never confirmed to two
+      // people (AC1). The APPT + slot-lock write is a single transaction:
+      //   • APPT SK = <leadId>#<start> → idempotent per lead (SQS-retry safe)
+      //   • SLOT SK = <agentId>#<start> → unique per time → no double-book
+      let bookedAppointment = null;    // crm_sync `appointment` payload when newly booked
+      let apptItemBooked    = null;    // the written APPT item (for calendar + notify)
+      let bookingOutcome    = "none";  // none | booked | duplicate | slot_taken | rejected | error
+      const bookingAgentId  = schedAgent ? schedAgent.SK.replace("AGENT#", "") : "BROKER";
+      if (confirmation && filtered.ok) {
+        const check = validateConfirmedSlot(confirmation, { nowMs: now, slots });
+        if (!check.ok) {
+          bookingOutcome = "rejected";
+          console.log(JSON.stringify({ level: "WARN", event: "APPT_CONFIRM_REJECTED", teamId, reason: check.reason, ts: now }));
+        } else {
+          const apptItem = buildAppointmentItem({
+            teamId, leadId, phone: lead.phone, leadName: lead.name ?? null,
+            agentId: bookingAgentId, agentName: schedAgent?.name ?? teamRes.Item.agent_name ?? null,
+            startISO: check.startISO, endISO: check.endISO,
+            propertyAddress: lead.property_address ?? null, source: "ai_sms", nowMs: now,
+          });
+          const slotItem = buildSlotLockItem({ teamId, agentId: bookingAgentId, startISO: check.startISO, leadId, nowMs: now });
+          try {
+            await ddb.send(new TransactWriteCommand({ TransactItems: [
+              { Put: { TableName: process.env.TABLE_NAME, Item: apptItem, ConditionExpression: APPT_PUT_CONDITION } },
+              { Put: { TableName: process.env.TABLE_NAME, Item: slotItem, ConditionExpression: SLOT_LOCK_CONDITION } },
+            ] }));
+            bookingOutcome    = "booked";
+            apptItemBooked    = apptItem;
+            bookedAppointment = toCrmAppointment(apptItem, lead);
+            console.log(JSON.stringify(buildConversionEvent(apptItem, now)));   // conversion event fires once (KAN-32 AC3)
+          } catch (apptErr) {
+            const reasons = apptErr?.CancellationReasons ?? [];
+            const apptFailed = reasons[0]?.Code === "ConditionalCheckFailed";
+            const slotFailed = reasons[1]?.Code === "ConditionalCheckFailed";
+            if (apptFailed) {
+              bookingOutcome = "duplicate";   // same lead+time already booked → idempotent no-op
+              console.log(JSON.stringify({ level: "INFO", event: "APPT_DUPLICATE_SKIP", teamId, leadId, start: apptItem.start, ts: now }));
+            } else if (slotFailed) {
+              bookingOutcome = "slot_taken";  // another lead grabbed this time first (AC1)
+              console.log(JSON.stringify({ level: "WARN", event: "APPT_SLOT_TAKEN", teamId, leadId, start: apptItem.start, ts: now }));
+            } else {
+              bookingOutcome = "error";
+              console.log(JSON.stringify({ level: "ERROR", event: "APPT_WRITE_FAIL", teamId, error: apptErr.message, ts: now }));
+            }
+          }
+        }
+      }
+
+      // AC1: never confirm to the lead a slot someone else just took — swap the
+      // outbound text for an apology + fresh options instead.
+      if (bookingOutcome === "slot_taken") {
+        filtered.text = buildSlotTakenText(slots, schedTz);
       }
 
       if (!filtered.ok) {
@@ -347,46 +485,71 @@ export const handler = async (event) => {
         },
       }));
 
-      // D-3: canonical lead_id. New-lead messages carry lead.lead_id; replies
-      // don't, so derive it deterministically from the phone (the formula ingest used).
-      const leadId = lead.lead_id ?? `LEAD#${lead.phone}`;
+      // ── KAN-18: post-booking side effects (calendar, reschedule, notify) ──
+      // All best-effort — the APPT row already committed in the transaction above;
+      // these project it onto the agent's calendar and alert both parties without
+      // blocking the lead flow or the SQS record.
+      if (bookingOutcome === "booked" && apptItemBooked) {
+        const whenLabel = formatSlotLabel(Date.parse(apptItemBooked.start), schedTz);
 
-      // ── KAN-32: confirmed slot → idempotent APPT write + conversion event ──
-      // PK is TEAM#<id>#APPT (the partition dashboard GET /v1/metrics already
-      // counts); SK is deterministic per lead+time, so the conditional put
-      // makes the writer idempotent and the conversion event fires exactly
-      // once per booking. Failures are loud but non-fatal: failing the batch
-      // item would replay the Claude call and double-text the lead.
-      let bookedAppointment = null;   // crm_sync `appointment` payload when newly booked
-      if (confirmation) {
-        const check = validateConfirmedSlot(confirmation, { nowMs: now, slots });
-        if (!check.ok) {
-          console.log(JSON.stringify({ level: "WARN", event: "APPT_CONFIRM_REJECTED", teamId, reason: check.reason, ts: now }));
-        } else {
-          const apptItem = buildAppointmentItem({
-            teamId, leadId, phone: lead.phone, leadName: lead.name ?? null,
-            agentId:   schedAgent ? schedAgent.SK.replace("AGENT#", "") : "BROKER",
-            agentName: schedAgent?.name ?? teamRes.Item.agent_name ?? null,
-            startISO:  check.startISO, endISO: check.endISO,
-            propertyAddress: lead.property_address ?? null,
-            source: "ai_sms", nowMs: now,
-          });
+        // AC4: a confirmed NEW time for a lead who already holds a different one
+        // is a reschedule — cancel the prior appointment(s) after the new is booked.
+        const prior = findReschedulableAppointments(existingAppts, { leadId, keepStartISO: apptItemBooked.start });
+        const rescheduled = prior.length > 0;
+
+        // AC2: create the event on the agent's Google Calendar, then stamp its id
+        // on the APPT row so a later reschedule/cancel can remove the right event.
+        const eventId = await insertGoogleEvent(
+          schedAgent,
+          buildCalendarEventBody({
+            startISO: apptItemBooked.start, endISO: apptItemBooked.end, tz: schedTz,
+            leadName: apptItemBooked.lead_name, phone: apptItemBooked.phone,
+            propertyAddress: apptItemBooked.property_address, source: apptItemBooked.source,
+          }),
+        );
+        if (eventId) {
           try {
-            await ddb.send(new PutCommand({
+            await ddb.send(new UpdateCommand({
               TableName: process.env.TABLE_NAME,
-              Item: apptItem,
-              ConditionExpression: APPT_PUT_CONDITION,   // idempotent per lead+time
+              Key: { PK: apptItemBooked.PK, SK: apptItemBooked.SK },
+              UpdateExpression: "SET gcal_event_id = :e",
+              ExpressionAttributeValues: { ":e": eventId },
             }));
-            console.log(JSON.stringify(buildConversionEvent(apptItem, now)));   // conversion/outcome event (KAN-32 AC 3)
-            bookedAppointment = toCrmAppointment(apptItem, lead);
-          } catch (apptErr) {
-            if (apptErr.name === "ConditionalCheckFailedException") {
-              console.log(JSON.stringify({ level: "INFO", event: "APPT_DUPLICATE_SKIP", teamId, leadId, start: apptItem.start, ts: now }));
-            } else {
-              console.log(JSON.stringify({ level: "ERROR", event: "APPT_WRITE_FAIL", teamId, error: apptErr.message, ts: now }));
-            }
+          } catch (e) {
+            console.log(JSON.stringify({ level: "WARN", event: "APPT_EVENTID_STORE_FAIL", teamId, error: e.message, ts: now }));
           }
         }
+
+        // AC4: cancel each prior appointment — mark row CANCELLED, release its
+        // slot lock (so the freed time is bookable again), and delete its event.
+        for (const old of prior) {
+          try {
+            await ddb.send(new UpdateCommand({
+              TableName: process.env.TABLE_NAME,
+              Key: { PK: old.PK, SK: old.SK },
+              UpdateExpression: "SET #s = :c, updated_at = :u",
+              ExpressionAttributeNames:  { "#s": "status" },
+              ExpressionAttributeValues: { ":c": "CANCELLED", ":u": now },
+            }));
+            await ddb.send(new DeleteCommand({
+              TableName: process.env.TABLE_NAME,
+              Key: slotLockKey({ teamId, agentId: old.agent_id ?? bookingAgentId, startISO: old.start }),
+            })).catch(() => {});
+            if (old.gcal_event_id) await deleteGoogleEvent(schedAgent, old.gcal_event_id);
+          } catch (e) {
+            console.log(JSON.stringify({ level: "WARN", event: "APPT_RESCHEDULE_CANCEL_FAIL", teamId, error: e.message, ts: now }));
+          }
+        }
+
+        // AC3: notify the agent by SMS + email (the lead already got the AI's
+        // confirmation in the reply above).
+        await notifyAgentBooking({
+          team:       teamRes.Item,
+          agentPhone: schedAgent?.phone ?? teamRes.Item.broker_phone ?? null,
+          agentEmail: schedAgent?.email ?? teamRes.Item.broker_email ?? null,
+          apptItem:   apptItemBooked, whenLabel, rescheduled,
+          calendarAdded: Boolean(eventId),   // never claim a calendar write that didn't happen
+        });
       }
 
       // Trigger routing when qualification is complete.

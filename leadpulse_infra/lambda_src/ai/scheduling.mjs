@@ -79,7 +79,9 @@ export function buildSchedulingSection(slots = [], tz = "America/New_York") {
     + "not in AVAILABLE_SLOTS; if none of them work, ask for a general preference and say the agent will confirm. "
     + "When the lead clearly says yes to ONE specific listed time, confirm it warmly in your reply and output on a new line: "
     + 'SLOT_CONFIRMED: {"start":"<the exact startISO of that slot>","end":"<the exact endISO of that slot>"}. '
-    + "Output SLOT_CONFIRMED at most once, and only after an explicit yes to a specific time from the current list.";
+    + "Output SLOT_CONFIRMED at most once, and only after an explicit yes to a specific time from the current list. "
+    + "If the lead already has a booked time and now wants a different one, treat it as a reschedule: offer AVAILABLE_SLOTS and, "
+    + "when they pick a new one, output SLOT_CONFIRMED for the NEW time — their earlier appointment is released automatically.";
 }
 
 // ── CONFIRMATION MARKER ──────────────────────────────────────────────────────
@@ -234,4 +236,20 @@ export function buildSlotFallbackText(slots = [], tz = "America/New_York") {
   if (!slots.length) return "What day and time generally work best for you? I'll get it confirmed right away.";
   const opts = slots.slice(0, 2).map((s) => formatSlotLabel(s.startMs, tz));
   return `Would ${opts.join(" or ")} work for you?`;
+}
+
+// ── KAN-18 (AC2/AC4): Google Calendar events endpoints (pure URL builders) ───
+export function buildGoogleEventsUrl(calendarId = "primary") {
+  return `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
+}
+export function buildGoogleEventUrl(calendarId = "primary", eventId) {
+  return `${buildGoogleEventsUrl(calendarId)}/${encodeURIComponent(eventId)}`;
+}
+
+// ── KAN-18 (AC1): the slot the lead tried to confirm was taken by another lead
+// between the offer and the confirmation — apologize and re-offer, never confirm.
+export function buildSlotTakenText(slots = [], tz = "America/New_York") {
+  if (!slots.length) return "Ah, that time was just taken. What other day/time generally works and I'll lock it in?";
+  const opts = slots.slice(0, 2).map((s) => formatSlotLabel(s.startMs, tz));
+  return `Sorry — that time was just taken. Would ${opts.join(" or ")} work instead?`;
 }

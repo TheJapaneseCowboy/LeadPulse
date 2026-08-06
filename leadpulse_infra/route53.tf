@@ -104,11 +104,12 @@ resource "aws_route53_record" "turn_api" {
 # ─────────────────────────────────────────────────────────────────────────────
 
 resource "aws_route53_record" "icloud_mx" {
-  count   = local.manage_shared_dns ? 1 : 0
-  zone_id = local.zone_id
-  name    = var.domain_root
-  type    = "MX"
-  ttl     = 300
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true # KAN-74: console-created mail records must converge, not collide
+  zone_id         = local.zone_id
+  name            = var.domain_root
+  type            = "MX"
+  ttl             = 300
   records = [
     "10 mx01.mail.icloud.com.",
     "10 mx02.mail.icloud.com.",
@@ -121,11 +122,12 @@ moved {
 }
 
 resource "aws_route53_record" "spf_apex" {
-  count   = local.manage_shared_dns ? 1 : 0
-  zone_id = local.zone_id
-  name    = var.domain_root
-  type    = "TXT"
-  ttl     = 300
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true # KAN-74: console-created mail records must converge, not collide
+  zone_id         = local.zone_id
+  name            = var.domain_root
+  type            = "TXT"
+  ttl             = 300
   records = [
     "v=spf1 include:icloud.com include:amazonses.com ~all",
     "apple-domain=dQ2YDFqSacL2xzyy",
@@ -138,12 +140,13 @@ moved {
 }
 
 resource "aws_route53_record" "icloud_dkim" {
-  count   = local.manage_shared_dns ? 1 : 0
-  zone_id = local.zone_id
-  name    = "sig1._domainkey.${var.domain_root}"
-  type    = "CNAME"
-  ttl     = 300
-  records = ["sig1.dkim.${var.domain_root}.at.icloudmailadmin.com."]
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true # KAN-74: console-created mail records must converge, not collide
+  zone_id         = local.zone_id
+  name            = "sig1._domainkey.${var.domain_root}"
+  type            = "CNAME"
+  ttl             = 300
+  records         = ["sig1.dkim.${var.domain_root}.at.icloudmailadmin.com."]
 }
 
 moved {
@@ -157,22 +160,24 @@ moved {
 # SES always issues exactly 3 tokens; count is gated on ses_enabled so it's 0
 # (no identity → no records) until SES is turned on, then matches the real tokens.
 resource "aws_route53_record" "ses_dkim" {
-  count   = local.ses_enabled ? 3 : 0
-  zone_id = local.zone_id
-  name    = "${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}._domainkey.${var.domain_root}"
-  type    = "CNAME"
-  ttl     = 300
-  records = ["${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}.dkim.amazonses.com"]
+  count           = local.ses_enabled ? 3 : 0
+  allow_overwrite = true # KAN-74: console-created mail records must converge, not collide
+  zone_id         = local.zone_id
+  name            = "${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}._domainkey.${var.domain_root}"
+  type            = "CNAME"
+  ttl             = 300
+  records         = ["${aws_ses_domain_dkim.main[0].dkim_tokens[count.index]}.dkim.amazonses.com"]
 }
 
 # ── DMARC ─────────────────────────────────────────────────────────────────────
 resource "aws_route53_record" "dmarc" {
-  count   = local.manage_shared_dns ? 1 : 0
-  zone_id = local.zone_id
-  name    = "_dmarc.${var.domain_root}"
-  type    = "TXT"
-  ttl     = 300
-  records = ["v=DMARC1; p=none; rua=mailto:support@${var.domain_root}"]
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true # KAN-74: console-created mail records must converge, not collide
+  zone_id         = local.zone_id
+  name            = "_dmarc.${var.domain_root}"
+  type            = "TXT"
+  ttl             = 300
+  records         = ["v=DMARC1; p=none; rua=mailto:support@${var.domain_root}"]
 }
 
 moved {

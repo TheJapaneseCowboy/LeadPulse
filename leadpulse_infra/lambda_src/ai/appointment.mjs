@@ -48,7 +48,7 @@ export function buildAppointmentItem({
   teamId, leadId, phone, leadName = null,
   agentId, agentName = null,
   startISO, endISO = null,
-  propertyAddress = null, source = "ai_sms", nowMs = Date.now(),
+  propertyAddress = null, source = "ai_sms", gcalEventId = null, nowMs = Date.now(),
 } = {}) {
   const { PK, SK } = appointmentKey({ teamId, leadId, startISO });
   const start = toStrictISO(startISO);
@@ -66,6 +66,7 @@ export function buildAppointmentItem({
     status:           APPT_STATUS_CONFIRMED,
     source,
     property_address: propertyAddress,
+    gcal_event_id:    gcalEventId,   // KAN-18: set after the Google Calendar event is created
     created_at:       new Date(nowMs).toISOString(),
     expires_at:       Math.floor(nowMs / 1000) + APPT_TTL_SECONDS,
   };
@@ -101,4 +102,94 @@ export function toCrmAppointment(item, lead = {}) {
     description: `Booked by LeadPulse AI in the SMS conversation (${item.source ?? "ai_sms"}).`,
     location:    item.property_address ?? lead.property_address ?? "",
   };
+}
+
+// ── KAN-18 (AC1): per-slot double-booking lock ───────────────────────────────
+// The APPT SK is <leadId>#<start>, so its conditional put is idempotent per
+// lead but lets two DIFFERENT leads book the SAME time. The slot lock keys on
+// <agentId>#<start> and is written in the SAME transaction as the APPT row —
+// its condition fails for the second lead, so the whole booking is rejected and
+// no double-book is ever persisted.
+export const SLOT_LOCK_CONDITION = "attribute_not_exists(PK) AND attribute_not_exists(SK)";
+
+export function slotLockKey({ teamId, agentId, startISO }) {
+  const start = toStrictISO(startISO);
+  if (!teamId || !agentId || !start) throw new Error("slotLockKey: teamId, agentId, startISO required");
+  return { PK: `TEAM#${teamId}#SLOT`, SK: `${agentId}#${start}` };
+}
+
+export function buildSlotLockItem({ teamId, agentId, startISO, leadId = null, nowMs = Date.now() } = {}) {
+  const { PK, SK } = slotLockKey({ teamId, agentId, startISO });
+  return {
+    PK, SK,
+    team_id:    teamId,
+    agent_id:   agentId,
+    lead_id:    leadId,
+    start:      toStrictISO(startISO),
+    status:     APPT_STATUS_CONFIRMED,
+    created_at: new Date(nowMs).toISOString(),
+    expires_at: Math.floor(nowMs / 1000) + APPT_TTL_SECONDS,
+  };
+}
+
+// ── KAN-18 (AC4): existing active appointments for this lead to cancel on a
+// reschedule — a confirmed NEW time for a lead who already holds a different
+// CONFIRMED time. Excludes the just-booked start and any CANCELLED rows.
+export function findReschedulableAppointments(items = [], { leadId, keepStartISO } = {}) {
+  const keep = toStrictISO(keepStartISO);
+  return (items ?? []).filter((it) =>
+    it && it.lead_id === leadId &&
+    String(it.status ?? "").toUpperCase() !== "CANCELLED" &&
+    toStrictISO(it.start) && toStrictISO(it.start) !== keep
+  );
+}
+
+// ── KAN-18 (AC2): Google Calendar event resource for the confirmed booking.
+// dateTime carries the UTC instant; timeZone is the agent's zone so Google
+// renders it on their calendar correctly.
+export function buildCalendarEventBody({
+  startISO, endISO = null, tz = "UTC", leadName = null, phone = null,
+  propertyAddress = null, source = "ai_sms",
+} = {}) {
+  const start = toStrictISO(startISO);
+  const end = toStrictISO(endISO) ?? (start ? new Date(Date.parse(start) + 30 * 60000).toISOString() : null);
+  const who = leadName || phone || "lead";
+  return {
+    summary:     `Appointment with ${who}`,
+    description: `Booked by AppointmentTurn AI in the SMS conversation (${source}).`
+                 + (phone ? `\nLead phone: ${phone}` : "")
+                 + (propertyAddress ? `\nProperty: ${propertyAddress}` : ""),
+    location:    propertyAddress || "",
+    start: { dateTime: start, timeZone: tz },
+    end:   { dateTime: end,   timeZone: tz },
+  };
+}
+
+// ── KAN-18 (AC3): agent booking-notification copy (SMS + email). Pure text. ──
+export function buildAgentBookingSms({ leadName = null, phone = null, whenLabel, propertyAddress = null, rescheduled = false } = {}) {
+  const who = leadName || phone || "a lead";
+  const head = rescheduled ? "Appointment rescheduled" : "New appointment booked";
+  const where = propertyAddress ? ` · ${propertyAddress}` : "";
+  return `${head}: ${who} — ${whenLabel}${where}. (AppointmentTurn)`;
+}
+
+export function buildAgentBookingEmail({ leadName = null, phone = null, whenLabel, propertyAddress = null, rescheduled = false, calendarAdded = false } = {}) {
+  const who  = leadName || phone || "a lead";
+  const verb = rescheduled ? "rescheduled" : "booked";
+  const subject = `Appointment ${verb}: ${who} — ${whenLabel}`;
+  const text = [
+    `Your AppointmentTurn AI just ${verb} an appointment.`,
+    ``,
+    `Lead: ${who}`,
+    phone ? `Phone: ${phone}` : null,
+    `When: ${whenLabel}`,
+    propertyAddress ? `Property: ${propertyAddress}` : null,
+    ``,
+    calendarAdded ? `It has been added to your connected Google Calendar.` : `Connect your Google Calendar in the dashboard to have bookings added automatically.`,
+  ].filter((l) => l !== null).join("\n");
+  const html = `<p>Your AppointmentTurn AI just ${verb} an appointment.</p>`
+    + `<ul><li><b>Lead:</b> ${who}</li>${phone ? `<li><b>Phone:</b> ${phone}</li>` : ""}`
+    + `<li><b>When:</b> ${whenLabel}</li>${propertyAddress ? `<li><b>Property:</b> ${propertyAddress}</li>` : ""}</ul>`
+    + (calendarAdded ? `<p>It has been added to your connected Google Calendar.</p>` : `<p>Connect your Google Calendar in the dashboard to have bookings added automatically.</p>`);
+  return { subject, text, html };
 }
