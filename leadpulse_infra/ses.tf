@@ -33,3 +33,44 @@ resource "aws_ses_event_destination" "cloudwatch" {
     value_source   = "messageTag"
   }
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KAN-74: bounce/complaint suppression pipeline.
+# SES best practice: a hard-bounced address must never be mailed again, and a
+# complainer ("Mark as spam") must stop receiving mail. Config-set events fan
+# out to SNS; the ses_events lambda writes permanent SYS#SUPPRESS#<email>
+# records that every sender checks before SendEmail. This is the "how do you
+# handle bounces and complaints" answer in the production-access request.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "aws_sns_topic" "ses_events" {
+  count = local.ses_enabled ? 1 : 0
+  name  = "${local.prefix}-ses-events"
+}
+
+resource "aws_ses_event_destination" "sns" {
+  count                  = local.ses_enabled ? 1 : 0
+  name                   = "${local.prefix}-ses-sns"
+  configuration_set_name = aws_ses_configuration_set.main[0].name
+  enabled                = true
+  matching_types         = ["bounce", "complaint"]
+
+  sns_destination {
+    topic_arn = aws_sns_topic.ses_events[0].arn
+  }
+}
+
+resource "aws_sns_topic_subscription" "ses_events_lambda" {
+  count     = local.ses_enabled ? 1 : 0
+  topic_arn = aws_sns_topic.ses_events[0].arn
+  protocol  = "lambda"
+  endpoint  = aws_lambda_function.fn["ses_events"].arn
+}
+
+resource "aws_lambda_permission" "sns_ses_events" {
+  count         = local.ses_enabled ? 1 : 0
+  statement_id  = "AllowSNSSesEvents"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["ses_events"].function_name
+  principal     = "sns.amazonaws.com"
+  source_arn    = aws_sns_topic.ses_events[0].arn
+}

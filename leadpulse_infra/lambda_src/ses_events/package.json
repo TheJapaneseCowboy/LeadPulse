@@ -1,0 +1,11 @@
+{
+  "name": "ses_events",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SES bounce/complaint events -> permanent SYS#SUPPRESS records (KAN-74).",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1063.0",
+    "@aws-sdk/lib-dynamodb": "^3.1063.0"
+  }
+}

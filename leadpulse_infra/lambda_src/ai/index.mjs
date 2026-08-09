@@ -37,6 +37,7 @@ import {                                        // KAN-33 time negotiation (pure
   hasBookingLink, stripBookingLinks, buildSlotFallbackText,
   buildGoogleEventsUrl, buildGoogleEventUrl, buildSlotTakenText,   // KAN-18
 } from "./scheduling.mjs";
+import { suppressionKey, normalizeEmail as normalizeSuppressionEmail } from "./suppression.mjs";   // KAN-74 bounce/complaint suppression (pure, tested)
 import {                                        // KAN-32/KAN-18 appointment record + writer helpers (pure, tested)
   buildAppointmentItem, buildConversionEvent, toCrmAppointment, APPT_PUT_CONDITION,
   SLOT_LOCK_CONDITION, buildSlotLockItem, slotLockKey, findReschedulableAppointments,
@@ -230,13 +231,25 @@ async function notifyAgentBooking({ team, agentPhone, agentEmail, apptItem, when
       console.log(JSON.stringify({ level: "WARN", event: "AGENT_BOOKING_SMS_FAILED", teamId, error: e.message, ts: Date.now() }));
     }
   }
-  if (agentEmail) {
+  const to = normalizeSuppressionEmail(agentEmail);
+  if (to) {
     try {
+      // KAN-74: never mail a suppressed (hard-bounced / complained) address —
+      // SES best practice and the core claim of our production-access request.
+      const sup = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: suppressionKey(to) }));
+      if (sup.Item) {
+        console.log(JSON.stringify({ level: "INFO", event: "AGENT_EMAIL_SUPPRESSED_SKIP", teamId, reason: sup.Item.reason, ts: Date.now() }));
+        return;
+      }
       const mail = buildAgentBookingEmail({ leadName: apptItem.lead_name, phone: apptItem.phone, whenLabel, propertyAddress: apptItem.property_address, rescheduled, calendarAdded });
-      const from = process.env.SES_FROM_ADDRESS || "no-reply@appointmentturn.com";
+      // KAN-74: monitored From + Reply-To (SES best practice: never no-reply@);
+      // config set attached so bounce/complaint events reach the suppression pipeline.
+      const from = process.env.SES_FROM_ADDRESS || "notifications@appointmentturn.com";
       await ses.send(new SendEmailCommand({
         Source:      `AppointmentTurn <${from}>`,
-        Destination: { ToAddresses: [agentEmail] },
+        Destination: { ToAddresses: [to] },
+        ReplyToAddresses: [process.env.SES_REPLY_TO || "support@appointmentturn.com"],
+        ...(process.env.SES_CONFIG_SET ? { ConfigurationSetName: process.env.SES_CONFIG_SET } : {}),
         Message: {
           Subject: { Data: mail.subject },
           Body:    { Text: { Data: mail.text }, Html: { Data: mail.html } },

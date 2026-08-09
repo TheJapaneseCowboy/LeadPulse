@@ -1167,3 +1167,31 @@ resource "aws_iam_role_policy" "missed_call" {
     ]
   })
 }
+
+# ── KAN-74: ses_events — SES bounce/complaint suppression writer ─────────────
+# Minimal surface: logs (basic execution) + PutItem of SYS#SUPPRESS records.
+resource "aws_iam_role" "ses_events" {
+  name               = "${local.prefix}-ses_events"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "ses_events_basic" {
+  role       = aws_iam_role.ses_events.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "ses_events" {
+  name = "${local.prefix}-ses_events-policy"
+  role = aws_iam_role.ses_events.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "SuppressionWrite"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = local.table_arn
+      }
+    ]
+  })
+}

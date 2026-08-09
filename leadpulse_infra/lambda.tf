@@ -3,7 +3,7 @@
 locals {
   functions = {
     ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
-    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger.", env = { SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn } } # KAN-67
+    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger.", env = { SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn, SES_CONFIG_SET = local.ses_enabled ? aws_ses_configuration_set.main[0].name : "" } } # KAN-67 / KAN-74
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }
@@ -42,6 +42,9 @@ locals {
 
     # KAN-59/60/61 — Twilio voice webhook: missed-call classification + compliant text-back.
     missed_call = { role = aws_iam_role.missed_call.arn, timeout = 15, memory = 256, description = "Missed-call text-back: TwiML greeting, dedup, suppression/quiet-hours, consent record, lead + conv seed.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
+
+    # KAN-74 — SES bounce/complaint suppression writer (SNS-triggered; wiring prod-gated in ses.tf).
+    ses_events = { role = aws_iam_role.ses_events.arn, timeout = 30, memory = 128, description = "SES bounce/complaint events -> permanent SYS#SUPPRESS records (never mail again)." }
   }
 
 

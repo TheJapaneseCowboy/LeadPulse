@@ -97,6 +97,23 @@ test("buildAgentBookingEmail: subject + text + html reflect booked/rescheduled",
   assert.match(buildAgentBookingEmail({ phone: "+1", whenLabel: "x", rescheduled: true }).subject, /rescheduled/);
 });
 
+test("email never claims a calendar write that didn't happen (KAN-18 review fix)", () => {
+  const withCal = buildAgentBookingEmail({ phone: "+1", whenLabel: "x", calendarAdded: true });
+  assert.match(withCal.text, /has been added to your connected Google Calendar/);
+  const noCal = buildAgentBookingEmail({ phone: "+1", whenLabel: "x", calendarAdded: false });
+  assert.doesNotMatch(noCal.text, /has been added/);
+  assert.match(noCal.text, /Connect your Google Calendar/);
+  assert.doesNotMatch(buildAgentBookingEmail({ phone: "+1", whenLabel: "x" }).text, /has been added/); // default: fail closed
+});
+
+test("email links Privacy + Terms in text and html (KAN-74, SES message-quality)", () => {
+  const mail = buildAgentBookingEmail({ phone: "+1", whenLabel: "x" });
+  for (const body of [mail.text, mail.html]) {
+    assert.match(body, /appointmentturn\.com\/subpages\/legal\.html#privacy/);
+    assert.match(body, /appointmentturn\.com\/subpages\/legal\.html#terms/);
+  }
+});
+
 // ── AC4: reschedule detection ────────────────────────────────────────────────
 test("findReschedulableAppointments: prior CONFIRMED time for the same lead, excluding the just-booked + CANCELLED", () => {
   const items = [

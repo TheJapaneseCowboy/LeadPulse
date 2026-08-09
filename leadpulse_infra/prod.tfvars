@@ -44,7 +44,7 @@ agent_callback_urls = ["http://localhost:3000", "http://localhost:5173"]
 
 # If prod sends via SES, set these to your live values; otherwise leave as-is.
 ses_domain       = "appointmentturn.com"
-ses_from_address = "no-reply@appointmentturn.com"
+ses_from_address = "notifications@appointmentturn.com" # KAN-74: SES best practice — never send from no-reply@ (Reply-To: support@ set in code)
 
 cognito_user_pool_tier         = "ESSENTIALS"
 cognito_advanced_security_mode = "OFF"

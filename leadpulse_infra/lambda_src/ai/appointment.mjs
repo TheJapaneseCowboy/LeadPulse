@@ -186,10 +186,14 @@ export function buildAgentBookingEmail({ leadName = null, phone = null, whenLabe
     propertyAddress ? `Property: ${propertyAddress}` : null,
     ``,
     calendarAdded ? `It has been added to your connected Google Calendar.` : `Connect your Google Calendar in the dashboard to have bookings added automatically.`,
+    ``,
+    `AppointmentTurn · Privacy: https://appointmentturn.com/subpages/legal.html#privacy · Terms: https://appointmentturn.com/subpages/legal.html#terms`,
   ].filter((l) => l !== null).join("\n");
   const html = `<p>Your AppointmentTurn AI just ${verb} an appointment.</p>`
     + `<ul><li><b>Lead:</b> ${who}</li>${phone ? `<li><b>Phone:</b> ${phone}</li>` : ""}`
     + `<li><b>When:</b> ${whenLabel}</li>${propertyAddress ? `<li><b>Property:</b> ${propertyAddress}</li>` : ""}</ul>`
-    + (calendarAdded ? `<p>It has been added to your connected Google Calendar.</p>` : `<p>Connect your Google Calendar in the dashboard to have bookings added automatically.</p>`);
+    + (calendarAdded ? `<p>It has been added to your connected Google Calendar.</p>` : `<p>Connect your Google Calendar in the dashboard to have bookings added automatically.</p>`)
+    // SES message-quality best practice: link Privacy + Terms from every email.
+    + `<p style="font-size:12px;color:#888">AppointmentTurn · <a href="https://appointmentturn.com/subpages/legal.html#privacy">Privacy Policy</a> · <a href="https://appointmentturn.com/subpages/legal.html#terms">Terms of Service</a></p>`;
   return { subject, text, html };
 }
