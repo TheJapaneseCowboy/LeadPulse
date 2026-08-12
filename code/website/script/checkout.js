@@ -6,6 +6,25 @@
   var API_BASE = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
   var APP_BASE = IS_DEV ? "https://app.dev.appointmentturn.com" : "https://app.appointmentturn.com";
 
+  // ---- Analytics (Google Analytics 4, KAN-79): prod hosts ONLY, so dev/UAT
+  // traffic never pollutes visitor stats. dataLayer stub queues events until
+  // gtag.js loads; failures never block UX. Enhanced measurement (page_view,
+  // scroll, outbound clicks) covers journey tracking with no extra code.
+  var GA_ON = /^(www\.)?appointmentturn\.com$/i.test(location.hostname);
+  if (GA_ON) {
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = window.gtag || function () { window.dataLayer.push(arguments); };
+    window.gtag("js", new Date());
+    window.gtag("config", "G-S5ELWHXZBZ");
+    var ga = document.createElement("script");
+    ga.async = true;
+    ga.src = "https://www.googletagmanager.com/gtag/js?id=G-S5ELWHXZBZ";
+    document.head.appendChild(ga);
+  }
+  function track(ev, props) {
+    try { if (GA_ON && window.gtag) window.gtag("event", ev, props || {}); } catch (e) { /* never block UX */ }
+  }
+
   // ---- KAN-70: founders token ----
   // Waitlist emails link to /pricing?ft=<signed token>. Capture it so it
   // survives navigation until the subscribe click; the SERVER decides
@@ -32,7 +51,7 @@
       });
       if (!res.ok) throw new Error("checkout unavailable");
       var data = await res.json();
-      if (data && data.url) { window.location.href = data.url; return; }
+      if (data && data.url) { track("checkout_start", { plan: plan }); window.location.href = data.url; return; }
       throw new Error("no url");
     } catch (err) {
 console.error("[checkout]", err);
@@ -115,6 +134,7 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
       });
       if (!res.ok) throw new Error();
       form.reset();
+      track("waitlist_signup");
       show("You're on the list — we'll be in touch. ✅", true);
     } catch (_) {
       show("Couldn't submit just now — please email hello@appointmentturn.com and we'll add you.", false);
