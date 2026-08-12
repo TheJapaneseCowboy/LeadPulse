@@ -41,8 +41,14 @@ dist_id() {
 }
 
 echo "==> [$ENV] marketing site → s3://$MKT_BUCKET/"
-aws s3 sync "$WEB" "s3://$MKT_BUCKET/" --delete \
-  --exclude ".*" --exclude "*.DS_Store"
+if [ "$ENV" = "prod" ]; then
+  # test.html is the internal lead-injection test page — never ship it to prod.
+  aws s3 sync "$WEB" "s3://$MKT_BUCKET/" --delete \
+    --exclude ".*" --exclude "*.DS_Store" --exclude "test.html"
+else
+  aws s3 sync "$WEB" "s3://$MKT_BUCKET/" --delete \
+    --exclude ".*" --exclude "*.DS_Store"
+fi
 MKT_DIST="$(dist_id "$MKT_HOST")"
 if [ -n "$MKT_DIST" ] && [ "$MKT_DIST" != "None" ]; then
   aws cloudfront create-invalidation --distribution-id "$MKT_DIST" --paths "/*" >/dev/null
