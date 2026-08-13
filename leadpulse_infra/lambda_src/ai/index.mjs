@@ -24,7 +24,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, QueryCommand, PutCommand, GetCommand, UpdateCommand, DeleteCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
-import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // KAN-18: agent booking email
+import { buildMailPayload, sendMail } from "./mailer.mjs";   // KAN-18 agent booking email via Resend (SES prod access denied)
 import twilio from "twilio";
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
@@ -47,7 +47,17 @@ import {                                        // KAN-32/KAN-18 appointment rec
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
 const lam = new LambdaClient({});
-const ses = new SESClient({});   // KAN-18: agent booking email
+
+let _resendKey = null, _resendKeyExp = 0;
+async function getResendKey() {
+  if (_resendKey && Date.now() < _resendKeyExp) return _resendKey;
+  try {
+    const raw = (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_RESEND || "leadpulse/resend/main" }))).SecretString || "{}";
+    _resendKey = JSON.parse(raw).api_key ?? null;
+    _resendKeyExp = Date.now() + 300_000;
+  } catch { _resendKey = null; }
+  return _resendKey;
+}
 
 let _sec = {}, _exp = 0;
 async function getSecrets() {
@@ -242,19 +252,9 @@ async function notifyAgentBooking({ team, agentPhone, agentEmail, apptItem, when
         return;
       }
       const mail = buildAgentBookingEmail({ leadName: apptItem.lead_name, phone: apptItem.phone, whenLabel, propertyAddress: apptItem.property_address, rescheduled, calendarAdded });
-      // KAN-74: monitored From + Reply-To (SES best practice: never no-reply@);
-      // config set attached so bounce/complaint events reach the suppression pipeline.
-      const from = process.env.SES_FROM_ADDRESS || "notifications@appointmentturn.com";
-      await ses.send(new SendEmailCommand({
-        Source:      `AppointmentTurn <${from}>`,
-        Destination: { ToAddresses: [to] },
-        ReplyToAddresses: [process.env.SES_REPLY_TO || "support@appointmentturn.com"],
-        ...(process.env.SES_CONFIG_SET ? { ConfigurationSetName: process.env.SES_CONFIG_SET } : {}),
-        Message: {
-          Subject: { Data: mail.subject },
-          Body:    { Text: { Data: mail.text }, Html: { Data: mail.html } },
-        },
-      }));
+      // Resend (SES prod denied): monitored From + Reply-To live in mailer.mjs.
+      const res = await sendMail(buildMailPayload({ to, subject: mail.subject, text: mail.text, html: mail.html }), await getResendKey());
+      if (!res.ok) throw new Error(res.error);
     } catch (e) {
       console.log(JSON.stringify({ level: "WARN", event: "AGENT_BOOKING_EMAIL_FAILED", teamId, error: e.message, ts: Date.now() }));
     }

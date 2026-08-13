@@ -190,3 +190,41 @@ moved {
   from = aws_route53_record.api_custom_domain
   to   = aws_route53_record.turn_api
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Resend sending domain (KAN-74 follow-up: SES production access denied; app
+# transactional email + founders campaign go through Resend). Created via CLI
+# on 2026-08-12 for immediate verification; allow_overwrite converges them.
+# ─────────────────────────────────────────────────────────────────────────────
+
+resource "aws_route53_record" "resend_dkim" {
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true
+  zone_id         = local.zone_id
+  name            = "resend._domainkey.${var.domain_root}"
+  type            = "TXT"
+  ttl             = 300
+  records = [
+    "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDP9uVbG9AxdVAoagV66z1iV1S9XY+BQu9sGPoE8QMUFoIurUH3zu7fVVq0WlLzypsvaR8Xiitii9vTjRY58PNS43+5IkQCqWERBTLik0LbqcGa9jxhunDOgZZOtF0nUh4DVdUO33GtajVJGdANfp1mJex3QoD5xeDDgDKJ5Cz12wIDAQAB",
+  ]
+}
+
+resource "aws_route53_record" "resend_send_mx" {
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true
+  zone_id         = local.zone_id
+  name            = "send.${var.domain_root}"
+  type            = "MX"
+  ttl             = 300
+  records         = ["10 feedback-smtp.us-east-1.amazonses.com"]
+}
+
+resource "aws_route53_record" "resend_send_spf" {
+  count           = local.manage_shared_dns ? 1 : 0
+  allow_overwrite = true
+  zone_id         = local.zone_id
+  name            = "send.${var.domain_root}"
+  type            = "TXT"
+  ttl             = 300
+  records         = ["v=spf1 include:amazonses.com ~all"]
+}

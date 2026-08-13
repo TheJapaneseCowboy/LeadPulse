@@ -3,7 +3,7 @@
 locals {
   functions = {
     ingest            = { role = aws_iam_role.ingest.arn, timeout = 15, memory = 256, description = "TCPA gate, HMAC validation, dedup, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
-    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger.", env = { SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn, SES_CONFIG_SET = local.ses_enabled ? aws_ses_configuration_set.main[0].name : "" } } # KAN-67 / KAN-74
+    ai                = { role = aws_iam_role.ai.arn, timeout = 240, memory = 512, description = "Claude qualification, Twilio SMS, Cal.com booking, routing trigger.", env = { SECRET_CAL_GOOGLE = aws_secretsmanager_secret.cal_google.arn, SECRET_RESEND = "leadpulse/resend/main" } } # KAN-67 / KAN-74
     routing           = { role = aws_iam_role.routing.arn, timeout = 30, memory = 256, description = "LPP engine: eligible pool, pointer, agent dispatch, escalation timer." }
     escalation        = { role = aws_iam_role.escalation.arn, timeout = 30, memory = 256, description = "3-min timeout check: LPP penalty, failover blast, ghost-snatch check." }
     crm_sync          = { role = aws_iam_role.crm_sync.arn, timeout = 60, memory = 256, description = "CRM adapter: Follow Up Boss, Sierra, kvCORE." }

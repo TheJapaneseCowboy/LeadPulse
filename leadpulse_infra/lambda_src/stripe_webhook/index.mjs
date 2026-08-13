@@ -29,7 +29,7 @@ import {
   AdminCreateUserCommand,
   AdminSetUserPasswordCommand,
 } from "@aws-sdk/client-cognito-identity-provider";   // P2-1
-import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";   // welcome + register-link email
+import { buildMailPayload, sendMail } from "./mailer.mjs";   // welcome + register-link email via Resend (SES prod access denied)
 import crypto from "crypto";
 import twilio from "twilio";   // D-2: number provisioning
 import { numberPurchaseParams } from "./numbers.mjs";   // KAN-60: voice webhook on purchased numbers (pure, tested)
@@ -40,8 +40,14 @@ import {                       // payment-boundary helpers (KAN-66, pure/tested)
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
+
+async function resendKey() {
+  try {
+    const raw = (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_RESEND || "leadpulse/resend/main" }))).SecretString || "{}";
+    return JSON.parse(raw).api_key ?? null;
+  } catch { return null; }
+}
 const cognito = new CognitoIdentityProviderClient({});   // P2-1
-const ses     = new SESClient({});
 
 // HS256 sign — SAME scheme as lambda_src/onboarding/token.mjs (which verifies it).
 // Mints the resume token embedded in the welcome email's "finish setup" link.
@@ -68,20 +74,15 @@ async function sendWelcomeEmail(teamId, email, name) {
     );
     const appBase = process.env.APP_BASE_URL || "https://app.appointmentturn.com";
     const link    = `${appBase}/dashboard?onboard_token=${encodeURIComponent(token)}`;
-    const from    = process.env.SES_FROM_ADDRESS || "no-reply@appointmentturn.com";
     const first   = (name || "").split(" ")[0];
 
-    await ses.send(new SendEmailCommand({
-      Source:      `AppointmentTurn <${from}>`,
-      Destination: { ToAddresses: [email] },
-      Message: {
-        Subject: { Data: "Welcome to AppointmentTurn — finish setting up your account" },
-        Body: {
-          Text: { Data: `Welcome${first ? ", " + first : ""}!\n\nYour payment is confirmed. Finish creating your account here (link valid 7 days):\n${link}\n\nIf you didn't sign up, ignore this email.` },
-          Html: { Data: `<p>Welcome${first ? ", " + first : ""}!</p><p>Your payment is confirmed. Finish creating your account:</p><p><a href="${link}">Set up my account</a></p><p style="color:#888;font-size:12px">Link valid for 7 days. If you didn't sign up, ignore this email.</p>` },
-        },
-      },
-    }));
+    const mailRes = await sendMail(buildMailPayload({
+      to: email,
+      subject: "Welcome to AppointmentTurn — finish setting up your account",
+      text: `Welcome${first ? ", " + first : ""}!\n\nYour payment is confirmed. Finish creating your account here (link valid 7 days):\n${link}\n\nIf you didn't sign up, ignore this email.`,
+      html: `<p>Welcome${first ? ", " + first : ""}!</p><p>Your payment is confirmed. Finish creating your account:</p><p><a href="${link}">Set up my account</a></p><p style="color:#888;font-size:12px">Link valid for 7 days. If you didn't sign up, ignore this email.</p>`,
+    }), await resendKey());
+    if (!mailRes.ok) throw new Error(mailRes.error);
     console.log(JSON.stringify({ level: "INFO", event: "WELCOME_EMAIL_SENT", teamId, ts: Date.now() }));
   } catch (err) {
     console.error(JSON.stringify({ level: "ERROR", event: "WELCOME_EMAIL_FAILED", teamId, error: err.message, ts: Date.now() }));

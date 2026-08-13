@@ -1,12 +1,19 @@
 //TODO: NOT USED NOW - OAUTH takes priority. Needs to add this as fallback method. 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
+import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+import { buildMailPayload, sendMail } from './mailer.mjs'; // Resend (SES prod access denied)
 
 const ddb = new DynamoDBClient({});
-const ses = new SESClient({});
 
 const TABLE_NAME = process.env.TABLE_NAME || 'leadpulse_master';
-const EMAIL_FROM = 'support@appointmentturn.com';
+const EMAIL_FROM = 'AppointmentTurn <support@appointmentturn.com>';
+const sm = new SecretsManagerClient({});
+async function resendKey() {
+  try {
+    const raw = (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_RESEND || 'leadpulse/resend/main' }))).SecretString || '{}';
+    return JSON.parse(raw).api_key ?? null;
+  } catch { return null; }
+}
 const DASHBOARD_URL = 'https://app.appointmentturn.com/dashboard/integrations/fub';
 
 export const handler = async (event) => {
@@ -15,15 +22,7 @@ export const handler = async (event) => {
   console.log(`[FUB Setup] team_id=${team_id}, email=${user_email}`);
 
   try {
-    await ses.send(
-      new SendEmailCommand({
-        Source: EMAIL_FROM,
-        Destination: { ToAddresses: [user_email] },
-        Message: {
-          Subject: { Data: 'Connect Follow Up Boss to LeadPulse AI' },
-          Body: {
-            Html: {
-              Data: `
+    const html = `
 <html>
   <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333;">
     <h2>Welcome to LeadPulse AI, ${user_name}!</h2>
@@ -58,12 +57,12 @@ export const handler = async (event) => {
     </p>
   </body>
 </html>
-              `,
-            },
-          },
-        },
-      })
+              `;
+    const mailRes = await sendMail(
+      buildMailPayload({ to: user_email, subject: 'Connect Follow Up Boss to LeadPulse AI', html, from: EMAIL_FROM }),
+      await resendKey(),
     );
+    if (!mailRes.ok) throw new Error(`setup email failed: ${mailRes.error}`);
 
     console.log(`[FUB Setup] Email sent to ${user_email}`);
 

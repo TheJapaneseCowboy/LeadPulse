@@ -104,9 +104,11 @@ resource "aws_cognito_user_pool" "brokers" {
   # original literal (zero-diff). staging uses Cognito's default email sender
   # (COGNITO) so it needs no SES identity or sending-authorization policy.
   email_configuration {
-    email_sending_account = local.is_canonical ? "DEVELOPER" : "COGNITO_DEFAULT"
-    from_email_address    = local.is_canonical ? "AppointmentTurn <no-reply@${var.domain_root}>" : null
-    source_arn            = local.is_canonical ? "arn:aws:ses:${local.region}:${local.account_id}:identity/${var.domain_root}" : null
+    # COGNITO_DEFAULT everywhere: SES production access was denied, so the
+    # DEVELOPER/SES path would silently drop password-reset emails to any
+    # unverified customer address. Cognito's built-in sender (50/day) covers
+    # MVP. Revisit if/when SES production access is granted.
+    email_sending_account = "COGNITO_DEFAULT"
   }
 }
 

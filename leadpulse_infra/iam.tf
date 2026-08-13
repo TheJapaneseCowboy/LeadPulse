@@ -120,11 +120,12 @@ resource "aws_iam_role_policy" "ai" {
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
       },
       {
-        # KAN-18 (AC3): agent booking-notification email via SES.
-        Sid      = "SESAgentBookingEmail"
+        # KAN-18 (AC3): agent booking-notification email via Resend (SES prod
+        # access denied) — the lambda only needs to read the API key.
+        Sid      = "ResendApiKey"
         Effect   = "Allow"
-        Action   = "ses:SendEmail"
-        Resource = "arn:aws:ses:${local.region}:${local.account_id}:identity/*"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/resend/main-*"
       },
       {
         Sid      = "SQSEscalation"
@@ -539,11 +540,11 @@ resource "aws_iam_role_policy" "stripe_webhook" {
         ]
       },
       {
-        # Send the welcome + register-link email from any verified account identity.
-        Sid      = "SendWelcomeEmail"
+        # Welcome + register-link email via Resend (SES prod access denied).
+        Sid      = "ResendApiKey"
         Effect   = "Allow"
-        Action   = "ses:SendEmail"
-        Resource = "arn:aws:ses:${local.region}:${local.account_id}:identity/*"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/resend/main-*"
       },
       {
         Sid      = "KMS"
@@ -612,12 +613,6 @@ resource "aws_iam_role_policy" "nurture" {
         Effect   = "Allow"
         Action   = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:PutItem"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
-      },
-      {
-        Sid      = "SesSend"
-        Effect   = "Allow"
-        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
-        Resource = "*"
       },
       {
         Sid    = "Secrets"
@@ -748,12 +743,10 @@ resource "aws_iam_role_policy" "fub_api_setup" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Action = [
-          "ses:SendEmail",
-          "ses:SendRawEmail",
-        ]
-        Resource = "*"
+        Sid      = "ResendApiKey" # Resend replaces SES (prod access denied)
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/resend/main-*"
       },
     ]
   })
@@ -813,10 +806,10 @@ resource "aws_iam_role_policy" "fub_oauth_init" {
         Resource = aws_secretsmanager_secret.crm_fub.arn
       },
       {
-        Sid      = "SendEmail"
+        Sid      = "ResendApiKey" # Resend replaces SES (prod access denied)
         Effect   = "Allow"
-        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
-        Resource = "*"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/resend/main-*"
       },
       {
         Sid      = "KMS"

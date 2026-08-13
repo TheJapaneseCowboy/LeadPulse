@@ -20,16 +20,22 @@
  */
 import { randomBytes } from "crypto";
 import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
-import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
+import { buildMailPayload, sendMail } from "./mailer.mjs"; // Resend (SES prod access denied)
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 
 const ddb = new DynamoDBClient({});
-const ses = new SESClient({});
 const sm  = new SecretsManagerClient({});
 
 const TABLE_NAME       = process.env.TABLE_NAME || "leadpulse-dev-master";
 const SECRET_CRM_FUB   = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss";
-const EMAIL_FROM       = process.env.SES_FROM_ADDRESS || "support@appointmentturn.com";
+const EMAIL_FROM       = "AppointmentTurn <support@appointmentturn.com>";
+const SECRET_RESEND    = process.env.SECRET_RESEND || "leadpulse/resend/main";
+async function resendKey() {
+  try {
+    const raw = (await sm.send(new GetSecretValueCommand({ SecretId: SECRET_RESEND }))).SecretString || "{}";
+    return JSON.parse(raw).api_key ?? null;
+  } catch { return null; }
+}
 const REDIRECT_URI     = process.env.FUB_OAUTH_REDIRECT_URI || "https://api.appointmentturn.com/v1/crm/fub/oauth/redirect";
 const TUTORIAL_URL     = "https://appointmentturn.com/tutorials/fub-api-key.html";
 const DASHBOARD_URL    = "https://app.appointmentturn.com/dashboard";
@@ -159,14 +165,11 @@ async function emailHandler(event) {
 </body>
 </html>`.trim();
 
-  await ses.send(new SendEmailCommand({
-    Source: EMAIL_FROM,
-    Destination: { ToAddresses: [user_email] },
-    Message: {
-      Subject: { Data: "Sign in to AppointmentTurn and connect Follow Up Boss" },
-      Body: { Html: { Data: html } },
-    },
-  }));
+  const mailRes = await sendMail(
+    buildMailPayload({ to: user_email, subject: "Sign in to AppointmentTurn and connect Follow Up Boss", html, from: EMAIL_FROM }),
+    await resendKey(),
+  );
+  if (!mailRes.ok) throw new Error(`welcome email failed: ${mailRes.error}`);
 
   console.log(`[FUB OAuth Init] Welcome email sent to ${user_email} (state ${state.slice(0, 8)}…)`);
   return { statusCode: 200, body: JSON.stringify({ message: "welcome email sent", expires_at: ttl }) };
