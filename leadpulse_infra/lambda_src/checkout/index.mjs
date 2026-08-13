@@ -193,6 +193,11 @@ export const handler = async (event) => {
       //          events (subscription.updated, invoice.payment_failed, etc.).
       //          WITHOUT this, every downstream Stripe webhook loses the team_id.
       subscription_data: {
+        // 28-day free trial — MUST match the advertised trial on every pricing
+        // page (site copy is grep-checked against "28-day"); card is collected
+        // up front, first charge on day 29. Founders forever-coupon stacks: the
+        // 50% discount applies from the first post-trial invoice onward.
+        trial_period_days: 28,
         metadata: {
           team_id: teamId,
           plan: plan,
