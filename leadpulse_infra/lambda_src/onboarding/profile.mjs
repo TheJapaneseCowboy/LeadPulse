@@ -37,7 +37,12 @@ export function validateProfile({ email, name, phone, password } = {}) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail))    return { ok: false, error: "invalid_email" };
   if (!nm)                                          return { ok: false, error: "missing_name" };
   if (ph.replace(/\D/g, "").length < 10)            return { ok: false, error: "invalid_phone" };
-  if (String(password || "").length < MIN_PASSWORD_LEN) return { ok: false, error: "weak_password" };
+  // Full pool policy, checked BEFORE any Cognito call (a late
+  // InvalidPasswordException would strand a half-created user — 2026-08-18 UAT):
+  // >=12 chars, at least one lowercase, one uppercase, one digit.
+  const pw = String(password || "");
+  if (pw.length < MIN_PASSWORD_LEN || !/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9]/.test(pw))
+    return { ok: false, error: "weak_password" };
 
   return { ok: true, email: mail, name: nm, phone: ph, phoneE164: toE164(ph) };
 }

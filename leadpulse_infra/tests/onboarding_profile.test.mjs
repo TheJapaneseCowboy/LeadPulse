@@ -8,7 +8,7 @@ import {
 // composition — extracted verbatim from onboarding/index.mjs so the exact
 // error codes the SPA relies on are locked down in CI.
 
-const GOOD = { email: "Broker@Example.COM ", name: " Pat Broker ", phone: "(555) 123-4567", password: "correct-horse-battery" };
+const GOOD = { email: "Broker@Example.COM ", name: " Pat Broker ", phone: "(555) 123-4567", password: "CorrectHorse99" };
 
 // ── E.164 normalization ──────────────────────────────────────────────────────
 test("toE164: 10-digit US number gets +1", () => {
@@ -50,8 +50,11 @@ test("validateProfile: error codes and precedence (email → name → phone → 
 
 test("validateProfile: password boundary at the Cognito pool minimum (12)", () => {
   assert.equal(MIN_PASSWORD_LEN, 12);
-  assert.equal(validateProfile({ ...GOOD, password: "x".repeat(11) }).error, "weak_password");
-  assert.equal(validateProfile({ ...GOOD, password: "x".repeat(12) }).ok, true);
+  // 11 policy-compliant chars fails on length; same content at 12 passes.
+  assert.equal(validateProfile({ ...GOOD, password: "Aa1" + "x".repeat(8) }).error, "weak_password");
+  assert.equal(validateProfile({ ...GOOD, password: "Aa1" + "x".repeat(9) }).ok, true);
+  // 12+ chars but missing a class still fails (2026-08-18 UAT bug).
+  assert.equal(validateProfile({ ...GOOD, password: "x".repeat(12) }).error, "weak_password");
 });
 
 // ── Welcome SMS composition ──────────────────────────────────────────────────
@@ -71,4 +74,21 @@ test("welcomeSmsFrom: platform number first, team number fallback, else null", (
   assert.equal(welcomeSmsFrom({}, { twilio_number: "+15550001111" }), "+15550001111");
   assert.equal(welcomeSmsFrom({}, {}), null);
   assert.equal(welcomeSmsFrom(undefined, undefined), null);
+});
+
+// 2026-08-18 UAT: a no-lowercase password passed length-only validation and
+// exploded in Cognito AFTER user creation, stranding the email. The validator
+// now enforces the full pool policy pre-flight.
+test("password policy: length alone is not enough", () => {
+  const base = { email: "a@b.co", name: "A B", phone: "5551234567" };
+  for (const bad of [
+    "SHORTA1",                 // < 12
+    "ALLUPPERCASE123",         // no lowercase (the UAT failure)
+    "alllowercase123",         // no uppercase
+    "NoDigitsHereAtAll",       // no number
+  ]) {
+    assert.deepEqual(validateProfile({ ...base, password: bad }).ok, false, bad);
+    assert.equal(validateProfile({ ...base, password: bad }).error, "weak_password", bad);
+  }
+  assert.equal(validateProfile({ ...base, password: "GoodPassword12" }).ok, true);
 });

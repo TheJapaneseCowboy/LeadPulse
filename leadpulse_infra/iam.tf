@@ -890,6 +890,13 @@ resource "aws_iam_role_policy" "onboarding" {
         Resource = local.table_arn
       },
       {
+        # TC-2.04 fix: FUB connect email fires post-onboarding (was stripe_webhook).
+        Sid      = "InvokeFubWelcome"
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = "arn:aws:lambda:${var.aws_region}:${local.account_id}:function:${local.prefix}-fub_oauth_init"
+      },
+      {
         Sid    = "CreateBrokerAndLogin"
         Effect = "Allow"
         Action = [

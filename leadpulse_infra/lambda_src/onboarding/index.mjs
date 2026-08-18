@@ -31,14 +31,17 @@ import {
   CognitoIdentityProviderClient,
   AdminCreateUserCommand,
   AdminSetUserPasswordCommand,
+  AdminDeleteUserCommand,
   AdminInitiateAuthCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import Stripe from "stripe";
+import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";   // TC-2.04 fix: FUB welcome fires here, post-account-creation
 import twilio from "twilio";
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
 const cognito = new CognitoIdentityProviderClient({});
+const lam     = new LambdaClient({});
 
 // Welcome SMS — NON-FATAL. Needs the team's provisioned twilio_number (FROM) and
 // Twilio creds in SECRET_TWILIO. A failure (no number, A2P not approved, bad
@@ -195,9 +198,19 @@ async function complete(event) {
   }
 
   // 2) Set the chosen password (permanent — clears FORCE_CHANGE_PASSWORD).
-  await cognito.send(new AdminSetUserPasswordCommand({
-    UserPoolId: poolId, Username: mail, Password: password, Permanent: true,
-  }));
+  // validateProfile pre-checks the full policy, but if Cognito still rejects,
+  // ROLL BACK the just-created user — otherwise this email is stranded in
+  // email_in_use forever (2026-08-18 UAT finding).
+  try {
+    await cognito.send(new AdminSetUserPasswordCommand({
+      UserPoolId: poolId, Username: mail, Password: password, Permanent: true,
+    }));
+  } catch (err) {
+    try { await cognito.send(new AdminDeleteUserCommand({ UserPoolId: poolId, Username: mail })); }
+    catch (rb) { console.error(JSON.stringify({ level: "ERROR", event: "ONBOARDING_ROLLBACK_FAILED", error: rb.message, ts: Date.now() })); }
+    if (err.name === "InvalidPasswordException") return json(400, { error: "weak_password" });
+    throw err;
+  }
 
   // 3) Persist profile + flip the gate atomically (single-use).
   try {
@@ -215,6 +228,20 @@ async function complete(event) {
 
   // 3b) Welcome SMS (non-fatal — never blocks onboarding or auto-login).
   await sendWelcomeSms(team, ph, nm);
+
+  // 3c) FUB connect email (non-fatal, fire-and-forget). Moved here from
+  // stripe_webhook (TC-2.04): at payment time the Cognito user does not exist
+  // yet, so the "sign in and connect Follow Up Boss" email pointed at a login
+  // that could not work. Now it sends only once the account is real.
+  try {
+    await lam.send(new InvokeCommand({
+      FunctionName: `leadpulse-${process.env.ENVIRONMENT || "dev"}-fub_oauth_init`,
+      InvocationType: "Event",
+      Payload: JSON.stringify({ team_id: teamId, user_email: mail, user_name: nm }),
+    }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: "WARN", event: "FUB_WELCOME_TRIGGER_FAILED", error: err.message, ts: Date.now() }));
+  }
 
   // 4) Auto-login: authenticate server-side and set the dashboard session cookies.
   let idToken;

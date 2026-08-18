@@ -8,13 +8,13 @@
  *       passkey first sign-in works. MessageAction=SUPPRESS — we send our own
  *       branded welcome email (Phase 3), not Cognito's default invite.
  * P2-2: DELETED the dead line `await triggerFubOnboardingEmail(...)` — that
- *       function never existed (real name is triggerFubSetupEmail, already called
+ *       function never existed (the FUB email trigger has MOVED to onboarding completion (TC-2.04); it was formerly called
  *       on checkout.session.completed) and it threw on every checkout.
  * P2-3: Pool ID is read from SECRET_COGNITO (already in env) — no new env var.
  *
  * ── PRIOR FIXES (unchanged) ─────────────────────────────────────────────────
  * FIX A: provisioning Item omits null/empty GSI-key attributes (sparse index).
- * FIX B: triggerFubSetupEmail uses async 'Event' (fire-and-forget).
+ * FIX B (historical): the FUB trigger used async 'Event' — it now lives in onboarding/index.mjs step 3c.
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }         from "@aws-sdk/client-dynamodb";
@@ -23,7 +23,6 @@ import {                          // KAN-70 — founders (local copy; drift-guar
   COUNTER_KEY, reservationKey, founderRecord, founderRecordKey,
 } from "./founders.mjs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
-import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import {
   CognitoIdentityProviderClient,
   AdminCreateUserCommand,
@@ -161,30 +160,9 @@ async function getBrokerPoolId() {
 // verifyStripeSignature / PLAN_MAX_AGENTS moved to ./verify.mjs (KAN-66) so the
 // signature scheme and plan mapping are unit-tested in tests/stripe_webhook.test.mjs.
 
-// ── HELPER: Trigger FUB setup email (async fire-and-forget) ──────────────────
-async function triggerFubSetupEmail(teamId, userEmail, userName) {
-  if (!userEmail) {
-    console.log('[Stripe Webhook] No user_email — skipping FUB email');
-    return;
-  }
-  try {
-    const lambdaClient = new LambdaClient({});
-    await lambdaClient.send(
-      new InvokeCommand({
-        FunctionName: `${process.env.FUNCTION_PREFIX || 'leadpulse-dev'}-fub_oauth_init`,
-        InvocationType: 'Event',
-        Payload: JSON.stringify({
-          team_id: teamId,
-          user_email: userEmail,
-          user_name: userName || 'User',
-        }),
-      })
-    );
-    console.log(`[Stripe Webhook] FUB setup email dispatched for ${userEmail}`);
-  } catch (err) {
-    console.error('[Stripe Webhook] FUB invoke failed:', err.message);
-  }
-}
+// FUB welcome email now fires from onboarding COMPLETION (TC-2.04 fix) —
+// at payment time the Cognito user does not exist yet, so the 'sign in and
+// connect FUB' email pointed at a login that could not work.
 
 // ── P2-1 HELPER: Create the broker's Cognito user ────────────────────────────
 // Non-fatal: a failure logs ERROR but does not break provisioning or the 200 ack.
@@ -401,12 +379,6 @@ export const handler = async (event) => {
       const session = stripeEvent.data.object;
       const teamId  = session.metadata?.team_id;
 
-      await triggerFubSetupEmail(
-        teamId,
-        session.customer_details?.email,
-        session.customer_details?.name
-      );
-
       console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
 
       try {
@@ -443,13 +415,6 @@ export const handler = async (event) => {
     const newStatus = subscriptionStatusFor(stripeEvent.type);
     if (!newStatus) return { statusCode: 200, body: "unhandled" };
 
-    // Backup FUB trigger on subscription.created
-    if (stripeEvent.type === 'customer.subscription.created') {
-      const subscription = stripeEvent.data.object;
-      const userEmail = subscription.metadata?.user_email;
-      const userName  = subscription.metadata?.user_name;
-      await triggerFubSetupEmail(teamId, userEmail, userName);
-    }
 
     try {
       await ddb.send(new UpdateCommand({
