@@ -79,7 +79,7 @@ resource "aws_lambda_permission" "eb_outbox_flush" {
 }
 
 # ── Monthly Twilio number release (1st of month, 09:00 UTC) ──────────────────
-# Canceled/unpaid tenants past the 30-day grace lose their number back to
+# Canceled/unpaid tenants past the grace window (trial + GRACE_BUFFER_DAYS) lose their number back to
 # Twilio's pool ($1.15/mo each otherwise, forever — incl. unconverted trials).
 # Decision logic: lambda_src/billing_cleanup/number_release.mjs (pure, tested).
 resource "aws_cloudwatch_event_rule" "number_release" {

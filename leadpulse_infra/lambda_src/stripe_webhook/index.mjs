@@ -129,6 +129,21 @@ async function provisionAndStoreTwilioNumber(teamId) {
     const purchased = await client.incomingPhoneNumbers.create(
       numberPurchaseParams(avail.phoneNumber, webhook, voiceWebhook),
     );
+    // A2P 10DLC: a bare number is UNREGISTERED — US carriers filter its SMS.
+    // Attaching it to the Messaging Service (whose campaign is registered)
+    // inherits the campaign. Secret key: messaging_service_sid (Twilio console
+    // → Messaging → Services). Fail-open with ERROR: a number that sends
+    // filtered is still better than no number, and the log makes it fixable.
+    if (t.messaging_service_sid) {
+      try {
+        await client.messaging.v1.services(t.messaging_service_sid)
+          .phoneNumbers.create({ phoneNumberSid: purchased.sid });
+      } catch (err) {
+        console.error(JSON.stringify({ level: "ERROR", event: "A2P_ATTACH_FAILED", teamId, sid: purchased.sid, error: err.message, ts: Date.now() }));
+      }
+    } else {
+      console.error(JSON.stringify({ level: "ERROR", event: "A2P_ATTACH_SKIPPED_NO_SERVICE_SID", teamId, hint: "add messaging_service_sid to the twilio secret", ts: Date.now() }));
+    }
     await ddb.send(new UpdateCommand({
       TableName:                 process.env.TABLE_NAME,
       Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },

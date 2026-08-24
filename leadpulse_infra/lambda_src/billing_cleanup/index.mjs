@@ -29,7 +29,7 @@ async function getStripeKey() {
 }
 
 // ── Monthly sweep (EventBridge number_release rule): release Twilio numbers of
-// tenants whose subscription is dead past the 30-day grace. Decision logic is
+// tenants whose subscription is dead past the grace window (trial + GRACE_BUFFER_DAYS). Decision logic is
 // pure (number_release.mjs); this loop is only I/O. Per-team failures never
 // abort the sweep.
 async function releaseSweep() {

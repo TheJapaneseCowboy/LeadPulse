@@ -7,7 +7,7 @@
  * releases numbers of tenants whose subscription is dead AND whose status has
  * been dead past a grace window.
  *
- * GRACE WINDOW (30 days): a canceled customer who returns within the window
+ * GRACE WINDOW (trial + GRACE_BUFFER_DAYS): a canceled customer who returns within the window
  * keeps nothing here — but her number has not been released yet, so support can
  * reactivate without a number change. After release the number returns to
  * Twilio's pool (Twilio quarantines before resale). We deliberately do NOT
@@ -24,7 +24,7 @@
 // value is duplicated; tests/billing_cleanup.test.mjs asserts the two are
 // equal — change one without the other and the suite fails).
 export const TRIAL_DAYS = 28;
-export const GRACE_BUFFER_DAYS = 30;
+export const GRACE_BUFFER_DAYS = 7;
 // INVARIANT: grace > trial. A trial canceled on day 1 keeps its number for the
 // full trial length plus the buffer; a trial that expires unconverted (status
 // flips to canceled at trial end) keeps it GRACE_BUFFER_DAYS beyond that. If
