@@ -77,3 +77,27 @@ resource "aws_lambda_permission" "eb_outbox_flush" {
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.outbox_flush.arn
 }
+
+# ── Monthly Twilio number release (1st of month, 09:00 UTC) ──────────────────
+# Canceled/unpaid tenants past the 30-day grace lose their number back to
+# Twilio's pool ($1.15/mo each otherwise, forever — incl. unconverted trials).
+# Decision logic: lambda_src/billing_cleanup/number_release.mjs (pure, tested).
+resource "aws_cloudwatch_event_rule" "number_release" {
+  name                = "${local.prefix}-number-release-sweep"
+  description         = "Monthly release of Twilio numbers held by dead subscriptions past grace"
+  schedule_expression = "cron(0 9 1 * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "number_release" {
+  rule      = aws_cloudwatch_event_rule.number_release.name
+  target_id = "billing-cleanup-lambda-number-release"
+  arn       = aws_lambda_function.fn["billing_cleanup"].arn
+}
+
+resource "aws_lambda_permission" "eb_number_release" {
+  statement_id  = "AllowEventBridgeNumberRelease"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["billing_cleanup"].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.number_release.arn
+}

@@ -26,7 +26,8 @@ import { signToken, verifyToken } from "./token.mjs";
 import { toE164, validateProfile, welcomeSmsBody, welcomeSmsFrom } from "./profile.mjs";   // KAN-29 (pure, tested)
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import { SecretsManagerClient, GetSecretValueCommand, CreateSecretCommand } from "@aws-sdk/client-secrets-manager";
+import { randomBytes } from "node:crypto";
 import {
   CognitoIdentityProviderClient,
   AdminCreateUserCommand,
@@ -241,6 +242,21 @@ async function complete(event) {
     }));
   } catch (err) {
     console.error(JSON.stringify({ level: "WARN", event: "FUB_WELCOME_TRIGGER_FAILED", error: err.message, ts: Date.now() }));
+  }
+
+  // 3d) Per-tenant webhook HMAC secret (non-fatal, idempotent). Lead intake via
+  // POST /v1/webhook/ingest/{teamId} validates against leadpulse/webhook/<teamId>
+  // (ingest/index.mjs) — without this record every customer needs a manual
+  // Secrets Manager op before website leads flow. Found during TC-3.01 prep.
+  try {
+    await sm.send(new CreateSecretCommand({
+      Name: `leadpulse/webhook/${teamId}`,
+      SecretString: JSON.stringify({ hmac_secret: randomBytes(32).toString("hex") }),
+    }));
+  } catch (err) {
+    if (err.name !== "ResourceExistsException") {
+      console.error(JSON.stringify({ level: "ERROR", event: "WEBHOOK_SECRET_CREATE_FAILED", team: teamId, error: err.message, ts: Date.now() }));
+    }
   }
 
   // 4) Auto-login: authenticate server-side and set the dashboard session cookies.

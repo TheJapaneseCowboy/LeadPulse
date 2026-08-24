@@ -11,6 +11,7 @@ import {                                                      // KAN-70 — pure
   MAX_FOUNDERS, COUNTER_KEY, verifyFounderToken, normalizeEmail,
   founderRecordKey, grantRecordKey, reservationKey, reservationItem,
 } from "./founders.mjs";
+import { TRIAL_DAYS } from "./trial.mjs";   // trial length: single source of truth (drift-guarded vs billing_cleanup in tests)
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
 const ddb      = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -197,7 +198,7 @@ export const handler = async (event) => {
         // page (site copy is grep-checked against "28-day"); card is collected
         // up front, first charge on day 29. Founders forever-coupon stacks: the
         // 50% discount applies from the first post-trial invoice onward.
-        trial_period_days: 28,
+        trial_period_days: TRIAL_DAYS,
         metadata: {
           team_id: teamId,
           plan: plan,

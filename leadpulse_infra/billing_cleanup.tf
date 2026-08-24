@@ -56,6 +56,19 @@ resource "aws_iam_role_policy" "billing_cleanup" {
         Resource = aws_secretsmanager_secret.stripe.arn
       },
       {
+        # Monthly Twilio number-release sweep (eventbridge.tf number_release).
+        Sid      = "TwilioKeyForNumberRelease"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.twilio.arn
+      },
+      {
+        Sid      = "SweepTeamNumbers"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Scan", "dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.main.arn
+      },
+      {
         Sid      = "Kms"
         Effect   = "Allow"
         Action   = ["kms:Decrypt", "kms:DescribeKey"]
