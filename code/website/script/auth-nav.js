@@ -31,12 +31,21 @@
     return;
   }
 
-  // Logged in → turn the link into "Log out".
-  el.textContent = "Log out";
-  el.setAttribute("href", "#");
-  el.addEventListener("click", function (e) {
+  // Logged in → the auth slot becomes "Dashboard", with a "Log out" link
+  // inserted after it (P0-05 UAT finding: logged-in visitors on the marketing
+  // site had no path back to the dashboard — the only link became Log out).
+  el.textContent = "Dashboard";
+  el.setAttribute("href", APP + "/dashboard");
+
+  var out = document.createElement("a");
+  out.className = el.className;   // same .lk styling as the nav link
+  out.id = "nav-logout";
+  out.textContent = "Log out";
+  out.setAttribute("href", "#");
+  el.parentNode.insertBefore(out, el.nextSibling);
+  out.addEventListener("click", function (e) {
     e.preventDefault();
-    el.textContent = "Logging out…";
+    out.textContent = "Logging out…";
     // Clear the session server-side (cookie + refresh-token revocation), then
     // clear the Cognito hosted session and land back on the marketing site.
     fetch(API_BASE + "/v1/session/logout", { method: "POST", credentials: "include" })

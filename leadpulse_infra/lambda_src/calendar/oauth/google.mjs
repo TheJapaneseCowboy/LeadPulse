@@ -2,11 +2,13 @@
  * Pure Google OAuth helpers for the calendar connect flow (KAN-17) — node
  * builtins only (URLSearchParams), unit-testable in CI and bundled with index.mjs.
  *
- * Scopes: calendar.readonly (freeBusy query + reading the calendar timeZone) and
- * calendar.events (create/update/delete the appointment events we book).
+ * Scopes (Google-verification minimal — 2026-08-24, readonly was rejected as
+ * over-broad and is NOT needed: the app's only reads are freeBusy queries):
+ *   calendar.freebusy — availability windows for slot proposals (non-sensitive)
+ *   calendar.events   — create/update/delete ONLY the showing events we book
  */
 export const GOOGLE_SCOPES = [
-  "https://www.googleapis.com/auth/calendar.readonly",
+  "https://www.googleapis.com/auth/calendar.freebusy",
   "https://www.googleapis.com/auth/calendar.events",
 ];
 
