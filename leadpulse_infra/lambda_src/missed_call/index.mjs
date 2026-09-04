@@ -80,7 +80,12 @@ export const handler = async (event) => {
 
     const sig    = event.headers?.["x-twilio-signature"] ?? event.headers?.["X-Twilio-Signature"] ?? "";
     const url    = `https://${event.requestContext?.domainName}${event.rawPath}`;
-    const params = Object.fromEntries(new URLSearchParams(event.body ?? "").entries());
+    // API GW HTTP APIs base64-encode form bodies (see ingest twilioHandler,
+    // 2026-08-27) — decode before parsing or signature validation always fails.
+    const rawBody = event.isBase64Encoded
+      ? Buffer.from(event.body ?? "", "base64").toString("utf8")
+      : (event.body ?? "");
+    const params = Object.fromEntries(new URLSearchParams(rawBody).entries());
 
     if (!isValidTwilioSignature(authToken, sig, url, params)) {
       log("WARN", "VOICE_SIG_FAIL", {});

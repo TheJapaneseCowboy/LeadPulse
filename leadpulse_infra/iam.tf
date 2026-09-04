@@ -51,7 +51,7 @@ resource "aws_iam_role_policy" "ingest" {
       {
         Sid      = "DynamoPutItem"
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"] # GetItem for dedup check
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"] # GetItem: dedup; UpdateItem: lead counter (LEAD_COUNTER_FAIL, 2026-08-26)
         Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
       },
       {

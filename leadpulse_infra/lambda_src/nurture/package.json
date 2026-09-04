@@ -1,1 +1,7 @@
-{"name":"nurture", "version":"1.0.0", "dependencies":{}}
+{
+  "name": "nurture",
+  "version": "1.0.0",
+  "dependencies": {
+    "twilio": "^6.0.2"
+  }
+}

@@ -98,12 +98,17 @@ export const handler = async (event) => {
 
     // Law 4: HMAC validation before touching any payload (pure, tested — KAN-66)
     const sig = event.headers?.["x-webhook-signature"] ?? "";
-    if (!verifyWebhookSignature(event.body, sig, teamSecret.hmac_secret)) {
+    // Defensive base64 handling (JSON normally arrives as text, but the
+    // form-encoded lesson of 2026-08-27 says never assume).
+    const rawBody = event.isBase64Encoded
+      ? Buffer.from(event.body ?? "", "base64").toString("utf8")
+      : (event.body ?? "");
+    if (!verifyWebhookSignature(rawBody, sig, teamSecret.hmac_secret)) {
       log("WARN", "WEBHOOK_SIGNATURE_FAIL", { teamId });
       return res(401);
     }
 
-    const payload = JSON.parse(event.body ?? "{}");
+    const payload = JSON.parse(rawBody || "{}");
 
     // Replay: timestamp freshness (5-min window)
     if (!isFresh(payload.timestamp)) return res(401, "Stale request");
@@ -257,8 +262,14 @@ export const twilioHandler = async (event) => {
     const sig     = event.headers?.["x-twilio-signature"] ?? event.headers?.["X-Twilio-Signature"] ?? "";
     const url     = `https://${event.requestContext?.domainName}${event.rawPath}`;
 
-    // Parse URL-encoded body (Twilio sends application/x-www-form-urlencoded)
-    const params  = Object.fromEntries(new URLSearchParams(event.body ?? "").entries());
+    // Parse URL-encoded body (Twilio sends application/x-www-form-urlencoded).
+    // API GW HTTP APIs deliver form-encoded bodies BASE64-encoded
+    // (isBase64Encoded=true) — parsing raw base64 made every real inbound SMS
+    // fail signature validation (TWILIO_SIG_FAIL, found 2026-08-27 UAT).
+    const rawBody = event.isBase64Encoded
+      ? Buffer.from(event.body ?? "", "base64").toString("utf8")
+      : (event.body ?? "");
+    const params  = Object.fromEntries(new URLSearchParams(rawBody).entries());
 
     const isValid = twilio.validateRequest(authToken, sig, url, params);
     if (!isValid) {
