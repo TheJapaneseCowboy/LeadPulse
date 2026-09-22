@@ -23,7 +23,7 @@
 // TRIAL_DAYS mirrors checkout/trial.mjs (lambdas zip per-directory, so the
 // value is duplicated; tests/billing_cleanup.test.mjs asserts the two are
 // equal — change one without the other and the suite fails).
-export const TRIAL_DAYS = 28;
+export const TRIAL_DAYS = 7;
 export const GRACE_BUFFER_DAYS = 7;
 // INVARIANT: grace > trial. A trial canceled on day 1 keeps its number for the
 // full trial length plus the buffer; a trial that expires unconverted (status

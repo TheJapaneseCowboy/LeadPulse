@@ -7,6 +7,6 @@
  *      duplication precedent; tests/billing_cleanup.test.mjs drift-guards the
  *      two values byte-for-byte) — the number-release grace period is DERIVED
  *      from it, so the sweep can never release a number inside a trial window.
- *   3. Site copy advertises "28-day free trial" (grep-checked at review time).
+ *   3. Site copy advertises "7-day free trial" (grep-checked at review time).
  */
-export const TRIAL_DAYS = 28;
+export const TRIAL_DAYS = 7;
