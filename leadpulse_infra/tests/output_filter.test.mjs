@@ -24,6 +24,22 @@ test("strips the internal QUALIFICATION_COMPLETE signal from outgoing text", () 
   assert.ok(!r.text.includes("QUALIFICATION_COMPLETE:"));
 });
 
+test("strips the QUALIFICATION_COMPLETE payload too — the JSON never reaches the lead", () => {
+  const r = filterOutput(
+    'Great, thanks! I\'ll have someone reach out.\nQUALIFICATION_COMPLETE: {"timeline":"30 days","price_range":"400-500k","pre_approved":true,"living_situation":"renting","motivation":"job","is_hot":true}\n',
+    "t1",
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.text, "Great, thanks! I'll have someone reach out.");
+  assert.ok(!r.text.includes("is_hot"));
+  assert.ok(!r.text.includes("{"));
+});
+
+test("strips the marker line even when the model indents it or puts text after the JSON", () => {
+  const r = filterOutput("Sounds good.\n  QUALIFICATION_COMPLETE: {\"is_hot\":false} thanks\nTalk soon!", "t1");
+  assert.equal(r.text, "Sounds good.\nTalk soon!");
+});
+
 test("flags ESCALATE and sends no text to the lead", () => {
   const r = filterOutput("ESCALATE", "t1");
   assert.equal(r.ok, true);

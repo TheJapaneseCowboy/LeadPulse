@@ -33,7 +33,8 @@ import crypto from "crypto";
 import twilio from "twilio";   // D-2: number provisioning
 import { numberPurchaseParams } from "./numbers.mjs";   // KAN-60: voice webhook on purchased numbers (pure, tested)
 import {                       // payment-boundary helpers (KAN-66, pure/tested)
-  verifyStripeSignature, subscriptionStatusFor,
+  verifyStripeSignature, subscriptionStatusForEvent, subscriptionStatusUpdateParams,
+  stripeEventDedupItem, STRIPE_EVENT_DEDUP_CONDITION,
   buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
 } from "./verify.mjs";
 
@@ -376,7 +377,23 @@ async function provisionNewTenant(session) {
   }));
 }
 
+// Event-id idempotency (launch hardening): Stripe retries for up to 3 days and
+// can deliver out of order. Marker is written only AFTER the event is fully
+// applied, so a failed run (5xx below) is retried by Stripe and re-applied.
+async function alreadyProcessed(eventId) {
+  if (!eventId) return false;
+  const r = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `STRIPEEVT#${eventId}`, SK: "EVENT" } }));
+  return Boolean(r.Item);
+}
+async function markProcessed(eventId) {
+  if (!eventId) return;
+  await ddb.send(new PutCommand({
+    TableName: process.env.TABLE_NAME, Item: stripeEventDedupItem(eventId), ConditionExpression: STRIPE_EVENT_DEDUP_CONDITION,
+  })).catch((err) => { if (err?.name !== "ConditionalCheckFailedException") throw err; });
+}
+
 export const handler = async (event) => {
+  let stripeEvent = null;
   try {
     const secrets = await getSecret();
     const sig     = event.headers?.["stripe-signature"] ?? "";
@@ -386,8 +403,13 @@ export const handler = async (event) => {
       return { statusCode: 400, body: "Invalid signature" };
     }
 
-    const stripeEvent = JSON.parse(event.body);
-    const now         = Date.now();
+    stripeEvent = JSON.parse(event.body);
+    const now   = Date.now();
+
+    if (await alreadyProcessed(stripeEvent.id)) {
+      console.log(JSON.stringify({ level: "INFO", event: "STRIPE_EVENT_DUPLICATE", id: stripeEvent.id, type: stripeEvent.type, ts: now }));
+      return { statusCode: 200, body: "duplicate" };
+    }
 
     // ── checkout.session.completed ───────────────────────────────────────────
     if (stripeEvent.type === 'checkout.session.completed') {
@@ -396,11 +418,10 @@ export const handler = async (event) => {
 
       console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
 
-      try {
-        await provisionNewTenant(session);
-      } catch (err) {
-        console.error('[Stripe Webhook] provisionNewTenant failed:', err.message);
-      }
+      // Provisioning is idempotent (conditional puts). If it throws we return
+      // 5xx (catch below) so Stripe RETRIES instead of leaving a paid customer
+      // with no tenant — previously this was swallowed and acked with 200.
+      await provisionNewTenant(session);
 
       // KAN-70: consume the founder slot + stamp the team (non-fatal).
       await consumeFounderSlot(session, teamId);
@@ -409,13 +430,14 @@ export const handler = async (event) => {
       // customer finish onboarding via a signed resume link.
       await sendWelcomeEmail(teamId, session.customer_details?.email, session.customer_details?.name);
 
-      // P2-2: removed dead `triggerFubOnboardingEmail(...)` call that threw here.
+      await markProcessed(stripeEvent.id);
       return { statusCode: 200, body: 'provisioned' };
     }
 
     // ── KAN-70: abandoned founder checkout → release the reserved slot ──────
     if (stripeEvent.type === 'checkout.session.expired') {
       await releaseFounderSlot(stripeEvent.data.object);
+      await markProcessed(stripeEvent.id);
       return { statusCode: 200, body: "released" };
     }
 
@@ -426,28 +448,34 @@ export const handler = async (event) => {
       return { statusCode: 200, body: "no team_id" };
     }
 
-    // Event → status mapping is pure and tested (verify.mjs, KAN-66).
-    const newStatus = subscriptionStatusFor(stripeEvent.type);
-    if (!newStatus) return { statusCode: 200, body: "unhandled" };
-
+    // Status comes from data.object.status (pure + tested, verify.mjs) — an
+    // `updated` no longer means "active" unconditionally.
+    const newStatus = subscriptionStatusForEvent(stripeEvent.type, stripeEvent.data?.object);
+    if (!newStatus) { await markProcessed(stripeEvent.id); return { statusCode: 200, body: "unhandled" }; }
 
     try {
-      await ddb.send(new UpdateCommand({
-        TableName: process.env.TABLE_NAME,
-        Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
-        UpdateExpression: "SET subscription_status = :s, updated_at = :t",
-        ExpressionAttributeValues: { ":s": newStatus, ":t": now },
-      }));
+      await ddb.send(new UpdateCommand(subscriptionStatusUpdateParams({
+        tableName: process.env.TABLE_NAME, teamId, status: newStatus, eventCreatedS: stripeEvent.created, nowMs: now,
+      })));
     } catch (err) {
+      if (err?.name === "ConditionalCheckFailedException") {
+        // A newer event already applied — stale delivery, ack it.
+        console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_EVENT_STALE", teamId, type: stripeEvent.type, created: stripeEvent.created, ts: now }));
+        await markProcessed(stripeEvent.id);
+        return { statusCode: 200, body: "stale" };
+      }
       console.error('[Stripe Webhook] subscription status update failed:', err.message);
       throw err;
     }
 
-    console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_UPDATED", teamId, status: newStatus, ts: now }));
+    console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_UPDATED", teamId, status: newStatus, type: stripeEvent.type, ts: now }));
+    await markProcessed(stripeEvent.id);
     return { statusCode: 200, body: "ok" };
 
   } catch (err) {
-    console.error('[Stripe Webhook] Unhandled error:', err.message);
-    return { statusCode: 200, body: "error logged" };
+    // 5xx → Stripe retries with backoff (up to 3 days). Only signature
+    // failures (400 above) and duplicates/stale events are acked without work.
+    console.error('[Stripe Webhook] Unhandled error:', err.message, stripeEvent?.type ?? "", stripeEvent?.id ?? "");
+    return { statusCode: 500, body: "error" };
   }
 };

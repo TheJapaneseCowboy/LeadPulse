@@ -110,8 +110,12 @@ export const handler = async (event) => {
       TableName:                 process.env.TABLE_NAME,
       IndexName:                 "twilio-number-index",
       KeyConditionExpression:    "twilio_number = :n",
-      ExpressionAttributeValues: { ":n": toPhone },
-      Limit: 1,
+      // SYS#OUTBOX items also carry `twilio_number` (the from-number for the
+      // deferred send) and therefore land in this GSI. Without the filter a
+      // pending outbox row could be returned instead of TEAM METADATA and the
+      // inbound would resolve to teamId "SYS#OUTBOX" (found 2026-09-22).
+      FilterExpression:          "SK = :meta",
+      ExpressionAttributeValues: { ":n": toPhone, ":meta": "METADATA" },
     }));
     if (!routingRes.Items?.length) {
       log("WARN", "VOICE_UNKNOWN_NUMBER", { to: toPhone });

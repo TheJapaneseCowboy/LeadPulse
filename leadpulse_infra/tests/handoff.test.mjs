@@ -8,6 +8,7 @@ import {
   selectHandoff,
   claimUrlFor,
   buildClaimSms,
+  DISPATCH_GUARD_CONDITION, dispatchGuardParams, dispatchGuardReleaseParams,
 } from "../lambda_src/routing/handoff.mjs";
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -147,4 +148,25 @@ test("buildClaimSms: falls back for missing lead fields, always includes claim U
   assert.ok(body.includes("New lead"));
   assert.ok(body.includes("a property"));
   assert.ok(body.includes(url));
+});
+
+// ── Dispatch guard: exactly one dispatch per lead ───────────────────────────
+test("dispatchGuardParams: conditional single-shot marker on the LEAD row, never creates a row", () => {
+  const p = dispatchGuardParams({ tableName: "tbl", teamId: "t1", leadId: "LEAD#+15551234567", nowMs: 1_000 });
+  assert.deepEqual(p.Key, { PK: "TEAM#t1#LEAD", SK: "LEAD#+15551234567" });
+  assert.equal(p.ConditionExpression, DISPATCH_GUARD_CONDITION);
+  assert.match(p.ConditionExpression, /attribute_exists\(PK\)/);                     // no phantom leads
+  assert.match(p.ConditionExpression, /attribute_not_exists\(routing_dispatched_at\)/); // once only
+  assert.match(p.ConditionExpression, /routing_status = :pending/);                     // CLAIMED never re-paged
+  assert.equal(p.ExpressionAttributeValues[":pending"], "PENDING");
+  assert.equal(p.ExpressionAttributeValues[":now"], 1_000);
+  assert.equal(p.UpdateExpression, "SET routing_dispatched_at = :now");
+});
+test("dispatchGuardParams: refuses incomplete input", () => {
+  assert.throws(() => dispatchGuardParams({ tableName: "tbl", teamId: "t1" }), /required/);
+});
+test("dispatchGuardReleaseParams: removes only the marker, leaves routing_status untouched", () => {
+  const p = dispatchGuardReleaseParams({ tableName: "tbl", teamId: "t1", leadId: "LEAD#+1" });
+  assert.equal(p.UpdateExpression, "REMOVE routing_dispatched_at");
+  assert.ok(!/routing_status/.test(p.UpdateExpression));
 });

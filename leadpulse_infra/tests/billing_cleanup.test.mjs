@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  classifyCancelResponse, cancellationIntent, parseIntent,
+  classifyCancelResponse, cancellationIntent, parseIntent, numberReleaseIntent, INTENT_KINDS,
 } from "../lambda_src/billing_cleanup/stripe_cancel.mjs";
 
 // Guaranteed cancellation: the consumer must be idempotent (at-least-once
@@ -102,4 +102,22 @@ test("releaseUrl + classifyReleaseResponse", () => {
   assert.equal(classifyReleaseResponse(404), "done"); // already released — idempotent
   assert.equal(classifyReleaseResponse(401), "failed");
   assert.equal(classifyReleaseResponse(500), "failed");
+});
+
+// ── Twilio number release on account delete (launch hardening) ──────────────
+test("numberReleaseIntent round-trips through parseIntent", () => {
+  const i = numberReleaseIntent("t1", "PN123", "2026-09-22T00:00:00.000Z");
+  assert.deepEqual(parseIntent(JSON.stringify(i)), {
+    kind: "twilio_number_release", team_id: "t1", number_sid: "PN123", requested_at: "2026-09-22T00:00:00.000Z",
+  });
+  assert.ok(INTENT_KINDS.includes("twilio_number_release"));
+});
+test("numberReleaseIntent refuses incomplete input; parseIntent rejects a release without a sid", () => {
+  assert.throws(() => numberReleaseIntent("t1", null), /required/);
+  assert.equal(parseIntent('{"kind":"twilio_number_release","team_id":"t1"}'), null);
+  assert.equal(parseIntent('{"kind":"twilio_number_release","number_sid":"PN1"}'), null); // no team
+});
+test("parseIntent still accepts the Stripe cancel shape unchanged", () => {
+  assert.deepEqual(parseIntent('{"kind":"stripe_subscription_cancel","team_id":"t1","subscription_id":"sub_1"}'),
+    { kind: "stripe_subscription_cancel", team_id: "t1", subscription_id: "sub_1" });
 });

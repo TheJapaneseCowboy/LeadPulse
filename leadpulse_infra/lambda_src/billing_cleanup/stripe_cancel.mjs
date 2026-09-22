@@ -25,12 +25,25 @@ export function cancellationIntent(teamId, subId, nowIso = new Date().toISOStrin
   return { kind: "stripe_subscription_cancel", team_id: teamId, subscription_id: subId, requested_at: nowIso };
 }
 
+/**
+ * Durable Twilio number-release intent (launch hardening): account deletion
+ * purges TEAM METADATA, so the monthly sweep can never see the number again —
+ * without this intent every deleted tenant's number leaked at $1.15/mo forever.
+ */
+export function numberReleaseIntent(teamId, numberSid, nowIso = new Date().toISOString()) {
+  if (!teamId || !numberSid) throw new Error("teamId and numberSid required");
+  return { kind: "twilio_number_release", team_id: teamId, number_sid: numberSid, requested_at: nowIso };
+}
+
+export const INTENT_KINDS = Object.freeze(["stripe_subscription_cancel", "twilio_number_release"]);
+
 /** Parse + validate an SQS message body. Returns intent or null (poison). */
 export function parseIntent(body) {
   try {
     const m = JSON.parse(body);
-    if (m?.kind !== "stripe_subscription_cancel") return null;
-    if (!m.subscription_id || !m.team_id) return null;
-    return m;
+    if (!m?.team_id) return null;
+    if (m.kind === "stripe_subscription_cancel") return m.subscription_id ? m : null;
+    if (m.kind === "twilio_number_release")      return m.number_sid      ? m : null;
+    return null;
   } catch { return null; }
 }

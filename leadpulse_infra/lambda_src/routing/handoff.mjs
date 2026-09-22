@@ -118,3 +118,38 @@ export function buildClaimSms(lead, claimUrl) {
     `Tap to claim (3 min window): ${claimUrl}`,
   ].join(" ");
 }
+
+// ── Dispatch guard (launch hardening) ───────────────────────────────────────
+// The ai lambda invokes routing on EVERY turn whose raw model output contains
+// QUALIFICATION_COMPLETE — a chatty lead re-paged the agent and re-armed the
+// 3-minute escalation on each turn, and an already-CLAIMED lead was dispatched
+// again. This conditional update claims the right to dispatch exactly once per
+// lead: it succeeds only when the LEAD row exists, is still PENDING (or has no
+// status yet) and has never been dispatched. It never creates a row
+// (attribute_exists(PK)), so a reply from an unknown number cannot mint a lead.
+// The state machine is untouched: routing_status stays PENDING → CLAIMED; the
+// marker is a separate attribute so the dashboard claim condition and the
+// escalation PENDING check keep working unchanged.
+export const DISPATCH_GUARD_CONDITION =
+  "attribute_exists(PK) AND attribute_not_exists(routing_dispatched_at) AND (attribute_not_exists(routing_status) OR routing_status = :pending)";
+
+export function dispatchGuardParams({ tableName, teamId, leadId, nowMs = Date.now() }) {
+  if (!tableName || !teamId || !leadId) throw new Error("tableName, teamId, leadId required");
+  return {
+    TableName:                 tableName,
+    Key:                       { PK: `TEAM#${teamId}#LEAD`, SK: leadId },
+    UpdateExpression:          "SET routing_dispatched_at = :now",
+    ConditionExpression:       DISPATCH_GUARD_CONDITION,
+    ExpressionAttributeValues: { ":now": nowMs, ":pending": "PENDING" },
+  };
+}
+
+/** Undo the guard when dispatch itself failed, so Lambda's async retry can re-dispatch. */
+export function dispatchGuardReleaseParams({ tableName, teamId, leadId }) {
+  return {
+    TableName:           tableName,
+    Key:                 { PK: `TEAM#${teamId}#LEAD`, SK: leadId },
+    UpdateExpression:    "REMOVE routing_dispatched_at",
+    ConditionExpression: "attribute_exists(PK)",
+  };
+}

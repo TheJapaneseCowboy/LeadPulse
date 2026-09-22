@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   verifyStripeSignature, signStripePayload,
-  subscriptionStatusFor, buildTenantMetadataItem,
+  subscriptionStatusFor, subscriptionStatusForEvent, statusFromStripeObject,
+  stripeEventDedupItem, STRIPE_EVENT_DEDUP_CONDITION, STRIPE_EVENT_TTL_S, subscriptionStatusUpdateParams,
+  buildTenantMetadataItem,
   PLAN_MAX_AGENTS, TENANT_PROVISION_CONDITION,
 } from "../lambda_src/stripe_webhook/verify.mjs";
 
@@ -110,4 +112,50 @@ test("replay: a replayed event derives the identical PK/SK, so the conditional p
   // The guard itself is part of the contract: without attribute_not_exists a
   // replay would overwrite live subscription_status back to "active".
   assert.equal(TENANT_PROVISION_CONDITION, "attribute_not_exists(PK)");
+});
+
+// ── Launch hardening: status from data.object, event dedupe, ordering guard ──
+test("statusFromStripeObject: our vocabulary is unchanged (trialing stays active)", () => {
+  assert.equal(statusFromStripeObject("active"),             "active");
+  assert.equal(statusFromStripeObject("trialing"),           "active");   // ingest/reply gate check === "active"
+  assert.equal(statusFromStripeObject("past_due"),           "past_due");
+  assert.equal(statusFromStripeObject("unpaid"),             "past_due");
+  assert.equal(statusFromStripeObject("canceled"),           "canceled");
+  assert.equal(statusFromStripeObject("incomplete_expired"), "canceled");
+  assert.equal(statusFromStripeObject("incomplete"),         null);       // leave stored status alone
+  assert.equal(statusFromStripeObject("paused"),             null);
+  assert.equal(statusFromStripeObject(undefined),            null);
+});
+test("subscriptionStatusForEvent: `updated` no longer means active — it carries the object status", () => {
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "canceled" }), "canceled");
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "past_due" }), "past_due");
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "trialing" }), "active");
+  assert.equal(subscriptionStatusForEvent("customer.subscription.created", { status: "trialing" }), "active");
+  // cancel_at_period_end=true while still active is still active until `deleted`
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "active", cancel_at_period_end: true }), "active");
+});
+test("subscriptionStatusForEvent: deleted → canceled regardless of object status; payment_failed → past_due", () => {
+  assert.equal(subscriptionStatusForEvent("customer.subscription.deleted", { status: "active" }), "canceled");
+  assert.equal(subscriptionStatusForEvent("invoice.payment_failed", { status: "whatever" }), "past_due");
+});
+test("subscriptionStatusForEvent: unknown object status falls back to the event map; unknown events → null", () => {
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "incomplete" }), "active");
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", {}), "active");
+  assert.equal(subscriptionStatusForEvent("invoice.paid", { status: "active" }), null);
+});
+test("stripeEventDedupItem: PK-only key family with a 30-day TTL; conditional put", () => {
+  const it = stripeEventDedupItem("evt_123", 1_000_000);
+  assert.deepEqual([it.PK, it.SK], ["STRIPEEVT#evt_123", "EVENT"]);
+  assert.equal(it.expires_at, 1_000 + STRIPE_EVENT_TTL_S);
+  assert.equal(STRIPE_EVENT_DEDUP_CONDITION, "attribute_not_exists(PK)");
+  assert.throws(() => stripeEventDedupItem(""), /required/);
+});
+test("subscriptionStatusUpdateParams: a stale event cannot overwrite a newer one", () => {
+  const p = subscriptionStatusUpdateParams({ tableName: "tbl", teamId: "t1", status: "canceled", eventCreatedS: 1_700_000_000, nowMs: 5 });
+  assert.deepEqual(p.Key, { PK: "TEAM#t1", SK: "METADATA" });
+  assert.match(p.ConditionExpression, /attribute_not_exists\(stripe_event_created\) OR stripe_event_created <= :c/);
+  assert.equal(p.ExpressionAttributeValues[":c"], 1_700_000_000);
+  assert.equal(p.ExpressionAttributeValues[":s"], "canceled");
+  assert.match(p.UpdateExpression, /stripe_event_created = :c/);
+  assert.throws(() => subscriptionStatusUpdateParams({ tableName: "tbl", teamId: "t1" }), /required/);
 });

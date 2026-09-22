@@ -69,3 +69,22 @@ export function replyAction(body, wasOptedOut) {
 export function suppressionItem(teamId, phone, nowIso = new Date().toISOString()) {
   return { PK: `TEAM#${teamId}#OPTOUT`, SK: phone, opted_out_at: nowIso, channel: "sms" };
 }
+
+/**
+ * Reply-path gate (launch hardening): an inbound SMS may only reach the AI when
+ *   (a) the tenant's subscription is live ("active" — the same gate the signed
+ *       ingest webhook applies), and
+ *   (b) a LEAD row already exists for this phone on this tenant — i.e. the
+ *       number came in through a consented intake path (signed webhook, FUB
+ *       gate, or missed-call text-back) and has not aged out of the hot window.
+ * Without (b) any stranger texting a tenant number got a Claude conversation
+ * with no consent record and no LEAD; without (a) a canceled/past_due tenant
+ * kept consuming Anthropic + Twilio on replies.
+ * STOP/START handling runs BEFORE this gate so opt-outs are always honored.
+ *   → { allow: true } | { allow: false, reason: "subscription_inactive" | "unknown_lead" }
+ */
+export function replyGate({ team, leadItem }) {
+  if (team?.subscription_status !== "active") return { allow: false, reason: "subscription_inactive" };
+  if (!leadItem) return { allow: false, reason: "unknown_lead" };
+  return { allow: true };
+}

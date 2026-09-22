@@ -34,7 +34,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import twilio from "twilio";                               // FIX 1 — import Twilio
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
-import { selectHandoff, buildClaimSms, claimUrlFor } from "./handoff.mjs"; // KAN-19 handoff decision (pure, tested)
+import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -80,6 +80,31 @@ export const handler = async (event) => {
   if (!teamRes.Item.PK.startsWith(`TEAM#${teamId}`))
     throw new Error("TenantViolation");
 
+  // Dispatch guard (launch hardening): exactly one dispatch per lead. The ai
+  // lambda invokes us on every turn the model repeats QUALIFICATION_COMPLETE;
+  // a CLAIMED or already-dispatched lead must not page anyone again. Pure
+  // params (handoff.mjs); ConditionalCheckFailed == "someone already did this".
+  try {
+    await ddb.send(new UpdateCommand(dispatchGuardParams({ tableName: process.env.TABLE_NAME, teamId, leadId })));
+  } catch (err) {
+    if (err?.name === "ConditionalCheckFailedException") {
+      console.log(JSON.stringify({ level: "INFO", event: "ROUTING_SKIP_ALREADY_DISPATCHED", teamId, leadId, ts: Date.now() }));
+      return { ok: true, skipped: "already_dispatched" };
+    }
+    throw err;
+  }
+
+  try {
+    return await dispatchOnce({ teamId, leadId, lead, teamRes });
+  } catch (err) {
+    // Dispatch failed after we claimed the guard (Twilio/SQS/unroutable):
+    // release it so Lambda's async retry can try again, then rethrow.
+    await ddb.send(new UpdateCommand(dispatchGuardReleaseParams({ tableName: process.env.TABLE_NAME, teamId, leadId }))).catch(() => {});
+    throw err;
+  }
+};
+
+async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
   // Load all agents for this team — PK scoped (Law 2).
   const agentsRes = await ddb.send(new QueryCommand({
     TableName: process.env.TABLE_NAME,
@@ -157,7 +182,7 @@ export const handler = async (event) => {
   });
 
   return { ok: true, dispatched: selected.SK };
-};
+}
 
 // Sign the one-time claim JWT, send the claim SMS, log, set the 3-minute
 // escalation timer. Shared by the multi-agent round-robin path and the KAN-19

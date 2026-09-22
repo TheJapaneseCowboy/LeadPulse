@@ -8,6 +8,7 @@ import {
   busyFromAppointments, buildFreeBusyBody, parseBusyIntervals,
   isGoogleTokenExpired, buildGoogleRefreshForm,
   hasBookingLink, stripBookingLinks, buildSlotFallbackText,
+  shouldReplaceConfirmationText,
 } from "../lambda_src/ai/scheduling.mjs";
 import { generateCandidateSlots } from "../lambda_src/ai/slots.mjs";
 import { filterOutput } from "../lambda_src/ai/filter.mjs";
@@ -199,4 +200,21 @@ test("defaults: Sunday closed, weekdays open; 2-hour minimum notice", () => {
   assert.equal(DEFAULT_WORKING_HOURS[0], null);
   assert.deepEqual(DEFAULT_WORKING_HOURS[1], { open: "09:00", close: "18:00" });
   assert.equal(MIN_NOTICE_MS, 7_200_000);
+});
+
+// ── AC1 extended: never confirm a slot that was not booked ──────────────────
+test("shouldReplaceConfirmationText: rejected / slot_taken / error outcomes replace the model text", () => {
+  const c = { startISO: "2026-07-08T15:00:00.000Z" };
+  for (const outcome of ["rejected", "slot_taken", "error", "none"]) {
+    assert.equal(shouldReplaceConfirmationText({ confirmation: c, filteredOk: true, outcome }), true, outcome);
+  }
+});
+test("shouldReplaceConfirmationText: booked and duplicate (SQS replay) keep the confirmation", () => {
+  const c = { startISO: "2026-07-08T15:00:00.000Z" };
+  assert.equal(shouldReplaceConfirmationText({ confirmation: c, filteredOk: true, outcome: "booked" }), false);
+  assert.equal(shouldReplaceConfirmationText({ confirmation: c, filteredOk: true, outcome: "duplicate" }), false);
+});
+test("shouldReplaceConfirmationText: no confirmation marker or blocked output → untouched", () => {
+  assert.equal(shouldReplaceConfirmationText({ confirmation: null, filteredOk: true, outcome: "none" }), false);
+  assert.equal(shouldReplaceConfirmationText({ confirmation: { startISO: "x" }, filteredOk: false, outcome: "rejected" }), false);
 });

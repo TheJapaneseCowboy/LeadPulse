@@ -39,7 +39,7 @@ import { isOptOut } from "./optout.mjs";            // TCPA opt-out keywords (pu
 import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
 import {                                            // security helpers (KAN-66, pure/tested)
   verifyWebhookSignature, isFresh, hasConsent,
-  nonceKey, dedupKey, replyAction, suppressionItem,
+  nonceKey, dedupKey, replyAction, replyGate, suppressionItem,
 } from "./security.mjs";
 import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
 
@@ -289,8 +289,12 @@ export const twilioHandler = async (event) => {
       TableName:                 process.env.TABLE_NAME,
       IndexName:                 "twilio-number-index",       // GSI: twilio_number → PK
       KeyConditionExpression:    "twilio_number = :n",
-      ExpressionAttributeValues: { ":n": toPhone },
-      Limit: 1,
+      // SYS#OUTBOX items also carry `twilio_number` (the from-number for the
+      // deferred send) and therefore land in this GSI. Without the filter a
+      // pending outbox row could be returned instead of TEAM METADATA and the
+      // inbound would resolve to teamId "SYS#OUTBOX" (found 2026-09-22).
+      FilterExpression:          "SK = :meta",
+      ExpressionAttributeValues: { ":n": toPhone, ":meta": "METADATA" },
     }));
 
     if (!routingRes.Items?.length) {
@@ -298,6 +302,7 @@ export const twilioHandler = async (event) => {
       return res(200, "ok");
     }
 
+    if (!routingRes.Items[0].PK?.startsWith("TEAM#")) throw new Error("TenantViolation"); // Law 8
     const teamId = routingRes.Items[0].PK.replace("TEAM#", "");
     const source = routingRes.Items[0].source ?? "unknown";  // "zillow", "facebook", etc.
 
@@ -356,6 +361,20 @@ export const twilioHandler = async (event) => {
       // Still opted out — drop silently, never engage.
       console.log(JSON.stringify({ level: "INFO", event: "LEAD_OPTOUT_DROP", ts: Date.now() }));
       return twiml;
+    }
+
+    // Reply gate (launch hardening): only live tenants, only known leads.
+    // Runs AFTER the STOP/START handling above so opt-outs are always honored.
+    // The GSI hit is METADATA (projection ALL), so no extra read for the team.
+    const leadRow = await ddb.send(new GetCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${fromPhone}` },
+      ProjectionExpression: "PK",
+    }));
+    const gate = replyGate({ team: routingRes.Items[0], leadItem: leadRow.Item });
+    if (!gate.allow) {
+      log("WARN", "TWILIO_REPLY_REJECTED", { reason: gate.reason, teamId, phone: fromPhone }); // Law 7: masked
+      return twiml; // silent: no AI turn, no consent record, no spend
     }
 
     // Enqueue the reply into the same lead queue — AI Lambda handles it

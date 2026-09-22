@@ -49,10 +49,16 @@ resource "aws_iam_role_policy" "ingest" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "DynamoPutItem"
+        Sid      = "DynamoLeadWrites"
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"] # GetItem: dedup; UpdateItem: lead counter (LEAD_COUNTER_FAIL, 2026-08-26)
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"] # GetItem: dedup + reply gate; UpdateItem: lead counter (LEAD_COUNTER_FAIL, 2026-08-26); DeleteItem: START resubscribe clears the OPTOUT marker
         Resource = [local.table_arn, aws_dynamodb_table.consent.arn]
+      },
+      {
+        Sid      = "DynamoNumberRouting"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"] # twilioHandler: twilio_number → TEAM METADATA (ingest/index.mjs QueryCommand on the GSI)
+        Resource = ["${local.table_arn}/index/twilio-number-index"]
       },
       {
         Sid      = "SQSSend"

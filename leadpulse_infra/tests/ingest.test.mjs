@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   verifyWebhookSignature, isFresh, hasConsent,
-  nonceKey, dedupKey, replyAction, suppressionItem,
+  nonceKey, dedupKey, replyAction, replyGate, suppressionItem,
   FRESHNESS_WINDOW_MS,
 } from "../lambda_src/ingest/security.mjs";
 
@@ -117,4 +118,35 @@ test("suppressionItem writes the marker the AI + outbox flush both honor", () =>
     opted_out_at: "2026-07-02T00:00:00.000Z",
     channel: "sms",
   });
+});
+
+// ── Reply gate (launch hardening): live tenant + known lead only ─────────────
+test("replyGate: active tenant with an existing LEAD row → allow", () => {
+  assert.deepEqual(replyGate({ team: { subscription_status: "active" }, leadItem: { PK: "TEAM#t1#LEAD" } }), { allow: true });
+});
+test("replyGate: canceled / past_due / missing status → subscription_inactive", () => {
+  for (const status of ["canceled", "past_due", "trialing", undefined]) {
+    assert.deepEqual(replyGate({ team: { subscription_status: status }, leadItem: { PK: "x" } }), { allow: false, reason: "subscription_inactive" }, String(status));
+  }
+});
+test("replyGate: active tenant but no LEAD row (stranger / aged-out lead) → unknown_lead", () => {
+  assert.deepEqual(replyGate({ team: { subscription_status: "active" }, leadItem: undefined }), { allow: false, reason: "unknown_lead" });
+});
+test("replyGate: subscription check wins over lead check (no spend for dead tenants)", () => {
+  assert.equal(replyGate({ team: { subscription_status: "canceled" }, leadItem: undefined }).reason, "subscription_inactive");
+});
+
+// ── Contract: twilio-number-index lookups must filter to METADATA ───────────
+// SYS#OUTBOX rows carry `twilio_number` too and land in the same GSI; an
+// unfiltered Limit-1 query could resolve an inbound SMS/call to "SYS#OUTBOX".
+test("twilio-number-index queries in ingest and missed_call filter SK = METADATA and never Limit: 1", () => {
+  for (const rel of ["../lambda_src/ingest/index.mjs", "../lambda_src/missed_call/index.mjs"]) {
+    const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+    const i = src.indexOf('IndexName:                 "twilio-number-index"');
+    assert.ok(i > 0, rel);
+    const block = src.slice(i, src.indexOf("}));", i));
+    assert.match(block, /FilterExpression:\s+"SK = :meta"/, rel);
+    assert.match(block, /":meta": "METADATA"/, rel);
+    assert.doesNotMatch(block, /Limit:\s*1/, rel);
+  }
 });

@@ -36,6 +36,7 @@ import {                                        // KAN-33 time negotiation (pure
   isGoogleTokenExpired, buildGoogleRefreshForm,
   hasBookingLink, stripBookingLinks, buildSlotFallbackText,
   buildGoogleEventsUrl, buildGoogleEventUrl, buildSlotTakenText,   // KAN-18
+  shouldReplaceConfirmationText,                                     // AC1 extended: no false confirmations
 } from "./scheduling.mjs";
 import { suppressionKey, normalizeEmail as normalizeSuppressionEmail } from "./suppression.mjs";   // KAN-74 bounce/complaint suppression (pure, tested)
 import {                                        // KAN-32/KAN-18 appointment record + writer helpers (pure, tested)
@@ -438,9 +439,13 @@ export const handler = async (event) => {
         }
       }
 
-      // AC1: never confirm to the lead a slot someone else just took — swap the
-      // outbound text for an apology + fresh options instead.
-      if (bookingOutcome === "slot_taken") {
+      // AC1: never confirm to the lead a slot that was NOT booked — taken by
+      // someone else, no longer offered (slid inside the 2h notice window or
+      // recomputed away since the offer), or a write failure. All get the
+      // apology + fresh options. "duplicate" is the SQS-retry case where the
+      // appointment already exists, so the confirmation text is correct.
+      // Decision is pure + tested (scheduling.mjs shouldReplaceConfirmationText).
+      if (shouldReplaceConfirmationText({ confirmation, filteredOk: filtered.ok, outcome: bookingOutcome })) {
         filtered.text = buildSlotTakenText(slots, schedTz);
       }
 

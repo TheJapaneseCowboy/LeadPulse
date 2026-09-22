@@ -387,14 +387,35 @@ export const handler = async (event) => {
     if (route === "POST /v1/account/delete") {
       if (role !== "broker") return json(403, { error: "brokers only" });
 
-      // Grab the subscription id before we wipe the team record.
-      let subId = null;
+      // Grab the subscription id + Twilio number sid before we wipe the team record.
+      let subId = null, numberSid = null;
       try {
         const meta = await doc.send(new GetCommand({
           TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
         }));
-        subId = meta.Item?.stripe_subscription_id ?? null;
+        subId     = meta.Item?.stripe_subscription_id ?? null;
+        numberSid = meta.Item?.twilio_number_sid      ?? null;
       } catch (e) { /* non-fatal */ }
+
+      // 0a) DURABLE Twilio number-release intent (launch hardening). The purge
+      // below deletes METADATA, so the monthly release sweep could never see
+      // this number again — it would bill forever. Same queue/consumer/DLQ
+      // guarantee as the Stripe cancel. Shape: billing_cleanup/stripe_cancel.mjs numberReleaseIntent.
+      if (numberSid) {
+        try {
+          await sqsBilling.send(new SendMessageCommand({
+            QueueUrl: process.env.BILLING_CLEANUP_QUEUE_URL,
+            MessageBody: JSON.stringify({
+              kind: "twilio_number_release",
+              team_id: teamId,
+              number_sid: numberSid,
+              requested_at: new Date().toISOString(),
+            }),
+          }));
+        } catch (e) {
+          console.log(JSON.stringify({ level: "ERROR", event: "NUMBER_RELEASE_ENQUEUE_FAILED", teamId, numberSid, error: e.message, ts: Date.now() }));
+        }
+      }
 
       // 0) DURABLE cancellation intent, enqueued BEFORE any destructive step.
       // The billing_cleanup consumer retries until Stripe confirms, so billing

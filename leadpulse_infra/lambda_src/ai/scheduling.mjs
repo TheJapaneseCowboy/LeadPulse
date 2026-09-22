@@ -253,3 +253,16 @@ export function buildSlotTakenText(slots = [], tz = "America/New_York") {
   const opts = slots.slice(0, 2).map((s) => formatSlotLabel(s.startMs, tz));
   return `Sorry — that time was just taken. Would ${opts.join(" or ")} work instead?`;
 }
+
+/**
+ * KAN-18 AC1 (extended): the model's "you're all set" text may only go out when
+ * the slot it confirmed was actually written. Any other outcome — slot taken,
+ * confirmation rejected (not offered / in the past / beyond horizon), write
+ * error — must be replaced with the apology + fresh options. "duplicate" is an
+ * SQS-retry replay of an already-booked slot, so the confirmation stands.
+ * Blocked output (filteredOk=false) is handled by the BLOCK path, not here.
+ */
+export function shouldReplaceConfirmationText({ confirmation, filteredOk, outcome }) {
+  if (!confirmation || !filteredOk) return false;
+  return outcome !== "booked" && outcome !== "duplicate";
+}

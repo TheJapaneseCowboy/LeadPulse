@@ -27,6 +27,30 @@ async function getStripeKey() {
   _exp = Date.now() + 300_000;
   return _key;
 }
+let _tw = null, _twExp = 0;
+async function getTwilio() {
+  if (_tw && Date.now() < _twExp) return _tw;
+  const r = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO }));
+  const t = JSON.parse(r.SecretString);
+  _tw = { accountSid: t.accountSid, auth: "Basic " + Buffer.from(`${t.apiKeySid}:${t.apiKeySecret}`).toString("base64") };
+  _twExp = Date.now() + 300_000;
+  return _tw;
+}
+
+// Account-delete intent: release the tenant's Twilio number. Idempotent —
+// 204 (released) and 404 (already gone) are both done; anything else retries
+// via SQS redelivery up to the DLQ (same guarantee as the Stripe cancel).
+async function releaseNumberIntent(intent) {
+  const tw = await getTwilio();
+  const resp = await fetch(releaseUrl(tw.accountSid, intent.number_sid), { method: "DELETE", headers: { Authorization: tw.auth } });
+  const verdict = classifyReleaseResponse(resp.status) === "done" ? "done" : "retry";
+  console.log(JSON.stringify({
+    level: verdict === "done" ? "INFO" : "WARN",
+    event: verdict === "done" ? "NUMBER_RELEASED_ON_DELETE" : "NUMBER_RELEASE_RETRY",
+    teamId: intent.team_id, numberSid: intent.number_sid, status: resp.status, ts: Date.now(),
+  }));
+  return verdict;
+}
 
 // ── Monthly sweep (EventBridge number_release rule): release Twilio numbers of
 // tenants whose subscription is dead past the grace window (trial + GRACE_BUFFER_DAYS). Decision logic is
@@ -82,6 +106,15 @@ export const handler = async (event) => {
     if (!intent) {
       // Poison message — log and drop (do NOT retry forever).
       console.error(JSON.stringify({ level: "ERROR", event: "BILLING_CLEANUP_POISON", body: String(record.body).slice(0, 200), ts: Date.now() }));
+      continue;
+    }
+    if (intent.kind === "twilio_number_release") {
+      try {
+        if (await releaseNumberIntent(intent) === "retry") batchItemFailures.push({ itemIdentifier: record.messageId });
+      } catch (err) {
+        console.error(JSON.stringify({ level: "ERROR", event: "NUMBER_RELEASE_ERROR", numberSid: intent.number_sid, error: err.message, ts: Date.now() }));
+        batchItemFailures.push({ itemIdentifier: record.messageId });
+      }
       continue;
     }
     try {

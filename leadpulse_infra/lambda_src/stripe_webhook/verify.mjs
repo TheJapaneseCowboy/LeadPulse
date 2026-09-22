@@ -38,7 +38,7 @@ export function signStripePayload(payload, secret, ts = Math.floor(Date.now() / 
 
 export const PLAN_MAX_AGENTS = { solo: 1, team: 10, brokerage: 50 };
 
-/** Subscription lifecycle event → subscription_status (null = unhandled). */
+/** Subscription lifecycle event → subscription_status (null = unhandled). Event-type-only fallback. */
 export function subscriptionStatusFor(eventType) {
   return {
     "customer.subscription.created": "active",
@@ -46,6 +46,69 @@ export function subscriptionStatusFor(eventType) {
     "customer.subscription.deleted": "canceled",
     "invoice.payment_failed":        "past_due",
   }[eventType] ?? null;
+}
+
+/**
+ * Stripe subscription.status → our subscription_status. Our vocabulary is
+ * deliberately unchanged (active | past_due | canceled): ingest and the reply
+ * gate check `=== "active"`, so "trialing" MUST stay "active".
+ *   active, trialing            → active
+ *   past_due, unpaid            → past_due   (unpaid = dunning exhausted but not canceled; keep gated as past_due
+ *                                             — number_release treats it as releasable via RELEASABLE_STATUSES)
+ *   canceled, incomplete_expired→ canceled
+ *   incomplete, paused, other   → null (leave the stored status alone)
+ */
+export function statusFromStripeObject(objectStatus) {
+  return {
+    active: "active", trialing: "active",
+    past_due: "past_due", unpaid: "past_due",
+    canceled: "canceled", incomplete_expired: "canceled",
+  }[objectStatus] ?? null;
+}
+
+/**
+ * Status to store for a lifecycle event. `customer.subscription.updated`
+ * previously mapped to "active" unconditionally — an `updated` carrying
+ * status "canceled" (cancel_at_period_end reaching its end, or arriving after
+ * `deleted`) resurrected a dead tenant. Now:
+ *   subscription.created/updated → from data.object.status (fallback: event map)
+ *   subscription.deleted         → canceled (regardless of object status)
+ *   invoice.payment_failed       → past_due
+ */
+export function subscriptionStatusForEvent(eventType, dataObject) {
+  if (eventType === "customer.subscription.deleted") return "canceled";
+  if (eventType === "invoice.payment_failed")        return "past_due";
+  if (eventType === "customer.subscription.created" || eventType === "customer.subscription.updated") {
+    return statusFromStripeObject(dataObject?.status) ?? subscriptionStatusFor(eventType);
+  }
+  return null;
+}
+
+/**
+ * Idempotency marker for a Stripe event id (Stripe retries for up to 3 days
+ * and may deliver out of order). PK-only key family, 30-day TTL.
+ */
+export const STRIPE_EVENT_TTL_S = 30 * 86_400;
+export function stripeEventDedupItem(eventId, nowMs = Date.now()) {
+  if (!eventId) throw new Error("eventId required");
+  return { PK: `STRIPEEVT#${eventId}`, SK: "EVENT", ts: nowMs, expires_at: Math.floor(nowMs / 1000) + STRIPE_EVENT_TTL_S };
+}
+export const STRIPE_EVENT_DEDUP_CONDITION = "attribute_not_exists(PK)";
+
+/**
+ * Ordering guard for status writes: only apply an event whose `created` is at
+ * or after the last applied one, so a late-arriving stale `updated` cannot
+ * overwrite a newer `deleted`. First write (no stored ts) always applies.
+ */
+export function subscriptionStatusUpdateParams({ tableName, teamId, status, eventCreatedS, nowMs = Date.now() }) {
+  if (!tableName || !teamId || !status) throw new Error("tableName, teamId, status required");
+  return {
+    TableName:                 tableName,
+    Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },
+    UpdateExpression:          "SET subscription_status = :s, updated_at = :t, stripe_event_created = :c",
+    ConditionExpression:       "attribute_not_exists(stripe_event_created) OR stripe_event_created <= :c",
+    ExpressionAttributeValues: { ":s": status, ":t": nowMs, ":c": Number(eventCreatedS ?? 0) },
+  };
 }
 
 /** Idempotency guard for all tenant provisioning writes. */
