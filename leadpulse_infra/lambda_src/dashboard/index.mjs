@@ -31,6 +31,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs"; // durable 
 import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3DeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./billing_config.mjs"; // KAN-65 (pure, tested)
+import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -117,20 +118,20 @@ export const handler = async (event) => {
 
     // ── Performance metrics — four read-only tiles (KAN-21) ──────────────────
     if (route === "GET /v1/metrics") {
-      const q = (suffix) => doc.send(new QueryCommand({
+      // Paginated: one Query page is ≤ 1 MB, so a tenant with a few hundred
+      // conversations would otherwise see tiles computed from a prefix of the
+      // data. queryPages follows LastEvaluatedKey to the end (50-page cap).
+      const q = (suffix) => queryPages((p) => doc.send(new QueryCommand(p)), {
         TableName: process.env.TABLE_NAME,
         KeyConditionExpression: "PK = :pk",
         ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#${suffix}` },
-      }));
+      });
       // KAN-69: METADATA carries the lifetime leads_received_total counter so
       // the tile never decreases when leads age out of the 180-day hot window.
-      const [leadsRes, convRes, apptRes, metaRes] = await Promise.all([
+      const [leads, convTurns, appts, metaRes] = await Promise.all([
         q("LEAD"), q("CONV"), q("APPT"),
         doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } })),
       ]);
-      const leads = leadsRes.Items ?? [];
-      const convTurns = convRes.Items ?? [];
-      const appts = apptRes.Items ?? [];
       assertOwnership(leads, teamId);
       assertOwnership(convTurns, teamId);
       assertOwnership(appts, teamId);
@@ -140,22 +141,18 @@ export const handler = async (event) => {
 
     // ── Broker + Agent: GET /v1/leads ───────────────────────────────────────
     if (route === "GET /v1/leads" || route === "GET /v1/leads/mine") {
+      // Ordered by creation time via lead-status-index (gsi1pk = TEAM#<id>#LEAD,
+      // gsi1sk = created_at). The base-table SK is LEAD#<phone>, so querying it
+      // "descending" sorted by phone number, not recency. Every LEAD writer
+      // (ingest, missed_call, fub_lead_worker) sets gsi1pk/gsi1sk — enforced
+      // in tests/dashboard_paging.test.mjs. /mine filters server-side, and a
+      // FilterExpression is applied after Limit, so pages are followed until
+      // 100 matching rows are collected or the feed is exhausted.
       const isMine = route.includes("mine");
-      const pk     = `TEAM#${teamId}#LEAD`;
-      const params = {
-        TableName:                 process.env.TABLE_NAME,
-        KeyConditionExpression:    "PK = :pk",
-        ExpressionAttributeValues: { ":pk": pk },
-        Limit:                     100,
-        ScanIndexForward:          false,
-      };
-      if (isMine) {
-        params.FilterExpression                     = "assigned_agent = :sub";
-        params.ExpressionAttributeValues[":sub"]    = sub;
-      }
-      const res = await doc.send(new QueryCommand(params));
-      assertOwnership(res.Items ?? [], teamId);
-      return json(200, { items: res.Items ?? [] });
+      const params = leadsFeedParams({ tableName: process.env.TABLE_NAME, teamId, sub: isMine ? sub : null });
+      const items  = await queryPages((p) => doc.send(new QueryCommand(p)), params, { maxItems: 100 });
+      assertOwnership(items, teamId);
+      return json(200, { items });
     }
 
     // ── KAN-69: Archive — leads aged out of the 180-day hot window ──────────

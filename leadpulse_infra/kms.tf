@@ -45,6 +45,26 @@ data "aws_iam_policy_document" "kms_policy" {
     }
   }
 
+  # CloudWatch Alarms publish to the CMK-encrypted alerts SNS topic
+  # (cloudwatch_alarms.tf). Without this grant SNS cannot generate a data key
+  # on the alarm's behalf and every alarm notification is silently dropped.
+  # The alarm service principal does not carry kms:CallerAccount, so the
+  # condition is on the alarm ARN prefix instead (this account, this region).
+  statement {
+    sid       = "CloudWatchAlarmsToEncryptedTopic"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:cloudwatch:${local.region}:${local.account_id}:alarm:${local.prefix}-*"]
+    }
+  }
+
   # FOR FUTURE TO ENALBE ALL leadpulse-dev- Lambdas
   statement {
     sid = "AllowAllProjectLambdasKMS"

@@ -38,7 +38,8 @@ import {                                        // KAN-33 time negotiation (pure
   buildGoogleEventsUrl, buildGoogleEventUrl, buildSlotTakenText,   // KAN-18
   shouldReplaceConfirmationText,                                     // AC1 extended: no false confirmations
 } from "./scheduling.mjs";
-import { suppressionKey, normalizeEmail as normalizeSuppressionEmail } from "./suppression.mjs";   // KAN-74 bounce/complaint suppression (pure, tested)
+import { suppressionKey, normalizeEmail as normalizeSuppressionEmail } from "./suppression.mjs";
+import { turnMarkerItem, turnMarkerKey, TURN_MARKER_CONDITION, conflictAction, claimStaleParams, markSentParams } from "./turn_marker.mjs"; // per-message idempotency (pure, tested)   // KAN-74 bounce/complaint suppression (pure, tested)
 import {                                        // KAN-32/KAN-18 appointment record + writer helpers (pure, tested)
   buildAppointmentItem, buildConversionEvent, toCrmAppointment, APPT_PUT_CONDITION,
   SLOT_LOCK_CONDITION, buildSlotLockItem, slotLockKey, findReschedulableAppointments,
@@ -266,10 +267,35 @@ export const handler = async (event) => {
   const failures = [];
 
   for (const record of event.Records ?? []) {
+    // Per-message idempotency marker (turn_marker.mjs). `turnSent` flips once the
+    // lead-facing side effect is done; the catch block uses it to decide whether
+    // a retry is safe (release marker) or would double-text (keep marker, ack).
+    let markerClaimed = false, turnSent = false;
     try {
       const lead   = JSON.parse(record.body);
       const teamId = lead.team_id;
       if (!teamId) throw new Error("No team_id in message");
+
+      try {
+        await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: turnMarkerItem(record.messageId), ConditionExpression: TURN_MARKER_CONDITION }));
+        markerClaimed = true;
+      } catch (mErr) {
+        if (mErr?.name !== "ConditionalCheckFailedException") throw mErr;
+        const existing = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: turnMarkerKey(record.messageId) }));
+        const action = conflictAction(existing.Item);
+        if (action === "skip_sent") {
+          console.log(JSON.stringify({ level: "INFO", event: "AI_TURN_ALREADY_SENT", teamId, messageId: record.messageId, ts: Date.now() }));
+          continue;                                   // redelivery of a turn whose SMS already went out — never double-text
+        }
+        if (action === "backoff") {
+          console.log(JSON.stringify({ level: "WARN", event: "AI_TURN_IN_PROGRESS", teamId, messageId: record.messageId, ts: Date.now() }));
+          failures.push({ itemIdentifier: record.messageId });   // another container is mid-turn; SQS redelivers later
+          continue;
+        }
+        await ddb.send(new UpdateCommand(claimStaleParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId, previousStartedAt: existing.Item?.started_at })));
+        markerClaimed = true;
+        console.log(JSON.stringify({ level: "WARN", event: "AI_TURN_CLAIMED_STALE", teamId, messageId: record.messageId, ts: Date.now() }));
+      }
 
       // DB wrapper: PK assembled server-side (Laws 1+2).
       const teamRes = await ddb.send(new GetCommand({
@@ -289,6 +315,7 @@ export const handler = async (event) => {
       }));
       if (optOut.Item) {
         console.log(JSON.stringify({ level: "INFO", event: "AI_SUPPRESSED_OPTOUT", teamId, ts: Date.now() }));
+        await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId }))).catch(() => {}); // turn is done (nothing to send)
         continue;
       }
 
@@ -483,6 +510,11 @@ export const handler = async (event) => {
         }
       }
 
+      // Lead-facing side effect is done (sent, deferred to the outbox, or
+      // escalated) — from here a retry must NOT re-run the turn.
+      turnSent = true;
+      await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId, nowMs: now }))).catch(() => {});
+
       // Persist assistant turn — PK server-side.
       await ddb.send(new PutCommand({
         TableName: process.env.TABLE_NAME,
@@ -620,6 +652,17 @@ export const handler = async (event) => {
       }
 
     } catch (err) {
+      if (turnSent) {
+        // The lead already received this turn; persistence / routing / CRM
+        // failed afterwards. Retrying would double-text — ack and flag for
+        // follow-up instead (see TUTORIAL.md "Redrive a DLQ").
+        console.log(JSON.stringify({ level: "ERROR", event: "AI_TURN_PARTIAL_AFTER_SEND", messageId: record.messageId, error: err.message, ts: Date.now() }));
+        continue;
+      }
+      if (markerClaimed) {
+        // Nothing reached the lead — release the marker so the redelivery re-runs the turn in full.
+        await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: turnMarkerKey(record.messageId) })).catch(() => {});
+      }
       console.log(JSON.stringify({ level: "ERROR", event: "AI_FAIL", error: err.message, ts: Date.now() }));
       failures.push({ itemIdentifier: record.messageId });
     }

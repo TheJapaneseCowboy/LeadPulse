@@ -316,12 +316,42 @@
   const app     = document.getElementById('app');
   const account = document.getElementById('account');
 
-  function loginUrl() {
+  // ── Login: authorization code + PKCE (S256) + state ─────────────────────────
+  // The hosted-UI client is public, so the code alone must never be a login:
+  // a random verifier lives in a 10-minute cookie on .appointmentturn.com, its
+  // SHA-256 challenge goes to Cognito, and the verifier is posted with the
+  // returned code to /v1/session/exchange (which requires it). `state` is
+  // checked on return so a forged callback cannot log this browser into
+  // someone else's account.
+  const PKCE_COOKIE = 'at_pkce';
+  const COOKIE_DOMAIN = '.appointmentturn.com';
+  function b64url(bytes) {
+    return btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function randomB64url(n) { const b = new Uint8Array(n); crypto.getRandomValues(b); return b64url(b); }
+  async function sha256B64url(str) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return b64url(new Uint8Array(digest));
+  }
+  function readCookie(name) {
+    const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  function clearPkceCookie() {
+    document.cookie = `${PKCE_COOKIE}=; Domain=${COOKIE_DOMAIN}; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+  }
+  async function loginUrl() {
+    const verifier  = randomB64url(32);            // 43 chars, RFC 7636 charset
+    const state     = randomB64url(16);
+    const challenge = await sha256B64url(verifier);
+    document.cookie = `${PKCE_COOKIE}=${encodeURIComponent(verifier + '.' + state)}; Domain=${COOKIE_DOMAIN}; Path=/; Max-Age=600; Secure; SameSite=Lax`;
     return `${AUTH_DOMAIN}/oauth2/authorize?client_id=${CLIENT_ID}`
       + `&response_type=code&scope=openid+email+profile`
-      + `&redirect_uri=${encodeURIComponent(REDIRECT)}`;
+      + `&redirect_uri=${encodeURIComponent(REDIRECT)}`
+      + `&state=${encodeURIComponent(state)}`
+      + `&code_challenge=${challenge}&code_challenge_method=S256`;
   }
-  function redirectToLogin() { window.location.href = loginUrl(); }
+  async function redirectToLogin() { window.location.href = await loginUrl(); }
 
   // ── Account menu ────────────────────────────────────────────────────────────
   function setupAccount(email) {
@@ -417,7 +447,7 @@
     const ERR_COPY = {
       denied:        "You declined the Follow Up Boss connection. You can try again anytime.",
       invalid_state: "That connection link was invalid or already used. Please start again.",
-      expired_state: "That connection link expired. Please try connecting again.",
+      state_expired: "That connection link expired. Please try connecting again.",
       missing_params:"Something went wrong with the connection. Please try again.",
       token_exchange:"Follow Up Boss could not complete the connection. Please try again.",
       server_error:  "An unexpected error occurred. Please try again, or contact support@appointmentturn.com.",
@@ -454,11 +484,23 @@
 
     if (code) {
       gateMsg.textContent = 'Signing you in…';
+      // PKCE + state: the verifier/state pair was written by loginUrl() before
+      // the redirect; a missing cookie or a state mismatch means this callback
+      // did not originate from this browser's login attempt → start over.
+      const pkce = readCookie(PKCE_COOKIE) || '';
+      const dot  = pkce.indexOf('.');
+      const verifier = dot > 0 ? pkce.slice(0, dot) : '';
+      const expectedState = dot > 0 ? pkce.slice(dot + 1) : '';
+      clearPkceCookie();
+      if (!verifier || !expectedState || q.get('state') !== expectedState) {
+        window.history.replaceState({}, document.title, '/dashboard');
+        redirectToLogin(); return;
+      }
       try {
         const res = await fetch(`${API_BASE}/v1/session/exchange`, {
           method: 'POST', credentials: 'include',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify({ code, code_verifier: verifier }),
         });
         window.history.replaceState({}, document.title, '/dashboard');
         if (!res.ok) { redirectToLogin(); return; }

@@ -28,13 +28,13 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, TransactWriteCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
-import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
+import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -158,21 +158,29 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
     return { ok: true, dispatched: decision.selected.SK, solo: true };
   }
 
-  // ROUND_ROBIN — unchanged multi-agent path.
-  const selected   = decision.selected;
-  const newPointer = decision.newPointer;
-
-  // Atomic pointer update.
-  await ddb.send(new TransactWriteCommand({
-    TransactItems: [{
-      Update: {
-        TableName: process.env.TABLE_NAME,
-        Key: { PK: `TEAM#${teamId}`, SK: "QUEUE#ROUND_ROBIN" },
-        UpdateExpression: "SET pointer = :p, last_updated = :t",
-        ExpressionAttributeValues: { ":p": newPointer, ":t": Date.now() },
-      },
-    }],
-  }));
+  // ROUND_ROBIN — multi-agent path. The pointer advance is a compare-and-set
+  // (handoff.mjs pointerCasParams): if another routing moved the pointer
+  // between our read and our write, re-read and re-select so two concurrent
+  // qualifications never land on the same agent.
+  let selected = decision.selected;
+  let expected = queueRes.Item?.pointer ?? 0;
+  let newPointer = decision.newPointer;
+  let advanced = false;
+  for (let attempt = 1; attempt <= POINTER_CAS_MAX_ATTEMPTS && !advanced; attempt++) {
+    try {
+      await ddb.send(new UpdateCommand(pointerCasParams({ tableName: process.env.TABLE_NAME, teamId, expectedPointer: expected, newPointer })));
+      advanced = true;
+    } catch (err) {
+      if (err?.name !== "ConditionalCheckFailedException") throw err;
+      const fresh = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "QUEUE#ROUND_ROBIN" } }));
+      expected = fresh.Item?.pointer ?? 0;
+      const re = selectHandoff({ agents: agentsRes.Items ?? [], teamMeta: teamRes.Item, pointer: expected });
+      if (re.mode !== "ROUND_ROBIN") throw new Error(`Roster changed mid-dispatch (${re.mode}) — retry via async invoke`);
+      selected = re.selected; newPointer = re.newPointer;
+      console.log(JSON.stringify({ level: "INFO", event: "ROUND_ROBIN_POINTER_CONTENDED", teamId, attempt, pointer: expected, ts: Date.now() }));
+    }
+  }
+  if (!advanced) throw new Error("Round-robin pointer contended 3x — retry via async invoke");
 
   await dispatchClaim({
     teamId, leadId, lead,

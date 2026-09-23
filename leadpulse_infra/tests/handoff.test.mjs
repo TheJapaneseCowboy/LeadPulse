@@ -9,6 +9,7 @@ import {
   claimUrlFor,
   buildClaimSms,
   DISPATCH_GUARD_CONDITION, dispatchGuardParams, dispatchGuardReleaseParams,
+  POINTER_CAS_CONDITION, POINTER_CAS_MAX_ATTEMPTS, pointerCasParams,
 } from "../lambda_src/routing/handoff.mjs";
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -169,4 +170,20 @@ test("dispatchGuardReleaseParams: removes only the marker, leaves routing_status
   const p = dispatchGuardReleaseParams({ tableName: "tbl", teamId: "t1", leadId: "LEAD#+1" });
   assert.equal(p.UpdateExpression, "REMOVE routing_dispatched_at");
   assert.ok(!/routing_status/.test(p.UpdateExpression));
+});
+
+// ── Round-robin pointer compare-and-set ─────────────────────────────────────
+test("pointerCasParams: advances only if the pointer is still the one we read", () => {
+  const p = pointerCasParams({ tableName: "tbl", teamId: "t1", expectedPointer: 2, newPointer: 3, nowMs: 1_000 });
+  assert.deepEqual(p.Key, { PK: "TEAM#t1", SK: "QUEUE#ROUND_ROBIN" });
+  assert.equal(p.ConditionExpression, POINTER_CAS_CONDITION);
+  assert.match(p.ConditionExpression, /pointer = :expected/);
+  assert.match(p.ConditionExpression, /attribute_not_exists\(pointer\)/); // first dispatch on a fresh team
+  assert.equal(p.ExpressionAttributeValues[":expected"], 2);
+  assert.equal(p.ExpressionAttributeValues[":p"], 3);
+  assert.ok(POINTER_CAS_MAX_ATTEMPTS >= 2);
+});
+test("pointerCasParams: missing pointer is treated as 0 (matches selectHandoff's default)", () => {
+  const p = pointerCasParams({ tableName: "tbl", teamId: "t1", expectedPointer: undefined, newPointer: 1 });
+  assert.equal(p.ExpressionAttributeValues[":expected"], 0);
 });

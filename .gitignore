@@ -59,3 +59,6 @@ yarn-error.log*
 code/.DS_Store
 *.md
 *.pdf
+
+# Claude session scratch (source snapshot tarballs)
+.claude_snapshot/

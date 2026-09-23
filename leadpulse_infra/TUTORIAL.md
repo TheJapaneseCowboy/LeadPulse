@@ -217,6 +217,41 @@ aws sqs get-queue-attributes \
   --attribute-names ApproximateNumberOfMessages
 ```
 
+### Redrive a DLQ (runbook)
+
+Every SQS consumer has a DLQ and a depth alarm (`<prefix>-lead-dlq-depth`,
+`-escalation-dlq-depth`, `-fub-events-dlq-depth`, `-billing-cleanup-dlq-depth`,
+`-archiver-dlq-depth`). Order of operations when one fires:
+
+1. **Read before you redrive.** Pull one message and the matching consumer log
+   (`AI_FAIL`, `BILLING_CLEANUP_ERROR`, `NUMBER_RELEASE_ERROR`, archiver
+   `SequenceNumber`). A message in a DLQ was already attempted `maxReceiveCount`
+   times (5 / 3 / 5 / 12); redriving without fixing the cause just repeats that.
+   ```bash
+   aws sqs receive-message --queue-url <dlq-url> --max-number-of-messages 1 --visibility-timeout 0
+   ```
+2. **Fix the cause** (secret value, IAM, upstream outage over), deploy if needed.
+3. **Redrive** with the SQS console "Start DLQ redrive" (source queue = the
+   original queue) or the API:
+   ```bash
+   aws sqs start-message-move-task --source-arn <dlq-arn> --destination-arn <queue-arn>
+   ```
+4. **Know the duplicate risk per queue before step 3.**
+   - `lead-queue` → `ai`: the AI turn is idempotent per SQS message
+     (`AITURN#<messageId>` marker). A message whose SMS was already sent is
+     acknowledged as `AI_TURN_ALREADY_SENT`; one whose marker was released is
+     re-run in full. A redrive therefore never double-texts a lead, but it does
+     re-run Anthropic for messages that failed before the send.
+   - `escalation-queue` → `escalation`: idempotent on `routing_status`; a redrive
+     of a claimed lead is a no-op, an unclaimed one re-notifies (intended).
+   - `fub-events-queue` → `fub_lead_worker`: idempotent (`FUBDEDUP#` marker).
+   - `billing-cleanup` → `billing_cleanup`: idempotent (Stripe 404/already-canceled
+     and Twilio 404 count as done).
+   - `archiver-dlq`: not an SQS redrive — replay the window with
+     `tooling_test_scripts/backfill_archive.mjs` (deterministic S3 keys).
+5. **Poison messages** (unparseable body) are logged `*_POISON` and dropped by the
+   consumer; delete them from the DLQ by hand rather than redriving.
+
 ---
 
 ## Security checklist (pre-launch gate from Security Spec §11)

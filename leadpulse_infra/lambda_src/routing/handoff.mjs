@@ -153,3 +153,22 @@ export function dispatchGuardReleaseParams({ tableName, teamId, leadId }) {
     ConditionExpression: "attribute_exists(PK)",
   };
 }
+
+// ── Round-robin pointer: compare-and-set (launch hardening) ─────────────────
+// The pointer was read, used, then overwritten with `SET pointer = :p` and no
+// condition — two routings running at once picked the same agent and both
+// advanced by one. This conditional update only succeeds if nobody moved the
+// pointer since we read it; the caller re-reads and re-selects on failure.
+export const POINTER_CAS_CONDITION = "attribute_not_exists(pointer) OR pointer = :expected";
+export const POINTER_CAS_MAX_ATTEMPTS = 3;
+
+export function pointerCasParams({ tableName, teamId, expectedPointer, newPointer, nowMs = Date.now() }) {
+  if (!tableName || !teamId) throw new Error("tableName and teamId required");
+  return {
+    TableName:                 tableName,
+    Key:                       { PK: `TEAM#${teamId}`, SK: "QUEUE#ROUND_ROBIN" },
+    UpdateExpression:          "SET pointer = :p, last_updated = :t",
+    ConditionExpression:       POINTER_CAS_CONDITION,
+    ExpressionAttributeValues: { ":p": newPointer, ":t": nowMs, ":expected": expectedPointer ?? 0 },
+  };
+}

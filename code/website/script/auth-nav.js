@@ -20,14 +20,11 @@
 
   var loggedIn = getCookie("at_auth") === "1";
   if (!loggedIn) {
-    // Not logged in: the HTML href is hardcoded to prod Cognito. On dev, repoint
-    // it at the dev hosted-UI so "Log in" works against the dev pool.
-    if (IS_DEV) {
-      el.setAttribute("href",
-        AUTH + "/oauth2/authorize?client_id=" + CLIENT_ID +
-        "&response_type=code&scope=openid+email+profile" +
-        "&redirect_uri=" + encodeURIComponent(APP + "/dashboard"));
-    }
+    // Not logged in: "Log in" goes to the dashboard, which starts the hosted-UI
+    // flow itself with PKCE + state (the verifier must be minted on the app
+    // origin that receives the callback). The HTML href is the prod dashboard;
+    // on dev repoint it at the dev dashboard.
+    if (IS_DEV) el.setAttribute("href", APP + "/dashboard");
     return;
   }
 

@@ -7,7 +7,8 @@
 # Monitoring — complete Security Spec §11 checklist:
 #   ✓ Lambda error rate alarm > 1%
 #   ✓ SECURITY_EVENT log filter alarm (immediate page)
-#   ✓ DLQ depth alarm (any message = alert)
+#   ✓ DLQ depth alarm (any message = alert) — lead, escalation, fub-events
+#   ✓ HTTP API 5xx count and p99 integration latency
 #   ✓ Cognito failed authentication rate alarm > 10/min
 #   ✓ AWS Budget alarms at $50 / $100 / $200
 #   ✓ CloudTrail (audit trail for all API calls — Incident Response §12)
@@ -157,6 +158,59 @@ resource "aws_cloudwatch_metric_alarm" "escalation_dlq" {
   treat_missing_data  = "notBreaching"
   dimensions          = { QueueName = aws_sqs_queue.escalation_dlq.name }
   alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "fub_events_dlq" {
+  alarm_name          = "${local.prefix}-fub-events-dlq-depth"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Messages in fub-events DLQ — Follow Up Boss leads are not being enrolled. Check fub_lead_worker logs (token refresh / FUB API)."
+  treat_missing_data  = "notBreaching"
+  dimensions          = { QueueName = aws_sqs_queue.fub_events_dlq.name }
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# ── API Gateway: 5xx and integration latency (launch hardening) ──────────────
+# Every webhook (Twilio, FUB, Stripe) and the dashboard share one HTTP API.
+# A 5xx burst here is the earliest signal that a Lambda is failing at the edge
+# (cold-start crash, AccessDenied, bad deploy) — the per-function error-rate
+# alarms only see invocations that started.
+resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+  alarm_name          = "${local.prefix}-api-5xx"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "5xx"
+  namespace           = "AWS/ApiGateway"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 3
+  alarm_description   = "More than 3 HTTP API 5xx responses in 5 minutes — a webhook or dashboard route is failing at the edge. Check API access logs (integrationErrorMessage) and the target Lambda's log group."
+  treat_missing_data  = "notBreaching"
+  dimensions          = { ApiId = aws_apigatewayv2_api.main.id, Stage = aws_apigatewayv2_stage.default.name }
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_integration_latency_p99" {
+  alarm_name          = "${local.prefix}-api-integration-latency-p99"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  metric_name         = "IntegrationLatency"
+  namespace           = "AWS/ApiGateway"
+  period              = 300
+  extended_statistic  = "p99"
+  threshold           = 10000
+  alarm_description   = "HTTP API p99 integration latency above 10 s for 15 minutes — webhooks are close to Twilio's 15 s timeout (Twilio/FUB will start retrying and duplicating). Check Secrets Manager latency and cold starts."
+  treat_missing_data  = "notBreaching"
+  dimensions          = { ApiId = aws_apigatewayv2_api.main.id, Stage = aws_apigatewayv2_stage.default.name }
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
 }
 
 # ── Cognito failed auth > 10/min (KAN-63) ────────────────────────────────────
