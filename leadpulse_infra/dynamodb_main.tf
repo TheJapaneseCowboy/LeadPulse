@@ -70,6 +70,28 @@ resource "aws_dynamodb_table" "main" {
     projection_type = "ALL"
   }
 
+  # GSI3 attributes — nurture due queue (sparse: only on pending nurture items)
+  # due_bucket = "DUE" constant partition; due_at = ISO send-time. The nurture
+  # lambda has queried this index since its FIX 2 rewrite, but the GSI was
+  # never created — prod nurture threw ValidationException on every run
+  # (leadpulse-prod-nurture-error-rate ALARM, 2026-09-28).
+  attribute {
+    name = "due_bucket"
+    type = "S"
+  }
+  attribute {
+    name = "due_at"
+    type = "S"
+  }
+
+  # GSI3: nurture messages due for sending, ordered by due time. SYSTEM-ONLY.
+  global_secondary_index {
+    name            = "due-index"
+    hash_key        = "due_bucket"
+    range_key       = "due_at"
+    projection_type = "ALL"
+  }
+
   # TTL — different entity types set different expiry epochs at write time
   # (KAN-69: TTL is a HOT-WINDOW bound, not deletion — the stream archiver
   # persists LEAD/CONV/OPTOUT items to S3 on expiry; see archive.tf):
