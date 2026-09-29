@@ -1,0 +1,33 @@
+version: 0.2
+# Buildspec for the GATE CodeBuild projects only (cicd/gates.tf). Behaviour is
+# selected by GATE_ENV (dev|prod). Verdicts are uploaded keyed by commit sha so
+# the auto-approver can correlate them to the pipeline execution.
+phases:
+  build:
+    commands:
+      - node --version
+      - |
+        set -eu
+        SHA="${CODEBUILD_RESOLVED_SOURCE_VERSION}"
+        upload() { aws s3 cp "$1" "s3://${VERDICT_BUCKET}/${VERDICT_PREFIX}/${SHA}/$2.json"; }
+
+        case "${GATE_ENV}" in
+          dev)
+            # G2 dev sweep — init-crash detector on the deployed artifacts.
+            node cicd/gates/cold_start_sweep.mjs dev | tee sweep.out
+            tail -1 sweep.out > sweep_dev.json && upload sweep_dev.json sweep_dev
+            # G3 dev E2E — expectation for checkout paused state read from tfvars.
+            EXPECT_CHECKOUT_PAUSED="$(grep -E '^checkout_paused' leadpulse_infra/dev.tfvars | grep -q true && echo true || echo false)"
+            export EXPECT_CHECKOUT_PAUSED
+            node cicd/gates/dev_e2e.mjs | tee e2e.out
+            tail -1 e2e.out > dev_e2e.json && upload dev_e2e.json dev_e2e
+            ;;
+          prod)
+            # G4 read-only smoke + G2 prod sweep (safe-listed invokes only).
+            node cicd/gates/prod_smoke.mjs | tee smoke.out
+            tail -1 smoke.out > prod_smoke.json && upload prod_smoke.json prod_smoke
+            node cicd/gates/cold_start_sweep.mjs prod | tee psweep.out
+            tail -1 psweep.out > sweep_prod.json && upload sweep_prod.json sweep_prod
+            ;;
+          *) echo "unknown GATE_ENV ${GATE_ENV}"; exit 1 ;;
+        esac

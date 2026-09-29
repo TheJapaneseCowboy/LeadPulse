@@ -63,7 +63,13 @@ phases:
           plan)
             install_lambda_deps
             terraform init -input=false -reconfigure -backend-config="${TF_BACKEND_CONFIG}"
-            terraform plan  -input=false -var-file="${TF_VAR_FILE}"
+            terraform plan  -input=false -var-file="${TF_VAR_FILE}" -out=tfplan
+            # G1 — plan-risk classifier (cicd/gates/plan_gate.mjs). Writes the
+            # verdict the auto-approver reads; "escalate" does NOT fail the
+            # stage — it routes the approval to a human.
+            terraform show -json tfplan > tfplan.json
+            node ../cicd/gates/plan_gate.mjs tfplan.json | tee plan_verdict.json
+            aws s3 cp plan_verdict.json "s3://${ARTIFACT_BUCKET}/gate-verdicts/${CODEBUILD_RESOLVED_SOURCE_VERSION}/plan_gate.json"
             ;;
           *)
             echo "Unknown TF_COMMAND: ${TF_COMMAND}"; exit 1 ;;

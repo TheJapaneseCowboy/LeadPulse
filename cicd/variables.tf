@@ -45,3 +45,15 @@ variable "infra_dir" {
   type        = string
   default     = "leadpulse_infra"
 }
+
+variable "enable_auto_approval" {
+  description = "Master switch for gate-driven auto-approval of Approve-Prod. true (default, per Karoly 2026-09-29): the approver resolves the approval when the plan is classified safe AND all gate verdicts are green; ANY doubt (missing/red verdict, escalated plan, error) leaves the approval waiting for a human. Rollback: set false + apply the cicd stack."
+  type        = bool
+  default     = true
+}
+
+variable "smoke_team_id" {
+  description = "Permanent dev smoke tenant used by the Gate-Dev E2E journey (bare id, no TEAM# prefix)."
+  type        = string
+  default     = "TEAM-9c9862b57a224a10b11643ee"
+}

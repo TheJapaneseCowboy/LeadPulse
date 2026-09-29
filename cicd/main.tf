@@ -230,6 +230,10 @@ resource "aws_codebuild_project" "build" {
       name  = "TF_VAR_FILE"
       value = each.value.varfile
     }
+    environment_variable {
+      name  = "ARTIFACT_BUCKET"
+      value = aws_s3_bucket.artifacts.bucket
+    }
     dynamic "environment_variable" {
       for_each = each.value.secrets ? local.tf_secret_envs : []
       content {
@@ -305,6 +309,20 @@ resource "aws_codepipeline" "main" {
   }
 
   stage {
+    # G2+G3: a red gate STOPS the pipeline here — prod untouched.
+    name = "Gate-Dev"
+    action {
+      name            = "SweepAndE2E"
+      category        = "Build"
+      owner           = "AWS"
+      provider        = "CodeBuild"
+      version         = "1"
+      input_artifacts = ["source"]
+      configuration   = { ProjectName = aws_codebuild_project.gate_dev.name }
+    }
+  }
+
+  stage {
     name = "Plan-Prod"
     action {
       name            = "PlanProd"
@@ -341,6 +359,21 @@ resource "aws_codepipeline" "main" {
       version         = "1"
       input_artifacts = ["source"] # re-plan + apply in one fresh container (gated by the approval above)
       configuration   = { ProjectName = aws_codebuild_project.build["apply_prod"].name }
+    }
+  }
+
+  stage {
+    # G4: read-only prod smoke + safe-listed sweep. Failure pages via the
+    # pipeline-failure path; rollback remains git revert + push.
+    name = "Gate-Prod"
+    action {
+      name            = "ProdSmoke"
+      category        = "Build"
+      owner           = "AWS"
+      provider        = "CodeBuild"
+      version         = "1"
+      input_artifacts = ["source"]
+      configuration   = { ProjectName = aws_codebuild_project.gate_prod.name }
     }
   }
 }
