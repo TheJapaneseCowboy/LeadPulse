@@ -64,23 +64,41 @@ export const handler = async (event) => {
       );
     }
 
-    // event.userName for external provider is "Google_<sub>".
-    const [providerName, providerUserId] = event.userName.split("_");
+    // event.userName for an external provider is "<provider>_<sub>" — but the
+    // provider prefix casing is NOT guaranteed ("google_117…" in practice),
+    // while AdminLinkProviderForUser's ProviderName is case-sensitive and must
+    // match the IdP as registered ("Google"). The old split("_") passed the
+    // raw prefix through and threw InvalidParameterException on every attempt
+    // (2026-09-29: Google login bounced back to the hosted UI; no link, no
+    // orphan). Parse on the FIRST underscore and normalize the casing.
+    const sep            = event.userName.indexOf("_");
+    const rawProvider    = sep > 0 ? event.userName.slice(0, sep) : "";
+    const providerUserId = sep > 0 ? event.userName.slice(sep + 1) : "";
+    const providerName   = rawProvider.toLowerCase() === "google" ? "Google" : rawProvider;
+    if (!providerName || !providerUserId) {
+      throw new Error(`unparseable external username: ${event.userName}`);
+    }
 
-    await cognito.send(
-      new AdminLinkProviderForUserCommand({
-        UserPoolId: userPoolId,
-        DestinationUser: {
-          ProviderName: "Cognito",
-          ProviderAttributeValue: nativeUser.Username,
-        },
-        SourceUser: {
-          ProviderName: providerName, // "Google"
-          ProviderAttributeName: "Cognito_Subject",
-          ProviderAttributeValue: providerUserId,
-        },
-      })
-    );
+    try {
+      await cognito.send(
+        new AdminLinkProviderForUserCommand({
+          UserPoolId: userPoolId,
+          DestinationUser: {
+            ProviderName: "Cognito",
+            ProviderAttributeValue: nativeUser.Username,
+          },
+          SourceUser: {
+            ProviderName: providerName,
+            ProviderAttributeName: "Cognito_Subject",
+            ProviderAttributeValue: providerUserId,
+          },
+        })
+      );
+      console.log(JSON.stringify({ level: "INFO", event: "GOOGLE_IDENTITY_LINKED", native: nativeUser.Username, ts: Date.now() }));
+    } catch (err) {
+      console.error(JSON.stringify({ level: "ERROR", event: "GOOGLE_LINK_FAILED", userName: event.userName, error: err.message, ts: Date.now() }));
+      throw err;
+    }
 
     // Do not auto-confirm the federated shell; the link routes the sign-in to
     // the native user, which already carries team_id / role.
