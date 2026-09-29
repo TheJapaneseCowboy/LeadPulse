@@ -24,6 +24,11 @@
   function track(ev, props) {
     try { if (GA_ON && window.gtag) window.gtag("event", ev, props || {}); } catch (e) { /* never block UX */ }
   }
+  // Expose for the other IIFEs in this file (waitlist submit): calling the
+  // bare `track` from another scope threw ReferenceError AFTER a successful
+  // POST, so every waitlist signup saved but showed the failure message and
+  // never fired its GA event (found 2026-09-29, prod DevTools).
+  window.atTrack = track;
 
   // ---- KAN-70: founders token ----
   // Waitlist emails link to /pricing?ft=<signed token>. Capture it so it
@@ -142,10 +147,10 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
       });
       if (!res.ok) throw new Error();
       form.reset();
-      track("waitlist_signup");
+      (window.atTrack || function () {})("waitlist_signup");
       show("You're on the list — we'll be in touch. ✅", true);
     } catch (_) {
-      show("Couldn't submit just now — please email hello@appointmentturn.com and we'll add you.", false);
+      show("Couldn't submit just now — please email support@appointmentturn.com and we'll add you.", false);
     } finally {
       btn.disabled = false; btn.textContent = "Join the waitlist";
     }
