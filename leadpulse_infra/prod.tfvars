@@ -60,3 +60,7 @@ nurture_schedule        = "rate(1 hour)"
 lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 
 # Google federation — supply via TF_VAR_google_client_id / TF_VAR_google_client_secret.
+
+# 2026-09-29: no subscriptions until full system test passes (Karoly). Flip to
+# false (or delete this line) + release to reopen checkout for the founders launch.
+checkout_paused = true

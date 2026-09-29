@@ -125,6 +125,14 @@ export const handler = async (event) => {
   if (event.requestContext?.http?.method === "OPTIONS")
     return { statusCode: 200, body: "" };
 
+  // ── Kill switch (var.checkout_paused → CHECKOUT_PAUSED): no NEW
+  // subscriptions while the system is under test. Blocks every plan and
+  // founders links alike, server-side — a cached or hand-crafted frontend
+  // cannot bypass it. Flip the tfvar and redeploy to reopen.
+  if (process.env.CHECKOUT_PAUSED === "true") {
+    return { statusCode: 503, body: JSON.stringify({ error: "checkout_paused" }) };
+  }
+
   try {
     const body = JSON.parse(event.body);
     const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"

@@ -148,3 +148,9 @@ variable "lpp_decay_schedule" {
   type        = string
   default     = "cron(0 0 ? * MON *)"
 }
+
+variable "checkout_paused" {
+  description = "Kill switch: when true the checkout lambda refuses ALL new subscriptions (503 checkout_paused). Used pre-launch while the system is under test; waitlist stays open."
+  type        = bool
+  default     = false
+}

@@ -49,6 +49,14 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (res.status === 503) {
+        var e = await res.json().catch(function () { return {}; });
+        if (e.error === "checkout_paused") {
+          alert("Founding-member checkout hasn't opened yet \u2014 join the waitlist and we'll email your invite the moment it does.");
+          window.location.href = "/#waitlist";
+          return;
+        }
+      }
       if (!res.ok) throw new Error("checkout unavailable");
       var data = await res.json();
       if (data && data.url) { track("checkout_start", { plan: plan }); window.location.href = data.url; return; }
