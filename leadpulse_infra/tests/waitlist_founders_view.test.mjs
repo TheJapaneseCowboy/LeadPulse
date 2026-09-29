@@ -18,9 +18,10 @@ test("foundersRemaining: arithmetic and fail-closed edges", () => {
   assert.deepEqual(foundersRemaining({ slots_taken: 0 }),  { remaining: 100, limit: 100 });
   assert.deepEqual(foundersRemaining({ slots_taken: 100 }), { remaining: 0, limit: 100 });
   assert.deepEqual(foundersRemaining({ slots_taken: 140 }), { remaining: 0, limit: 100 }); // over-consumed never goes negative
-  // fail-closed: missing/garbage counter claims nothing
-  assert.deepEqual(foundersRemaining(undefined), { remaining: 0, limit: 100 });
-  assert.deepEqual(foundersRemaining({}), { remaining: 0, limit: 100 });
-  assert.deepEqual(foundersRemaining({ slots_taken: "junk" }), { remaining: 0, limit: 100 });
-  assert.deepEqual(foundersRemaining({ slots_taken: -3 }), { remaining: 0, limit: 100 });
+  // default-full (product decision 2026-09-29): no counter data = nothing
+  // consumed yet, so the card shows the full allotment.
+  assert.deepEqual(foundersRemaining(undefined), { remaining: 100, limit: 100 });
+  assert.deepEqual(foundersRemaining({}), { remaining: 100, limit: 100 });
+  assert.deepEqual(foundersRemaining({ slots_taken: "junk" }), { remaining: 100, limit: 100 });
+  assert.deepEqual(foundersRemaining({ slots_taken: -3 }), { remaining: 100, limit: 100 });
 });

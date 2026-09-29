@@ -8,9 +8,17 @@
  */
 export const MAX_FOUNDERS = 100;
 
-/** COUNTER item -> public payload. Fail-closed: missing item = 0 remaining. */
+/**
+ * COUNTER item -> public payload.
+ * A missing item / attribute means nothing has been consumed yet, so the
+ * default display is the FULL allotment (100 of 100) — per product decision
+ * 2026-09-29. Invalid or negative values clamp to 0 taken for the same
+ * reason. The count only drops as founder registrations consume slots
+ * (founders.mjs increments slots_taken). Infra ERRORS are still fail-closed —
+ * the handler returns {remaining:0,limit:0} and the card hides.
+ */
 export function foundersRemaining(counterItem, limit = MAX_FOUNDERS) {
-  const taken = Number(counterItem?.slots_taken);
-  if (!Number.isFinite(taken) || taken < 0) return { remaining: 0, limit };
+  const raw = Number(counterItem?.slots_taken);
+  const taken = Number.isFinite(raw) && raw > 0 ? raw : 0;
   return { remaining: Math.max(0, limit - taken), limit };
 }
