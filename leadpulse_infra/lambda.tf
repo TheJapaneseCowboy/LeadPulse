@@ -12,7 +12,7 @@ locals {
     nurture           = { role = aws_iam_role.nurture.arn, timeout = 300, memory = 256, description = "Hourly drip sweep: TCPA quiet-hours check, send, advance sequence." }
     pretoken          = { role = aws_iam_role.pretoken.arn, timeout = 5, memory = 128, description = "Cognito pre-token-gen V2: injects tenant_id + role into access token." }
     authorizer        = { role = aws_iam_role.authorizer.arn, timeout = 10, memory = 256, description = "Lambda authorizer: validates JWT from either Cognito pool, extracts claims." }
-    waitlist          = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name, MAIN_TABLE = aws_dynamodb_table.main.name } }
+    waitlist          = { role = aws_iam_role.waitlist.arn, timeout = 10, memory = 256, description = "Stores waitlist / SMS opt-in contacts", env = { TABLE_NAME = aws_dynamodb_table.waitlist.name, MAIN_TABLE = aws_dynamodb_table.main.name, CHECKOUT_PAUSED = tostring(var.checkout_paused) } }
     checkout          = { role = aws_iam_role.checkout.arn, timeout = 15, memory = 256, description = "Creates Stripe Checkout sessions", env = { SECRET_STRIPE_PRICES = "${local.secret_ns}/stripe/prices", CHECKOUT_PAUSED = tostring(var.checkout_paused) } }
     onboarding        = { role = aws_iam_role.onboarding.arn, timeout = 15, memory = 256, description = "Post-checkout account setup: create broker user, set password, auto-login." }
     fub_api_setup     = { role = aws_iam_role.fub_api_setup.arn, timeout = 30, memory = 256, description = "Send FUB API key setup email after checkout", env = { TABLE_NAME = aws_dynamodb_table.main.name } }

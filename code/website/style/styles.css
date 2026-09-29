@@ -216,3 +216,7 @@ footer{padding:48px 0 38px;border-top:1px solid var(--line)}
 .fc-bar{height:10px;border-radius:6px;background:rgba(21,22,27,.12);margin-top:14px;overflow:hidden}
 .fc-bar-fill{height:100%;border-radius:6px;background:var(--orange);width:0;transition:width .8s ease}
 @media (max-width:560px){.fc-price{margin-left:0;text-align:left;width:100%}}
+
+/* ── Checkout paused (pre-launch) ─────────────────────────────────────────── */
+.coming-soon{display:inline-block;padding:10px 18px;border-radius:999px;background:var(--cream-2);border:1px dashed var(--line-strong);color:var(--ink-faint);font-weight:700;font-size:15px}
+.btn.btn-disabled,button[data-plan]:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}

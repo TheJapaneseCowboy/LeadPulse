@@ -150,7 +150,6 @@ variable "lpp_decay_schedule" {
 }
 
 variable "checkout_paused" {
-  description = "Kill switch: when true the checkout lambda refuses ALL new subscriptions (503 checkout_paused). Used pre-launch while the system is under test; waitlist stays open."
+  description = "Kill switch: when true the checkout lambda refuses ALL new subscriptions (503 checkout_paused) and the site shows Coming soon on subscribe CTAs. NO DEFAULT on purpose: every environment must declare it in its tfvars, so no env can silently launch open."
   type        = bool
-  default     = false
 }

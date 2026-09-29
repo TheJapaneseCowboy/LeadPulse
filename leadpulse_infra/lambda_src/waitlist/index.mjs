@@ -33,7 +33,12 @@ export const handler = async (event) => {
           TableName: process.env.MAIN_TABLE,
           Key: { PK: "SYS#FOUNDERS", SK: "COUNTER" },
         }));
-        _counterCache = foundersRemaining(r.Item);
+        _counterCache = {
+          ...foundersRemaining(r.Item),
+          // Single public config read for the marketing site: the pricing
+          // pages disable their subscribe CTAs while checkout is paused.
+          paused: process.env.CHECKOUT_PAUSED === "true",
+        };
         _counterExp   = Date.now() + 60_000;
       }
       return reply(200, _counterCache);

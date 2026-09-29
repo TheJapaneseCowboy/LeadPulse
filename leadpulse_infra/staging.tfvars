@@ -63,3 +63,6 @@ lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 #   export TF_VAR_google_client_secret=...
 # Register https://auth.staging.appointmentturn.com/oauth2/idpresponse as an
 # authorized redirect URI in the Google OAuth client before staging Google login.
+
+# Kill switch (required): no subscriptions in staging.
+checkout_paused = true
