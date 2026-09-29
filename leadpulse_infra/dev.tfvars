@@ -59,6 +59,7 @@ lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 # Google: supply via TF_VAR_google_client_id / TF_VAR_google_client_secret, and
 # register https://auth.dev.appointmentturn.com/oauth2/idpresponse in the Google client.
 
-# Kill switch (required in every env). Set false when dev checkout testing
-# (TC-1.x / founders preflight) needs it open.
-checkout_paused = true
+# Kill switch (required in every env). OPEN in dev (2026-09-29) so the Solo
+# plan can be exercised end to end (TC-1.x / founders preflight). Staging and
+# prod stay paused until the full system test passes.
+checkout_paused = false
