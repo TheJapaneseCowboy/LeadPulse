@@ -205,3 +205,14 @@ footer{padding:48px 0 38px;border-top:1px solid var(--line)}
 
 /* Terms/Privacy consent gate on pricing pages */
 .trial-consent-block{max-width:520px;margin:24px 0 6px}
+
+/* ── Founders scarcity counter (waitlist section) ─────────────────────────── */
+.founders-card{max-width:620px;margin:26px auto 6px;padding:20px 24px;background:var(--teal-soft);border:2px solid var(--teal);border-radius:var(--radius)}
+.fc-eyebrow{font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);margin-bottom:8px}
+.fc-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.fc-num{font-family:"Bricolage Grotesque",sans-serif;font-size:44px;font-weight:700;line-height:1;color:var(--ink)}
+.fc-label{font-size:17px;color:var(--ink-soft)}
+.fc-price{margin-left:auto;font-size:14px;color:var(--ink-faint);text-align:right}
+.fc-bar{height:10px;border-radius:6px;background:rgba(21,22,27,.12);margin-top:14px;overflow:hidden}
+.fc-bar-fill{height:100%;border-radius:6px;background:var(--orange);width:0;transition:width .8s ease}
+@media (max-width:560px){.fc-price{margin-left:0;text-align:left;width:100%}}

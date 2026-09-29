@@ -701,6 +701,15 @@ resource "aws_iam_role_policy" "waitlist" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Public founders counter (GET /v1/waitlist/founders): read-only on the
+        # single SYS#FOUNDERS/COUNTER item in the main table.
+        Sid       = "ReadFoundersCounter"
+        Effect    = "Allow"
+        Action    = "dynamodb:GetItem"
+        Resource  = aws_dynamodb_table.main.arn
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SYS#FOUNDERS"] } }
+      },
+      {
         Sid    = "DynamoDBTableAccess"
         Effect = "Allow"
         Action = [

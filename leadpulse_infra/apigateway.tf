@@ -181,6 +181,13 @@ resource "aws_apigatewayv2_route" "waitlist" {
   target    = "integrations/${aws_apigatewayv2_integration.waitlist.id}"
 }
 
+# Public founders-remaining counter for the marketing site's scarcity card.
+resource "aws_apigatewayv2_route" "waitlist_founders" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "GET /v1/waitlist/founders"
+  target    = "integrations/${aws_apigatewayv2_integration.waitlist.id}"
+}
+
 # ── Dashboard Routes (JWT Auth Required) ─────────────────────────────────────
 locals {
   dashboard_routes = [

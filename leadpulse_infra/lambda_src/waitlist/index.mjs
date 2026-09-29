@@ -3,7 +3,8 @@
 // SMS consent is OPTIONAL and never required to join — required only to enable SMS.
 
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { foundersRemaining } from "./founders_view.mjs";   // pure, tested
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -17,7 +18,32 @@ const reply = (statusCode, body) => ({
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// 60s in-memory cache: the public counter is hit on every homepage load and
+// must never let page traffic hammer DynamoDB. Staleness of a minute is fine
+// for a scarcity display; checkout re-verifies against the live counter.
+let _counterCache = null, _counterExp = 0;
+
 export const handler = async (event) => {
+  // ── Public founders counter (GET /v1/waitlist/founders) ────────────────────
+  if (event.requestContext?.http?.method === "GET" ||
+      event.routeKey === "GET /v1/waitlist/founders") {
+    try {
+      if (!_counterCache || Date.now() > _counterExp) {
+        const r = await ddb.send(new GetCommand({
+          TableName: process.env.MAIN_TABLE,
+          Key: { PK: "SYS#FOUNDERS", SK: "COUNTER" },
+        }));
+        _counterCache = foundersRemaining(r.Item);
+        _counterExp   = Date.now() + 60_000;
+      }
+      return reply(200, _counterCache);
+    } catch (err) {
+      console.error("founders_counter_error", err.message);
+      // Fail closed for a scarcity display: no data -> claim nothing.
+      return reply(200, { remaining: 0, limit: 0 });
+    }
+  }
+
   try {
     const b = JSON.parse(event.body ?? "{}");
     const name = (b.name || "").trim();

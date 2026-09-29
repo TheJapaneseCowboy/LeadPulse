@@ -87,6 +87,18 @@
       <h2>Join the waitlist.</h2>
       <p style="margin-left:auto;margin-right:auto">Leave your details and we'll reach out the moment your spot opens. No spam — just your invite when we go live.</p>
     </div>
+    <!-- Founders scarcity counter — populated from GET /v1/waitlist/founders
+         (checkout.js); stays hidden if the fetch fails or spots are gone. -->
+    <div class="founders-card reveal" id="foundersCard" hidden>
+      <div class="fc-eyebrow">Founding member pricing — 50% off for life</div>
+      <div class="fc-row">
+        <span class="fc-num" id="fc-remaining">–</span>
+        <span class="fc-label">of <span id="fc-limit">100</span> founding spots remaining</span>
+        <span class="fc-price">$74.50/mo forever<br>instead of $149</span>
+      </div>
+      <div class="fc-bar"><div class="fc-bar-fill" id="fc-bar"></div></div>
+    </div>
+
     <form class="wl-form reveal" id="waitlistForm" novalidate>
       <div class="wl-row">
         <input type="text"  name="name"  id="wl-name"  placeholder="Full name" autocomplete="name" required />
@@ -97,7 +109,7 @@
         <input type="checkbox" name="consent" id="wl-consent" />
         <span>I agree to receive SMS text messages from AppointmentTurn about my early-access waitlist request, onboarding, and account updates. Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to opt out, HELP for help. This is optional — you can join the waitlist without checking this box.</span>
       </label>
-      <button type="submit" class="btn btn-primary" id="wl-submit">Join the waitlist</button>
+      <button type="submit" class="btn btn-primary" id="wl-submit">Claim a founding spot</button>
       <p class="wl-msg" id="wl-msg" role="status" aria-live="polite"></p>
     </form>
     <p class="wl-fine">We respect your privacy. See our <a href="/subpages/legal.html#privacy">Privacy Policy</a>, <a href="/subpages/legal.html#terms">Terms of Service</a>, and <a href="/subpages/legal.html#sms">SMS Messaging Terms</a>.</p>

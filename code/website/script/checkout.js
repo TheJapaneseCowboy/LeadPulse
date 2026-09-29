@@ -143,3 +143,26 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
     }
   });
 })();
+
+/* ── Founders scarcity counter (index.html waitlist section) ──────────────
+ * Reads the public counter; card stays hidden on any failure or when spots
+ * are gone — the section then renders exactly as it did before this card. */
+(function () {
+  var card = document.getElementById("foundersCard");
+  if (!card) return;
+  var IS_DEV = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  var API = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
+  fetch(API + "/v1/waitlist/founders")
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (!d || !(d.remaining > 0) || !(d.limit > 0)) return; // hidden when gone
+      document.getElementById("fc-remaining").textContent = d.remaining;
+      document.getElementById("fc-limit").textContent = d.limit;
+      card.hidden = false;
+      var taken = (d.limit - d.remaining) / d.limit * 100;
+      requestAnimationFrame(function () {
+        document.getElementById("fc-bar").style.width = Math.max(4, taken) + "%";
+      });
+    })
+    .catch(function () {}); // fail silent: no card, unchanged section
+})();
