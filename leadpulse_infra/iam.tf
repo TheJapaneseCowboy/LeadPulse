@@ -362,6 +362,8 @@ resource "aws_iam_role_policy" "dashboard" {
         Resource = [
           aws_secretsmanager_secret.stripe.arn,
           aws_secretsmanager_secret.cognito.arn,
+          aws_secretsmanager_secret.crm_fub.arn,     # roster import: FUB OAuth client + X-System
+          aws_secretsmanager_secret.jwt_signing.arn, # POST /v1/leads/claim verifies claim tokens
         ]
       },
       {
@@ -483,9 +485,12 @@ resource "aws_iam_role_policy" "tenant_data" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "TenantScopedRead"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
+        Sid    = "TenantScopedRead"
+        Effect = "Allow"
+        # UpdateItem/PutItem: the dashboard already issued UpdateCommand through
+        # this role (POST /v1/leads/claim, PUT /v1/config/crm) and the roster
+        # routes write AGENT# rows. Still LeadingKeys-scoped to the caller's tenant.
+        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
         Resource = [local.table_arn, "${local.table_arn}/index/*"]
         Condition = {
           "ForAllValues:StringLike" = {

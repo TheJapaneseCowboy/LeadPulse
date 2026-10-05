@@ -199,7 +199,10 @@ locals {
     "GET /v1/dashboard/me",
     "GET /v1/agents",
     "POST /v1/agents",
+    "POST /v1/agents/import",     # team roster: import FUB users (GET /v1/users)
+    "PATCH /v1/agents/{agentId}", # team roster: in-rotation toggle / contact fields
     "DELETE /v1/agents/{agentId}",
+    "PUT /v1/team/profile", # brokerage / agent / persona names the AI prompt reads
     "GET /v1/billing",
     "POST /v1/billing",
     "PUT /v1/config/crm",
