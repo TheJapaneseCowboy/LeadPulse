@@ -177,3 +177,9 @@ test("team.html: a failed PATCH (network/CORS) re-enables the switch and tells t
   assert.ok(html.includes("network: 'The request did not reach the server"));
   assert.ok(/finally \{ sw\.disabled = false; \}/.test(html), "toggle must re-enable the switch on failure");
 });
+
+test("apigateway.tf: PATCH is a CORS-allowed method (rotation toggle) and the opt-in route is registered", () => {
+  const tf = read("../apigateway.tf");
+  assert.match(tf, /allow_methods\s*=\s*\[[^\]]*"PATCH"[^\]]*\]/, "browser preflight for PATCH /v1/agents/{agentId} needs PATCH in allow_methods");
+  assert.ok(tf.includes('"POST /v1/team/mock"'), "POST /v1/team/mock missing from dashboard_routes");
+});
