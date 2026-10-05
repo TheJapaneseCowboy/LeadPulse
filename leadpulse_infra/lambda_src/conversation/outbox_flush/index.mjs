@@ -61,6 +61,18 @@ export const handler = async () => {
         console.log(JSON.stringify({ level: "INFO", event: "OUTBOX_SKIP_OPTOUT", teamId: it.team_id, ts: Date.now() }));
         continue;
       }
+      // Human takeover may have started between defer and flush — the agent
+      // owns the thread now; a stale AI text would talk over them.
+      const paused = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${it.team_id}#PAUSE`, SK: it.phone },
+      }));
+      if (paused.Item) {
+        await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));
+        skipped++;
+        console.log(JSON.stringify({ level: "INFO", event: "OUTBOX_SKIP_PAUSED", teamId: it.team_id, ts: Date.now() }));
+        continue;
+      }
 
       await client.messages.create({ body: it.body, from: it.twilio_number, to: it.phone });
       await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));

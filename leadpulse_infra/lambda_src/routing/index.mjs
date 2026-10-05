@@ -117,6 +117,20 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
     Key: { PK: `TEAM#${teamId}`, SK: "QUEUE#ROUND_ROBIN" },
   }));
 
+  // FUB assignment (peopleUpdated → LEAD.assigned_agent_id, see
+  // fub_lead_worker/takeover.mjs). Best-effort read; absent → normal routing.
+  let pinnedAgentId = null;
+  try {
+    const leadRow = await ddb.send(new GetCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}#LEAD`, SK: leadId },
+      ProjectionExpression: "PK, assigned_agent_id",
+    }));
+    if (leadRow.Item && leadRow.Item.PK.startsWith(`TEAM#${teamId}`)) pinnedAgentId = leadRow.Item.assigned_agent_id ?? null;
+  } catch (e) {
+    console.log(JSON.stringify({ level: "WARN", event: "ROUTING_LEAD_READ_FAIL", teamId, error: e.message, ts: Date.now() }));
+  }
+
   // KAN-19 — pure handoff decision (tested in tests/handoff.test.mjs):
   // ROUND_ROBIN / RED_ZONE_BLAST are the unchanged multi-agent paths;
   // SOLO_BROKER (empty roster → broker on METADATA is the implicit sole
@@ -125,7 +139,20 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
     agents:   agentsRes.Items ?? [],
     teamMeta: teamRes.Item,
     pointer:  queueRes.Item?.pointer ?? 0,
+    pinnedAgentId,
   });
+
+  if (decision.mode === "PINNED") {
+    // The agent FUB assigned to this lead is in rotation — hand off to them
+    // directly. No round-robin pointer advance (not a pool pick).
+    await dispatchClaim({
+      teamId, leadId, lead,
+      team:     teamRes.Item,
+      selected: decision.selected,
+      logEvent: "ASSIGNED_AGENT_DISPATCHED",
+    });
+    return { ok: true, dispatched: decision.selected.SK, pinned: true };
+  }
 
   if (decision.mode === "RED_ZONE_BLAST") {
     // Failover: all agents in Red Zone — blast all agents (never drop a lead).

@@ -25,7 +25,7 @@ locals {
     session_exchange   = { role = aws_iam_role.session_exchange.arn, timeout = 10, memory = 256, description = "Exchanges Cognito OAuth code for an httpOnly session cookie." }
 
     # KAN-13 — inbound FUB lead receiver (public webhook) + async worker.
-    fub_webhook_receiver = { role = aws_iam_role.fub_webhook_receiver.arn, timeout = 15, memory = 256, description = "Public FUB webhook receiver: verifies FUB-Signature, enqueues event to fub-events queue.", env = { FUB_EVENTS_QUEUE_URL = aws_sqs_queue.fub_events_queue.url } }
+    fub_webhook_receiver = { role = aws_iam_role.fub_webhook_receiver.arn, timeout = 15, memory = 256, description = "Public FUB webhook receiver: verifies FUB-Signature, enqueues event to fub-events queue.", env = { FUB_EVENTS_QUEUE_URL = aws_sqs_queue.fub_events_queue.url, FUB_WEBHOOK_EVENTS = "peopleCreated,peopleUpdated,textMessagesCreated" } }
     fub_lead_worker      = { role = aws_iam_role.fub_lead_worker.arn, timeout = 60, memory = 256, description = "FUB inbound worker: re-fetch person, provenance/tag gate, dedup, normalize, enqueue to lead-queue.", env = { CONSENT_TABLE = aws_dynamodb_table.consent.name } }
 
     # KAN-15 — flush quiet-hours-deferred AI messages (EventBridge every 10 min).

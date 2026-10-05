@@ -235,6 +235,33 @@ export const handler = async (event) => {
       return json(200, { items });
     }
 
+    // ── Broker: POST /v1/leads/{leadId}/resume — lift a human-takeover pause ──
+    // fub_lead_worker pauses the AI (TEAM#<id>#PAUSE / <phone>) when a FUB
+    // agent texts the lead; FUB never says when they are done, so the broker
+    // resumes here. leadId is LEAD#<phone> (gate.mjs / ai leadId derivation).
+    if (route === "POST /v1/leads/{leadId}/resume") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const leadId = decodeURIComponent(event.pathParameters?.leadId ?? "");
+      const phone  = leadId.replace(/^LEAD#/, "");
+      // Keys are E.164 for every writer today; tolerate legacy raw formats, reject junk.
+      if (!/^\+?[\d][\d\s().-]{6,20}$/.test(phone)) return json(400, { error: "invalid leadId" });
+      await doc.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}#PAUSE`, SK: phone } }));
+      try {
+        await doc.send(new UpdateCommand({
+          TableName: process.env.TABLE_NAME,
+          Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${phone}` },
+          UpdateExpression: "SET ai_paused = :f, ai_resumed_at = :n, updated_at = :n REMOVE ai_paused_reason",
+          ConditionExpression: "attribute_exists(PK)",
+          ExpressionAttributeValues: { ":f": false, ":n": new Date().toISOString() },
+        }));
+      } catch (e) {
+        if (e.name === "ConditionalCheckFailedException") return json(404, { error: "lead not found" });
+        throw e;
+      }
+      console.log(JSON.stringify({ level: "INFO", event: "LEAD_AI_RESUMED", teamId, lead_id: `LEAD#${phone}`, ts: Date.now() }));
+      return json(200, { ok: true, lead_id: `LEAD#${phone}` });
+    }
+
     // ── KAN-69: Archive — leads aged out of the 180-day hot window ──────────
     // Read-only. The S3 prefix is derived from the JWT teamId ONLY (Law 1);
     // no caller-supplied value ever reaches the key/prefix.
