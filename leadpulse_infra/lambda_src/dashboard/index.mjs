@@ -22,7 +22,7 @@
  */
 import { STSClient, AssumeRoleCommand }       from "@aws-sdk/client-sts";
 import { DynamoDBClient }                     from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added; BatchWriteCommand for account delete
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand, DeleteCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added; BatchWriteCommand for account delete
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";           // FIX 2 — added
 import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
@@ -32,6 +32,8 @@ import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3Del
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./billing_config.mjs"; // KAN-65 (pure, tested)
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
+import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
+import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -101,6 +103,84 @@ function assertOwnership(items, teamId) {
     if (!item.PK.startsWith(`TEAM#${teamId}`))
       throw new Error(`TenantViolation: PK ${item.PK} != TEAM#${teamId}`);
   }
+}
+
+// ── Team roster helpers (roster routes below). FUB token handling mirrors
+// fub_lead_worker/index.mjs; the refresh is written through the TENANT client
+// so the LeadingKeys condition still applies. ────────────────────────────────
+const FUB_TOKEN_URL = "https://app.followupboss.com/oauth/token";
+const FUB_REFRESH_BUFFER_S = 120;
+let _fubSec = null, _fubSecExp = 0;
+async function getFubSecret() {
+  if (_fubSec && Date.now() < _fubSecExp) return _fubSec;
+  _fubSec = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_CRM_FUB }))).SecretString || "{}");
+  _fubSecExp = Date.now() + 300_000;
+  return _fubSec;
+}
+
+async function getTeamMeta(doc, teamId) {
+  const r = await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
+  if (r.Item) assertOwnership([r.Item], teamId);
+  return r.Item ?? null;
+}
+
+async function listAgents(doc, teamId) {
+  const res = await doc.send(new QueryCommand({
+    TableName:                 process.env.TABLE_NAME,
+    KeyConditionExpression:    "PK = :pk AND begins_with(SK, :sk)",
+    ExpressionAttributeValues: { ":pk": `TEAM#${teamId}`, ":sk": "AGENT#" },
+  }));
+  const items = res.Items ?? [];
+  assertOwnership(items, teamId);
+  return items;
+}
+
+async function refreshFubToken(doc, team, teamId, sec) {
+  const creds = team.fub_oauth_credentials || {};
+  if (!creds.refresh_token) throw new Error("FUB OAuth: no refresh_token");
+  const resp = await fetch(FUB_TOKEN_URL, {
+    method: "POST",
+    headers: {
+      Authorization: basicAuthHeader(sec.oauth_client_id, sec.oauth_client_secret),
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: buildRefreshForm(creds.refresh_token),
+  });
+  if (!resp.ok) {
+    const t = await resp.text().catch(() => "");
+    throw new Error(`FUB token refresh ${resp.status}: ${t.slice(0, 150)}`);
+  }
+  const nowS = Math.floor(Date.now() / 1000);
+  const updated = mergeRefreshedCreds(await resp.json(), creds, nowS);
+  await doc.send(new UpdateCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+    UpdateExpression: "SET fub_oauth_credentials = :c, updated_at = :n",
+    ConditionExpression: "attribute_exists(PK)",
+    ExpressionAttributeValues: { ":c": updated, ":n": nowS },
+  }));
+  team.fub_oauth_credentials = updated;
+  console.log(JSON.stringify({ level: "INFO", event: "FUB_TOKEN_REFRESHED", teamId, source: "dashboard", ts: nowS }));
+  return updated.access_token;
+}
+
+/** Read-auth headers for the FUB data API, or null when FUB is not connected. */
+async function fubReadHeaders(doc, team, teamId) {
+  const method = team.fub_auth_method ?? (team.fub_api_key ? "api_key" : (team.fub_oauth_credentials?.access_token ? "oauth" : null));
+  if (!method) return null;
+  const sec = await getFubSecret();
+  if (method === "api_key") {
+    if (!team.fub_api_key) return null;
+    const h = buildBearerHeaders({ accessToken: "", sysName: sec.x_system, sysKey: sec.x_system_key });
+    h.Authorization = basicAuthHeader(team.fub_api_key, "");
+    return h;
+  }
+  const creds = team.fub_oauth_credentials || {};
+  if (!creds.access_token) return null;
+  const nowS = Math.floor(Date.now() / 1000);
+  const token = isFubTokenExpired(creds, nowS, FUB_REFRESH_BUFFER_S) ? await refreshFubToken(doc, team, teamId, sec) : creds.access_token;
+  return buildBearerHeaders({ accessToken: token, sysName: sec.x_system, sysKey: sec.x_system_key });
 }
 
 function json(status, body) {
@@ -296,6 +376,12 @@ export const handler = async (event) => {
         subscription_status: m.subscription_status,
         fub_auth_method:     m.fub_auth_method ?? null,
         fub_connected_at:    m.fub_connected_at ?? null,
+        max_agents:          Number(m.max_agents) || 1,
+        onboarding_complete: m.onboarding_complete === true,
+        broker_name:         m.broker_name ?? null,
+        brokerage_name:      m.brokerage_name ?? null,   // team profile (PUT /v1/team/profile)
+        agent_name:          m.agent_name ?? null,
+        ai_persona_name:     m.ai_persona_name ?? null,
         email,
       });
     }
@@ -321,6 +407,116 @@ export const handler = async (event) => {
       }));
       assertOwnership(res.Items ?? [], teamId);
       return json(200, { agents: res.Items ?? [] });
+    }
+
+    // ── Team roster. Pilot model: agents come from FUB and never log in; the
+    // broker decides who is in rotation. Items are the AGENT# rows routing,
+    // escalation and LPP decay already read — see dashboard/roster.mjs. ──────
+
+    if (route === "GET /v1/agents") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const [agents, meta] = await Promise.all([listAgents(doc, teamId), getTeamMeta(doc, teamId)]);
+      return json(200, { agents: agents.map(sanitizeAgent), max_agents: Number(meta?.max_agents) || 1 });
+    }
+
+    if (route === "POST /v1/agents") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const v = validateNewAgent(JSON.parse(event.body ?? "{}"));
+      if (!v.ok) return json(400, { error: v.error });
+      const agent = { ...v.agent, agent_id: `m-${crypto.randomUUID()}` };
+      await doc.send(new UpdateCommand(rosterUpsertParams(process.env.TABLE_NAME, teamId, agent, Date.now())));
+      console.log(JSON.stringify({ level: "INFO", event: "AGENT_ADDED", teamId, agent_id: agent.agent_id, source: "manual", ts: Date.now() }));
+      return json(201, { agent: sanitizeAgent({ ...agent, status: "INACTIVE", lpp_score: 5.0 }) });
+    }
+
+    if (route === "POST /v1/agents/import") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const team = await getTeamMeta(doc, teamId);
+      if (!team) return json(404, { error: "team not found" });
+      const headers = await fubReadHeaders(doc, team, teamId);
+      if (!headers) return json(409, { error: "fub_not_connected" });
+
+      const users = [];
+      for (let page = 0, offset = 0; page < MAX_FUB_PAGES; page++, offset += FUB_PAGE_LIMIT) {
+        const resp = await fetch(fubUsersUrl(offset, FUB_PAGE_LIMIT), { method: "GET", headers });
+        if (!resp.ok) {
+          const detail = await resp.text().catch(() => "");
+          console.log(JSON.stringify({ level: "ERROR", event: "FUB_USERS_FETCH_FAILED", teamId, status: resp.status, detail: detail.slice(0, 200), ts: Date.now() }));
+          return json(502, { error: "fub_users_unavailable", fub_status: resp.status });
+        }
+        const body = await resp.json();
+        const batch = Array.isArray(body.users) ? body.users : [];
+        users.push(...batch);
+        if (fubPageDone(body._metadata, batch.length, offset)) break;
+      }
+
+      const agents = fubUsersToAgents(users);
+      const now = Date.now();
+      for (let i = 0; i < agents.length; i += 10) {
+        await Promise.all(agents.slice(i, i + 10).map((a) =>
+          doc.send(new UpdateCommand(rosterUpsertParams(process.env.TABLE_NAME, teamId, a, now)))));
+      }
+      console.log(JSON.stringify({ level: "INFO", event: "FUB_ROSTER_IMPORTED", teamId, fub_users: users.length, imported: agents.length, ts: now }));
+      const after = await listAgents(doc, teamId);
+      return json(200, { imported: agents.length, fub_users: users.length, agents: after.map(sanitizeAgent) });
+    }
+
+    if (route === "PATCH /v1/agents/{agentId}") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const agentId = decodeURIComponent(event.pathParameters?.agentId ?? "");
+      if (!agentId) return json(400, { error: "missing agentId" });
+      const v = validateAgentPatch(JSON.parse(event.body ?? "{}"));
+      if (!v.ok) return json(400, { error: v.error });
+
+      if (v.patch.status === "ACTIVE") {
+        const [agents, meta] = await Promise.all([listAgents(doc, teamId), getTeamMeta(doc, teamId)]);
+        const current = agents.find((a) => a.SK === `AGENT#${agentId}`);
+        if (!current) return json(404, { error: "agent not found" });
+        const gate = canActivate(agents, agentId, meta?.max_agents, v.patch.phone_number ?? current.phone_number);
+        if (!gate.ok) return json(409, { error: gate.error, active: gate.active, max_agents: gate.max });
+      }
+      try {
+        const res = await doc.send(new UpdateCommand(agentPatchParams(process.env.TABLE_NAME, teamId, agentId, v.patch, Date.now())));
+        assertOwnership([res.Attributes], teamId);
+        console.log(JSON.stringify({ level: "INFO", event: "AGENT_UPDATED", teamId, agent_id: agentId, patch: Object.keys(v.patch), ts: Date.now() }));
+        return json(200, { agent: sanitizeAgent(res.Attributes) });
+      } catch (e) {
+        if (e.name === "ConditionalCheckFailedException") return json(404, { error: "agent not found" });
+        throw e;
+      }
+    }
+
+    if (route === "DELETE /v1/agents/{agentId}") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const agentId = decodeURIComponent(event.pathParameters?.agentId ?? "");
+      if (!agentId) return json(400, { error: "missing agentId" });
+      try {
+        await doc.send(new DeleteCommand({
+          TableName: process.env.TABLE_NAME,
+          Key: { PK: `TEAM#${teamId}`, SK: `AGENT#${agentId}` },
+          ConditionExpression: "attribute_exists(PK)",
+        }));
+      } catch (e) {
+        if (e.name === "ConditionalCheckFailedException") return json(404, { error: "agent not found" });
+        throw e;
+      }
+      console.log(JSON.stringify({ level: "INFO", event: "AGENT_REMOVED", teamId, agent_id: agentId, ts: Date.now() }));
+      return json(200, { ok: true });
+    }
+
+    // ── Broker: PUT /v1/team/profile — the names the AI prompt reads (ai/index.mjs) ──
+    if (route === "PUT /v1/team/profile") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const v = validateTeamProfile(JSON.parse(event.body ?? "{}"));
+      if (!v.ok) return json(400, { error: v.error });
+      try {
+        await doc.send(new UpdateCommand(teamProfileParams(process.env.TABLE_NAME, teamId, v.fields, Date.now())));
+      } catch (e) {
+        if (e.name === "ConditionalCheckFailedException") return json(404, { error: "team not found" });
+        throw e;
+      }
+      console.log(JSON.stringify({ level: "INFO", event: "TEAM_PROFILE_UPDATED", teamId, fields: Object.keys(v.fields), ts: Date.now() }));
+      return json(200, v.fields);
     }
 
     // ── KAN-65: Broker billing + CRM config (previously routed-but-unhandled) ──
