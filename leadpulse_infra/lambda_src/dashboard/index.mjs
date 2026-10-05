@@ -35,6 +35,7 @@ import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads +
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
 import { resolveView, simConfigItem, mockStatusFields, validateMockBody, SIMCONFIG_SK, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view (pure, tested)
+import { parseLeadId, leadDetailKeys, buildLeadDetail } from "./lead_detail.mjs"; // lead detail drawer (pure, tested)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -302,6 +303,38 @@ export const handler = async (event) => {
       }
       console.log(JSON.stringify({ level: "INFO", event: "LEAD_AI_RESUMED", teamId, lead_id: `LEAD#${phone}`, ts: Date.now() }));
       return json(200, { ok: true, lead_id: `LEAD#${phone}` });
+    }
+
+    // ── Broker: GET /v1/leads/{leadId} — one lead, its transcript, appointment,
+    // pause state and assigned agent (the Performance page drawer). Agents keep
+    // reading the lead in Follow Up Boss; this shows what FUB cannot: AI state,
+    // routing, claim, appointment. Read-only. See dashboard/lead_detail.mjs.
+    if (route === "GET /v1/leads/{leadId}") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const phone = parseLeadId(decodeURIComponent(event.pathParameters?.leadId ?? ""));
+      if (!phone) return json(400, { error: "invalid leadId" });
+      const keys = leadDetailKeys(teamId, phone);
+      const T = process.env.TABLE_NAME;
+      const [leadRes, pauseRes, convItems, apptItems] = await Promise.all([
+        doc.send(new GetCommand({ TableName: T, Key: keys.lead })),
+        doc.send(new GetCommand({ TableName: T, Key: keys.pause })),
+        queryPages((p) => doc.send(new QueryCommand(p)), {
+          TableName: T, KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+          ExpressionAttributeValues: { ":pk": keys.conv.pk, ":sk": keys.conv.skPrefix },
+        }, { maxItems: 500 }),
+        queryPages((p) => doc.send(new QueryCommand(p)), {
+          TableName: T, KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+          ExpressionAttributeValues: { ":pk": keys.appt.pk, ":sk": keys.appt.skPrefix },
+        }, { maxItems: 20 }),
+      ]);
+      if (!leadRes.Item) return json(404, { error: "lead not found" });
+      assertOwnership([leadRes.Item, ...(pauseRes.Item ? [pauseRes.Item] : []), ...convItems, ...apptItems], teamId);
+      let agent = null;
+      if (leadRes.Item.assigned_agent) {
+        const a = await doc.send(new GetCommand({ TableName: T, Key: { PK: `TEAM#${teamId}`, SK: `AGENT#${leadRes.Item.assigned_agent}` } }));
+        if (a.Item) { assertOwnership([a.Item], teamId); agent = a.Item; }
+      }
+      return json(200, buildLeadDetail({ lead: leadRes.Item, convItems, apptItems, pause: pauseRes.Item ?? null, agent }));
     }
 
     // ── KAN-69: Archive — leads aged out of the 180-day hot window ──────────

@@ -49,6 +49,30 @@
 
   footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px;text-align:center}
 
+  /* Lead detail drawer — GET /v1/leads/{leadId} */
+  .lead-row{cursor:pointer}
+  .lead-row:hover,.lead-row:focus-visible{border-color:var(--orange);outline:none}
+  .drawer-back{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
+  .drawer{position:fixed;top:0;right:0;bottom:0;width:min(520px,100vw);background:var(--ink);border-left:1px solid var(--line);z-index:21;display:flex;flex-direction:column;box-shadow:-20px 0 50px rgba(0,0,0,.35)}
+  .drawer-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px 22px 14px;border-bottom:1px solid var(--line)}
+  .drawer-h h2{font-size:20px;margin:0 0 4px}
+  .drawer-x{background:transparent;border:1px solid var(--card-line);color:var(--cream);border-radius:9px;width:34px;height:34px;cursor:pointer;font-size:18px;line-height:1}
+  .drawer-x:hover{border-color:var(--orange)}
+  .drawer-body{overflow:auto;padding:16px 22px 28px;flex:1}
+  .meta{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;margin-bottom:18px}
+  .meta .k{font-size:11.5px;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+  .meta .v{font-size:14px;margin-top:2px;word-break:break-word}
+  .meta .v a{font-weight:600}
+  .drawer-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+  .tr-h{font-size:12px;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.04em;font-weight:600;margin:14px 0 10px}
+  .turns{display:flex;flex-direction:column;gap:8px}
+  .turn{max-width:86%;padding:9px 12px;border-radius:14px;font-size:14px;line-height:1.4;white-space:pre-wrap;word-break:break-word}
+  .turn.lead{align-self:flex-start;background:var(--card);border:1px solid var(--card-line);border-bottom-left-radius:4px}
+  .turn.ai{align-self:flex-end;background:rgba(255,90,44,.14);border:1px solid rgba(255,90,44,.30);border-bottom-right-radius:4px}
+  .turn.system{align-self:center;background:transparent;color:var(--ink-faint);font-size:12.5px}
+  .turn .at{display:block;font-size:11px;color:var(--ink-faint);margin-top:4px}
+  .drawer .state{padding:12px 0}
+
   /* Recent leads (KAN-22) */
   .leads-h{font-size:18px;margin:34px 0 14px}
   .leads{display:flex;flex-direction:column;gap:8px}
@@ -140,6 +164,29 @@
   </div>
 </main>
 
+<!-- Lead detail drawer: filled by openLead() with textContent only -->
+<div class="drawer-back hidden" id="drawer-back"></div>
+<aside class="drawer hidden" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-name">
+  <div class="drawer-h">
+    <div style="min-width:0">
+      <h2 id="d-name">Lead</h2>
+      <div class="lead-sub" id="d-sub"></div>
+    </div>
+    <button class="drawer-x" id="d-close" type="button" aria-label="Close">×</button>
+  </div>
+  <div class="drawer-body">
+    <div class="state" id="d-loading"><span class="spin"></span>Loading…</div>
+    <div class="state hidden" id="d-error">Could not load this lead. Try again.</div>
+    <div class="hidden" id="d-content">
+      <div class="drawer-actions" id="d-actions"></div>
+      <div class="meta" id="d-meta"></div>
+      <div class="tr-h">Conversation</div>
+      <div class="state hidden" id="d-noturns">No messages yet.</div>
+      <div class="turns" id="d-turns"></div>
+    </div>
+  </div>
+</aside>
+
 <footer>
   <div class="wrap">© <span id="yr"></span> AppointmentTurn · support@appointmentturn.com</div>
 </footer>
@@ -214,7 +261,8 @@
         paused.textContent = it.ai_paused_reason === 'stage_closed' ? 'AI off · closed in FUB' : 'AI paused · agent texting';
         const resume = document.createElement('button'); resume.className = 'btn-ghost'; resume.type = 'button';
         resume.textContent = 'Resume AI'; resume.style.padding = '5px 10px'; resume.style.fontSize = '12px';
-        resume.addEventListener('click', async () => {
+        resume.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
           resume.disabled = true;
           const r = await fetch(`${API_BASE}/v1/leads/${encodeURIComponent(it.lead_id || ('LEAD#' + it.phone))}/resume`, { method: 'POST', credentials: 'include' });
           if (r.ok) { it.ai_paused = false; renderLeads(items); } else { resume.disabled = false; resume.textContent = 'Retry'; }
@@ -222,9 +270,106 @@
         row.append(paused, resume);
       }
       row.append(time);
+      // Click or Enter opens the detail drawer (transcript, routing, appointment).
+      row.tabIndex = 0; row.setAttribute('role', 'button');
+      row.addEventListener('click', () => openLead(it));
+      row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openLead(it); } });
       grid.appendChild(row);
     }
     setLeadsState('ready');
+  }
+
+  // ── Lead detail drawer — GET /v1/leads/{leadId} ────────────────────────────
+  // Agents read the lead in Follow Up Boss; this shows what FUB cannot: AI
+  // state, routing and claim, the appointment, the transcript. Text only.
+  let drawerLead = null;
+  function fmtWhen(iso){
+    const t = Date.parse(iso); if (Number.isNaN(t)) return '—';
+    return new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function metaCell(k, v, href){
+    const cell = document.createElement('div');
+    const kk = document.createElement('div'); kk.className = 'k'; kk.textContent = k;
+    const vv = document.createElement('div'); vv.className = 'v';
+    if (href) { const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = v; vv.appendChild(a); }
+    else vv.textContent = v || '—';
+    cell.append(kk, vv);
+    return cell;
+  }
+  function drawerState(which){
+    $('d-loading').classList.toggle('hidden', which !== 'loading');
+    $('d-error').classList.toggle('hidden', which !== 'error');
+    $('d-content').classList.toggle('hidden', which !== 'ready');
+  }
+  function closeDrawer(){
+    $('drawer').classList.add('hidden'); $('drawer-back').classList.add('hidden');
+    document.body.style.overflow = ''; drawerLead = null;
+  }
+  $('d-close').addEventListener('click', closeDrawer);
+  $('drawer-back').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && drawerLead) closeDrawer(); });
+
+  function renderDrawer(d){
+    const lead = d.lead || {};
+    $('d-name').textContent = lead.name || lead.phone || 'Unknown lead';
+    $('d-sub').textContent = [lead.phone, lead.source, lead.property_address].filter(Boolean).join(' · ');
+
+    const actions = $('d-actions'); actions.innerHTML = '';
+    const [cls, label] = badgeFor(lead.routing_status);
+    const b = document.createElement('span'); b.className = 'badge ' + cls; b.textContent = label; actions.appendChild(b);
+    if (lead.ai_paused === true) {
+      const p = document.createElement('span'); p.className = 'badge b-qual';
+      p.textContent = lead.ai_paused_reason === 'stage_closed' ? 'AI off · closed in FUB' : 'AI paused · agent texting';
+      const resume = document.createElement('button'); resume.className = 'btn-ghost'; resume.type = 'button';
+      resume.textContent = 'Resume AI'; resume.style.padding = '5px 10px'; resume.style.fontSize = '12px';
+      resume.addEventListener('click', async () => {
+        resume.disabled = true;
+        const r = await fetch(`${API_BASE}/v1/leads/${encodeURIComponent(lead.lead_id || ('LEAD#' + lead.phone))}/resume`, { method: 'POST', credentials: 'include' });
+        if (r.ok) { if (drawerLead) drawerLead.ai_paused = false; openLead(drawerLead || lead); load(); } else { resume.disabled = false; resume.textContent = 'Retry'; }
+      });
+      actions.append(p, resume);
+    } else {
+      const p = document.createElement('span'); p.className = 'badge b-other'; p.textContent = 'AI active'; actions.appendChild(p);
+    }
+
+    const meta = $('d-meta'); meta.innerHTML = '';
+    meta.appendChild(metaCell('Received', fmtWhen(lead.created_at)));
+    meta.appendChild(metaCell('Agent', d.agent ? (d.agent.name || d.agent.agent_id) : (lead.assigned_agent || 'Not routed yet')));
+    meta.appendChild(metaCell('Claimed', lead.claimed_at ? fmtWhen(typeof lead.claimed_at === 'number' ? new Date(lead.claimed_at).toISOString() : lead.claimed_at) : '—'));
+    meta.appendChild(metaCell('Appointment', d.appointment ? fmtWhen(d.appointment.start) + (d.appointment.agent_name ? ' · ' + d.appointment.agent_name : '') : 'None'));
+    if (lead.price) meta.appendChild(metaCell('Price', String(lead.price)));
+    if (lead.email) meta.appendChild(metaCell('Email', lead.email));
+    if (d.paused && d.paused.since) meta.appendChild(metaCell('Paused since', fmtWhen(typeof d.paused.since === 'number' ? new Date(d.paused.since).toISOString() : d.paused.since)));
+    meta.appendChild(d.fub_url ? metaCell('Follow Up Boss', 'Open person ↗', d.fub_url) : metaCell('Follow Up Boss', lead.fub_person_id ? String(lead.fub_person_id) : 'Not linked'));
+
+    const turns = $('d-turns'); turns.innerHTML = '';
+    const list = d.turns || [];
+    $('d-noturns').classList.toggle('hidden', list.length > 0);
+    for (const t of list) {
+      const el = document.createElement('div'); el.className = 'turn ' + (t.role === 'lead' ? 'lead' : t.role === 'ai' ? 'ai' : 'system');
+      el.textContent = t.body || '';
+      const at = document.createElement('span'); at.className = 'at'; at.textContent = (t.role === 'lead' ? 'Lead' : t.role === 'ai' ? 'AI' : t.role) + ' · ' + fmtWhen(t.at);
+      el.appendChild(at);
+      turns.appendChild(el);
+    }
+    turns.scrollTop = turns.scrollHeight;
+  }
+
+  async function openLead(it){
+    drawerLead = it;
+    $('drawer').classList.remove('hidden'); $('drawer-back').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    $('d-name').textContent = it.name || it.phone || 'Lead'; $('d-sub').textContent = it.phone || '';
+    drawerState('loading');
+    try {
+      const r = await fetch(`${API_BASE}/v1/leads/${encodeURIComponent(it.lead_id || ('LEAD#' + it.phone))}`, { credentials: 'include' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const d = await r.json();
+      if (drawerLead !== it) return; // another row opened meanwhile
+      renderDrawer(d); drawerState('ready');
+    } catch (e) {
+      if (drawerLead === it) drawerState('error');
+    }
   }
 
   // Auth is the dashboard's httpOnly session cookie — send credentials, no token.
