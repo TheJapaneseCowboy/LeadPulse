@@ -6,9 +6,11 @@ resource "aws_apigatewayv2_api" "main" {
   name          = "${local.prefix}-api"
   protocol_type = "HTTP"
   description   = "LeadPulse AI — webhook receiver + dashboard data API."
+  # PATCH is allowed for the team roster rotation toggle (PATCH /v1/agents/{agentId});
+  # without it the browser preflight fails and the switch on team.html never fires.
   cors_configuration {
     allow_origins     = local.cors_origins # prod: 3 origins (unchanged); staging: its own dashboard origin
-    allow_methods     = ["POST", "OPTIONS", "GET", "PUT", "DELETE"]
+    allow_methods     = ["POST", "OPTIONS", "GET", "PUT", "PATCH", "DELETE"]
     allow_headers     = ["content-type", "authorization", "x-webhook-signature"]
     allow_credentials = true
   }
@@ -204,6 +206,7 @@ locals {
     "PATCH /v1/agents/{agentId}", # team roster: in-rotation toggle / contact fields
     "DELETE /v1/agents/{agentId}",
     "PUT /v1/team/profile", # brokerage / agent / persona names the AI prompt reads
+    "POST /v1/team/mock",   # dev real/mock switch opt-in (dashboard/mock_view.mjs); 404 in prod
     "GET /v1/billing",
     "POST /v1/billing",
     "PUT /v1/config/crm",

@@ -23,6 +23,7 @@ export const TEAM_ROUTES = [
   "PATCH /v1/agents/{agentId}",
   "DELETE /v1/agents/{agentId}",
   "PUT /v1/team/profile",
+  "POST /v1/team/mock", // dev real/mock switch opt-in (mock_view.mjs)
 ];
 export const AGENT_STATUSES = ["ACTIVE", "INACTIVE"];
 export const FUB_USERS_URL = "https://api.followupboss.com/v1/users";
