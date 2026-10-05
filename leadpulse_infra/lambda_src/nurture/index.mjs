@@ -25,9 +25,10 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient }  from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
+import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -80,6 +81,27 @@ export const handler = async () => {
     secrets.twilio.apiKeySecret,
     { accountSid: secrets.twilio.accountSid },
   );
+  const sendSms = makeSmsSender({
+    sendReal: (m) => client.messages.create(m),
+    putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+    log: (o) => console.log(JSON.stringify(o)),
+  });
+  // Drip items carry only the from-number; resolve the owning tenant once per
+  // number so a simulated tenant's drips are captured, never sent.
+  const teamByNumber = new Map();
+  async function teamFor(twilioNumber) {
+    if (!teamByNumber.has(twilioNumber)) {
+      const r = await ddb.send(new QueryCommand({
+        TableName:                 process.env.TABLE_NAME,
+        IndexName:                 "twilio-number-index",
+        KeyConditionExpression:    "twilio_number = :n",
+        FilterExpression:          "SK = :meta",
+        ExpressionAttributeValues: { ":n": twilioNumber, ":meta": "METADATA" },
+      })).catch(() => ({ Items: [] }));
+      teamByNumber.set(twilioNumber, r.Items?.[0] ?? null);
+    }
+    return teamByNumber.get(twilioNumber);
+  }
 
   // FIX 2+3 — correct GSI name and sort key attribute name
   // The "due-index" GSI must exist in Terraform with:
@@ -104,10 +126,13 @@ export const handler = async () => {
 
     try {
       if (item.channel === "sms" && item.twilio_number && item.phone) {
-        await client.messages.create({
+        const team = await teamFor(item.twilio_number);
+        await sendSms({
+          team, teamId: team?.team_id ?? item.team_id,
           body: item.message_template,
           from: item.twilio_number,
           to:   item.phone,
+          purpose: "lead",
         });
         sent++;
       } else if (item.channel === "email") {

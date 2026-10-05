@@ -409,6 +409,7 @@ export const handler = async (event) => {
         brokerage_name:      m.brokerage_name ?? null,   // team profile (PUT /v1/team/profile)
         agent_name:          m.agent_name ?? null,
         ai_persona_name:     m.ai_persona_name ?? null,
+        simulated:           m.simulated === true,         // dev simulator tenant: mock leads/agents, no carrier or CRM traffic
         email,
       });
     }

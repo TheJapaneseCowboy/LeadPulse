@@ -36,6 +36,7 @@ import {
 } from "./takeover.mjs"; // human-takeover pause + FUB assignment mirror (pure/tested)
 import { firstPhone, toE164 } from "./gate.mjs";
 import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
+import { simResourceKey, SIM_KINDS } from "./sim_store.mjs"; // dev-simulator tenants read mock FUB resources from TEAM#<id>#SIM (pure/tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm = new SecretsManagerClient({});
@@ -44,7 +45,6 @@ const sqs = new SQSClient({});
 const TABLE_NAME = process.env.TABLE_NAME;
 const LEAD_QUEUE_URL = process.env.LEAD_QUEUE_URL;
 const SECRET_CRM_FUB = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss";
-const FUB_PEOPLE_URL = "https://api.followupboss.com/v1/people";
 const FUB_TOKEN_URL = "https://app.followupboss.com/oauth/token";
 const REFRESH_BUFFER_S = 120;
 const DEDUP_TTL_S = 7_776_000; // 90 days
@@ -99,11 +99,6 @@ async function getValidToken(team, teamId, sec) {
   const nowS = Math.floor(Date.now() / 1000);
   if (isFubTokenExpired(creds, nowS, REFRESH_BUFFER_S)) return refreshToken(team, teamId, sec);
   return creds.access_token;
-}
-
-async function fetchPerson(personId, headers) {
-  const resp = await fetch(`${FUB_PEOPLE_URL}/${encodeURIComponent(personId)}`, { method: "GET", headers });
-  return resp;
 }
 
 async function enrollPerson(person, team, teamId) {
@@ -233,8 +228,8 @@ async function pauseLead(teamId, phone, meta) {
 }
 
 // textMessagesCreated: a human FUB user texted the lead → pause the AI.
-async function handleTextCreated(id, team, teamId, sec, sysName, sysKey) {
-  const tm = await fubGet(fubTextMessageUrl(id), team, teamId, sec, sysName, sysKey);
+async function handleTextCreated(id, team, teamId, getResource) {
+  const tm = await getResource(SIM_KINDS.TEXT, id);
   const c = classifyFubText(tm, team);
   if (c.kind !== "human_outbound") {
     console.log(JSON.stringify({ level: "INFO", event: "FUB_TEXT_IGNORED", teamId, kind: c.kind, ts: Date.now() }));
@@ -244,8 +239,8 @@ async function handleTextCreated(id, team, teamId, sec, sysName, sysKey) {
 }
 
 // peopleUpdated: mirror assignment + stage; a closed/trashed lead pauses too.
-async function handlePersonUpdated(id, team, teamId, sec, sysName, sysKey) {
-  const person = await fubGet(fubPersonUrl(id), team, teamId, sec, sysName, sysKey);
+async function handlePersonUpdated(id, team, teamId, getResource) {
+  const person = await getResource(SIM_KINDS.PERSON, id);
   const phone = toE164(firstPhone(person));   // LEAD keys are E.164 (gate.mjs normalizeFubPerson)
   if (!phone) return;
   const a = assignmentFromPerson(person);
@@ -268,35 +263,46 @@ async function processMessage(msg) {
 
   const team = await getTeam(teamId);
   if (!team) { console.warn(JSON.stringify({ level: "WARN", event: "FUB_WORKER_TEAM_NOT_FOUND", teamId })); return; }
-  if (team.fub_auth_method !== "oauth" || !team.fub_oauth_credentials?.access_token) {
+
+  // Dev-simulator tenant: no FUB account. The webhook came from the simulator
+  // Lambda (same HMAC path) and every resource it names is in TEAM#<id>#SIM.
+  // Everything downstream (gate, consent, dedup, LEAD, AI) is the real path.
+  const simulated = team.simulated === true;
+  if (!simulated && (team.fub_auth_method !== "oauth" || !team.fub_oauth_credentials?.access_token)) {
     console.warn(JSON.stringify({ level: "WARN", event: "FUB_WORKER_NOT_OAUTH_CONNECTED", teamId }));
     return; // ack — nothing to do for this tenant
   }
 
-  const sec = await getFubSecret();
-  const sysName = sec.x_system ?? sec.x_system_name ?? sec.system_name;
-  const sysKey = sec.x_system_key ?? sec.system_key;
+  const getResource = simulated ? simResourceGetter(teamId) : await fubResourceGetter(team, teamId);
 
   for (const id of resourceIds) {
-    if (fubEvent === "textMessagesCreated") { await handleTextCreated(id, team, teamId, sec, sysName, sysKey); continue; }
-    if (fubEvent === "peopleUpdated")       { await handlePersonUpdated(id, team, teamId, sec, sysName, sysKey); continue; }
+    if (fubEvent === "textMessagesCreated") { await handleTextCreated(id, team, teamId, getResource); continue; }
+    if (fubEvent === "peopleUpdated")       { await handlePersonUpdated(id, team, teamId, getResource); continue; }
     if (fubEvent !== "peopleCreated") {
       console.log(JSON.stringify({ level: "INFO", event: "FUB_EVENT_IGNORED", teamId, fubEvent, ts: Date.now() }));
       continue;
     }
-    let token = await getValidToken(team, teamId, sec);
-    let resp = await fetchPerson(id, buildBearerHeaders({ accessToken: token, sysName, sysKey }));
-    if (resp.status === 401) {
-      token = await refreshToken(team, teamId, sec); // token died early — refresh once and retry
-      resp = await fetchPerson(id, buildBearerHeaders({ accessToken: token, sysName, sysKey }));
-    }
-    if (!resp.ok) {
-      const t = await resp.text().catch(() => "");
-      throw new Error(`FUB GET /people/${id} ${resp.status}: ${t.slice(0, 150)}`);
-    }
-    const person = await resp.json();
+    const person = await getResource(SIM_KINDS.PERSON, id);
     await enrollPerson(person, team, teamId);
   }
+}
+
+// Real tenant: GET from FUB with the tenant's OAuth token (401 → refresh once).
+async function fubResourceGetter(team, teamId) {
+  const sec = await getFubSecret();
+  const sysName = sec.x_system ?? sec.x_system_name ?? sec.system_name;
+  const sysKey = sec.x_system_key ?? sec.system_key;
+  return (kind, id) => fubGet(kind === SIM_KINDS.TEXT ? fubTextMessageUrl(id) : fubPersonUrl(id), team, teamId, sec, sysName, sysKey);
+}
+
+// Simulated tenant: the same resource, read from the tenant's SIM partition.
+function simResourceGetter(teamId) {
+  return async (kind, id) => {
+    const r = await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: simResourceKey(teamId, kind, id) }));
+    if (!r.Item) throw new Error(`SIM ${kind} ${id} not found for ${teamId}`);
+    if (!r.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation");
+    return r.Item.resource;
+  };
 }
 
 export const handler = async (event) => {

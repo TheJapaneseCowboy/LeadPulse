@@ -37,6 +37,7 @@ export const EXCLUDED = Object.freeze({
   routing:         "EventBridge decay job — bare invoke mutates LPP scores",
   ses_events:      "SNS consumer",
   session_logout:  "not a function — route alias",
+  simulator:       "dev-only scheduled tick (count-gated by simulator_enabled) — bare invoke runs a simulator tick; absent in prod",
 });
 
 /** Fully-qualified function names for one environment. */

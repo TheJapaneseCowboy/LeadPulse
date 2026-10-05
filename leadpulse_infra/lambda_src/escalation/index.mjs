@@ -29,10 +29,26 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";  // FIX 2 — QueryCommand added
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";    // FIX 1 — import Twilio
+import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import crypto from "crypto";
 import { SOLO_BROKER_AGENT_ID, isSoloBrokerAgent, timeoutDecision, buildSoloRenotifySms } from "./solo.mjs"; // KAN-19 (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+
+// Twilio client behind the provider boundary: a simulated tenant's texts are
+// captured to TEAM#<id>#SIMSMS (dev simulator) instead of sent.
+function smsSenderFor(secrets) {
+  const client = twilio(
+    secrets.twilio.apiKeySid,
+    secrets.twilio.apiKeySecret,
+    { accountSid: secrets.twilio.accountSid },
+  );
+  return makeSmsSender({
+    sendReal: (m) => client.messages.create(m),
+    putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+    log: (o) => console.log(JSON.stringify(o)),
+  });
+}
 const sm  = new SecretsManagerClient({});
 
 let _sec = {}, _exp = 0;
@@ -117,11 +133,7 @@ async function fireFailoverBlast(teamId, leadId, lead, originalAgentId) {
     return;
   }
 
-  const client = twilio(
-    secrets.twilio.apiKeySid,
-    secrets.twilio.apiKeySecret,
-    { accountSid: secrets.twilio.accountSid },
-  );
+  const sendSms = smsSenderFor(secrets);
   const now    = Date.now();
 
   // Concurrent send (Promise.all) — see routing/index.mjs blastAllAgents note.
@@ -140,10 +152,12 @@ async function fireFailoverBlast(teamId, leadId, lead, originalAgentId) {
         `${lead?.property_address ?? "a property"}. First to respond wins.`,
         `Claim now: ${stealUrl}`,
       ].join(" ");
-      return client.messages.create({
+      return sendSms({
+        team: teamRes.Item, teamId,
         body: smsBody,
         from: teamRes.Item.twilio_number,
         to:   agent.phone_number,
+        purpose: "agent",
       }).catch(err =>
         console.log(JSON.stringify({ level: "WARN", event: "FAILOVER_SMS_FAIL", agentSK: agent.SK, error: err.message }))
       );
@@ -186,15 +200,13 @@ async function renotifySoloBroker(teamId, leadId, lead) {
   );
   const claimUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(claimToken)}`;
 
-  const client = twilio(
-    secrets.twilio.apiKeySid,
-    secrets.twilio.apiKeySecret,
-    { accountSid: secrets.twilio.accountSid },
-  );
-  await client.messages.create({
+  const sendSms = smsSenderFor(secrets);
+  await sendSms({
+    team: teamRes.Item, teamId,
     body: buildSoloRenotifySms(lead, claimUrl),
     from: teamRes.Item.twilio_number,
     to:   decision.broker.phone_number,
+    purpose: "broker",
   });
 
   console.log(JSON.stringify({ level: "INFO", event: "SOLO_BROKER_RENOTIFIED", teamId, leadId, ts: now }));

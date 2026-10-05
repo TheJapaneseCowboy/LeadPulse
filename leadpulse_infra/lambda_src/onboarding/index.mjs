@@ -25,7 +25,7 @@
 import { signToken, verifyToken } from "./token.mjs";
 import { toE164, validateProfile, welcomeSmsBody, welcomeSmsFrom } from "./profile.mjs";   // KAN-29 (pure, tested)
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand, CreateSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { randomBytes } from "node:crypto";
 import {
@@ -38,6 +38,7 @@ import {
 import Stripe from "stripe";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";   // TC-2.04 fix: FUB welcome fires here, post-account-creation
 import twilio from "twilio";
+import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
@@ -65,10 +66,17 @@ async function sendWelcomeSms(team, toRaw, name) {
       return;
     }
     const client = twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
-    await client.messages.create({
+    const sendSms = makeSmsSender({
+      sendReal: (m) => client.messages.create(m),
+      putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+      log: (o) => console.log(JSON.stringify(o)),
+    });
+    await sendSms({
+      team, teamId: team?.team_id,
       from,
       to,
       body: welcomeSmsBody(name),
+      purpose: "broker",
     });
     console.log(JSON.stringify({ level: "INFO", event: "WELCOME_SMS_SENT", to: `***${to.slice(-4)}`, ts: Date.now() }));
   } catch (err) {

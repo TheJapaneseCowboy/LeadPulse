@@ -26,6 +26,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-sec
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { buildMailPayload, sendMail } from "./mailer.mjs";   // KAN-18 agent booking email via Resend (SES prod access denied)
 import twilio from "twilio";
+import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 import { generateCandidateSlots, DURATIONS_MIN } from "./slots.mjs";   // local copy of calendar/availability/slots.mjs (per-dir zip; drift-guarded in tests)
@@ -112,11 +113,14 @@ async function sendTwilioSms(to, body, team) {
     secrets.twilio.apiKeySecret,
     { accountSid: secrets.twilio.accountSid },
   );
-  return client.messages.create({
-    body,
-    from: team.twilio_number,
-    to,
+  // Simulated tenant (dev simulator, METADATA.simulated = true) → the text is
+  // captured to TEAM#<id>#SIMSMS instead of Twilio. Same code in dev and prod.
+  const sendSms = makeSmsSender({
+    sendReal: (m) => client.messages.create(m),
+    putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+    log: (o) => console.log(JSON.stringify(o)),
   });
+  return sendSms({ team, teamId: team.team_id, to, from: team.twilio_number, body });
 }
 
 // FUB text-timeline mirror: hand the turn to crm_sync (async). Best-effort —
