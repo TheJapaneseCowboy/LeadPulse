@@ -160,7 +160,7 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
 /* ── Public launch state: founders counter + checkout-paused UI ───────────
  * ONE fetch of /v1/waitlist/founders drives both:
  *   - the scarcity card on index.html (hidden on failure / zero spots)
- *   - when paused=true (var.checkout_paused): index hides the Solo card CTA
+ *   - when paused=true (var.checkout_paused): index hides the Solo + Team card CTAs
  *     and pricing detail pages disable their subscribe buttons, both showing
  *     "Coming soon". Server-side the checkout lambda 503s regardless — this
  *     is presentation, the lambda is the enforcement. */
@@ -194,9 +194,11 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
 
       if (!d.paused) return;
 
-      // Index pricing box: HIDE the Solo CTA, show "Coming soon".
-      var soloCta = document.getElementById("solo-cta");
-      if (soloCta) { soloCta.style.display = "none"; comingSoon(soloCta); }
+      // Index pricing box: HIDE the plan CTAs (Solo + Team), show "Coming soon".
+      ["solo-cta", "team-cta"].forEach(function (id) {
+        var cta = document.getElementById(id);
+        if (cta) { cta.style.display = "none"; comingSoon(cta); }
+      });
 
       // Detail pages: DISABLE every subscribe button, one message per button.
       document.querySelectorAll("[data-plan]").forEach(function (b) {
