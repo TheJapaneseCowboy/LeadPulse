@@ -37,6 +37,7 @@ import {
   deriveIdempotencyKey, isRetryableSyncError,
 } from "./writeback.mjs";
 import { FUB_TEXT_MESSAGES_URL, selectTextLogEntries, textLogMarkerItem, buildFubTextMessageBody } from "./textlog.mjs"; // FUB text-timeline mirror (pure, tested)
+import { simTimelineItem, simFubResponse } from "./sim_store.mjs"; // dev-simulator tenants: FUB writes land in TEAM#<id>#SIM (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -120,6 +121,7 @@ async function getValidFubAccessToken(team, teamId, secrets) {
 // Per-tenant FUB poster: auth method, X-System headers, 401-refresh backstop.
 // Shared by the qualification write-back and the text-timeline mirror.
 function fubClient(secrets, team, teamId) {
+  if (team?.simulated === true) return simFubClient(teamId);
   const method = chooseFubAuthMethod(team);
   const sysName = secrets.fub.system_name ?? secrets.fub.x_system_name ?? secrets.fub.x_system;
   const sysKey  = secrets.fub.system_key  ?? secrets.fub.x_system_key;
@@ -157,6 +159,20 @@ function fubClient(secrets, team, teamId) {
     : Boolean(team?.fub_api_key);
 
   return { method, post, connected };
+}
+
+// Dev-simulator tenant: every FUB write becomes a TIMELINE row in the tenant's
+// SIM partition (the dashboard reads it back as "what FUB would show"). Same
+// call sites as the real client; nothing leaves AWS.
+function simFubClient(teamId) {
+  let seq = 0;
+  async function post(url, body) {
+    const item = simTimelineItem({ teamId, url, body, seq: seq++ });
+    await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: item }));
+    console.log(JSON.stringify({ level: "INFO", event: "SIM_CRM_CAPTURED", teamId, kind: item.kind, ts: Date.now() }));
+    return simFubResponse(item.payload);
+  }
+  return { method: "simulated", post, connected: true };
 }
 
 async function syncFollowUpBoss(secrets, payload) {

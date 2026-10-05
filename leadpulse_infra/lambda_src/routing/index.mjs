@@ -28,10 +28,11 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, ScanCommand, UpdateCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
+import { makeSmsSender } from "./sms_provider.mjs";        // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
 import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
@@ -242,15 +243,13 @@ async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent })
     // AC 3 (KAN-19): notification carries lead details + takeover/claim path.
     const smsBody = buildClaimSms(lead, claimUrlFor(claimToken));
 
-    const client = twilio(
-      secrets.twilio.apiKeySid,
-      secrets.twilio.apiKeySecret,
-      { accountSid: secrets.twilio.accountSid },
-    );
-    await client.messages.create({
+    const sendSms = smsSenderFor(secrets);
+    await sendSms({
+      team, teamId,
       body: smsBody,
       from: team.twilio_number,   // FIX 2 — use team's Twilio number
       to:   agentPhone,
+      purpose: "agent",
     });
   }
 
@@ -264,14 +263,26 @@ async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent })
   }));
 }
 
-// Emergency blast to ALL agents when entire pool is in Red Zone
-async function blastAllAgents(agents, teamId, lead, team, leadId) {
-  const secrets = await getSecrets();
-  const client  = twilio(
+// Twilio client behind the provider boundary: a simulated tenant's texts are
+// captured to TEAM#<id>#SIMSMS (dev simulator) instead of sent. Same code in
+// dev and prod; only METADATA.simulated differs.
+function smsSenderFor(secrets) {
+  const client = twilio(
     secrets.twilio.apiKeySid,
     secrets.twilio.apiKeySecret,
     { accountSid: secrets.twilio.accountSid },
   );
+  return makeSmsSender({
+    sendReal: (m) => client.messages.create(m),
+    putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+    log: (o) => console.log(JSON.stringify(o)),
+  });
+}
+
+// Emergency blast to ALL agents when entire pool is in Red Zone
+async function blastAllAgents(agents, teamId, lead, team, leadId) {
+  const secrets = await getSecrets();
+  const sendSms = smsSenderFor(secrets);
 
   const agentId    = "FAILOVER";
   const stealToken = signClaimToken(
@@ -287,10 +298,12 @@ async function blastAllAgents(agents, teamId, lead, team, leadId) {
   //       through a Twilio Messaging Service to avoid the 1 msg/sec limit.
   const sends = agents
     .filter(a => a.phone_number && a.status === "ACTIVE")
-    .map(a => client.messages.create({
+    .map(a => sendSms({
+      team, teamId,
       body: `🚨 Unclaimed lead — first to respond wins! ${lead.name ?? ""} interested in ${lead.property_address ?? "a property"}. Claim: ${stealUrl}`,
       from: team.twilio_number,
       to:   a.phone_number,
+      purpose: "agent",
     }).catch(err => console.log(JSON.stringify({ level: "WARN", event: "BLAST_SMS_FAIL", agentSK: a.SK, error: err.message }))));
 
   await Promise.all(sends);

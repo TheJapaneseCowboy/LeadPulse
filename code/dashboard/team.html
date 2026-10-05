@@ -12,7 +12,7 @@
 <style>
   :root{
     --ink:#15161b; --ink-2:#1f2028; --ink-faint:#8a8b92; --cream:#f7f5f1;
-    --line:#2a2b33; --orange:#ff5a2c; --green:#1faa59; --red:#e5484d; --card:#1b1c23; --card-line:#2c2d36; --r:14px; --maxw:880px;
+    --line:#2a2b33; --orange:#ff5a2c; --green:#1faa59; --red:#e04b4b; --card:#1b1c23; --card-line:#2c2d36; --r:14px; --maxw:880px;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,sans-serif;background:var(--ink);color:var(--cream);-webkit-font-smoothing:antialiased;min-height:100vh}
@@ -37,7 +37,7 @@
   .btn:disabled,.btn-ghost:disabled{opacity:.55;cursor:default}
   .btn-ghost{background:transparent;border:1px solid var(--card-line);color:var(--cream);font-weight:600;font-size:13.5px;padding:9px 15px;border-radius:9px;cursor:pointer;white-space:nowrap}
   .btn-ghost:hover{border-color:var(--orange)}
-  .btn-danger{color:#ffb4b6;border-color:rgba(229,72,77,.4)}
+  .btn-danger{color:#f3c4c4;border-color:rgba(224,75,75,.30)}
   .actions{display:flex;gap:10px;flex-wrap:wrap}
 
   .card{background:var(--card);border:1px solid var(--card-line);border-radius:var(--r);padding:20px 22px}
@@ -47,7 +47,7 @@
   .spin{display:inline-block;width:16px;height:16px;border:2px solid var(--card-line);border-top-color:var(--orange);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-3px;margin-right:9px}
   @keyframes sp{to{transform:rotate(360deg)}}
   .msg{font-size:13.5px;margin-top:10px;min-height:1.2em}
-  .msg.err{color:#ffb4b6}
+  .msg.err{color:#f3c4c4}
   .msg.ok{color:#9fe7bd}
 
   .roster{display:flex;flex-direction:column;gap:8px}
@@ -73,10 +73,14 @@
 
   footer{border-top:1px solid var(--line);padding:24px 0;color:var(--ink-faint);font-size:13px;text-align:center}
   @media(max-width:600px){.row{grid-template-columns:1fr auto}.score,.pill{display:none}}
+  /* Dev simulator tenant (team/status.simulated): every page says so, always. */
+  .sim-banner{display:none;background:rgba(255,90,44,.12);border-bottom:1px solid rgba(255,90,44,.35);color:#ffd3c4;font-size:13px;font-weight:600;text-align:center;padding:8px 16px}
+  .sim-banner.on{display:block}
 </style>
 </head>
 <body>
 
+<div class="sim-banner" id="sim-banner" role="status">Simulated data — this workspace runs the dev simulator. Nothing here reached a phone or a CRM.</div>
 <header>
   <div class="wrap nav">
     <a href="/dashboard" class="logo"><span class="dot"></span>AppointmentTurn</a>
@@ -202,6 +206,9 @@
     }
   }
 
+  // Simulated tenant banner: driven by GET /v1/team/status → simulated:true.
+  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (b) b.classList.toggle('on', !!(status && status.simulated === true)); }
+
   async function load(){
     show('loading'); note('import-msg', '');
     try {
@@ -210,6 +217,7 @@
       if (!aRes.ok) throw new Error('http ' + aRes.status);
       agents = aRes.data.agents || []; maxAgents = Number(aRes.data.max_agents) || 1;
       if (tRes.ok) {
+        renderSimBanner(tRes.data);
         $('p-brokerage').value = tRes.data.brokerage_name || '';
         $('p-agent').value     = tRes.data.agent_name || tRes.data.broker_name || '';
         $('p-persona').value   = tRes.data.ai_persona_name || '';

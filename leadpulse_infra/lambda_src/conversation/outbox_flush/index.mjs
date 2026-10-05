@@ -12,9 +12,10 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, QueryCommand, DeleteCommand, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
+import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -46,6 +47,21 @@ export const handler = async () => {
 
   const tw     = await getTwilio();
   const client = twilio(tw.apiKeySid, tw.apiKeySecret, { accountSid: tw.accountSid });
+  const sendSms = makeSmsSender({
+    sendReal: (m) => client.messages.create(m),
+    putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+    log: (o) => console.log(JSON.stringify(o)),
+  });
+  // One METADATA read per tenant per sweep: a simulated tenant's deferred
+  // texts are captured (TEAM#<id>#SIMSMS), never sent.
+  const teamCache = new Map();
+  async function teamFor(teamId) {
+    if (!teamCache.has(teamId)) {
+      const r = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } })).catch(() => ({}));
+      teamCache.set(teamId, r.Item ?? null);
+    }
+    return teamCache.get(teamId);
+  }
 
   let sent = 0, skipped = 0, failed = 0;
   for (const it of items) {
@@ -74,7 +90,7 @@ export const handler = async () => {
         continue;
       }
 
-      await client.messages.create({ body: it.body, from: it.twilio_number, to: it.phone });
+      await sendSms({ team: await teamFor(it.team_id), teamId: it.team_id, body: it.body, from: it.twilio_number, to: it.phone, purpose: "lead" });
       await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));
       sent++;
       console.log(JSON.stringify({ level: "INFO", event: "AI_SMS_FLUSHED", teamId: it.team_id, ts: Date.now() }));

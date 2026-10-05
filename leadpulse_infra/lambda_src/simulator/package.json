@@ -1,0 +1,8 @@
+{
+  "name": "leadpulse-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only simulator: mock FUB leads, persona replies, agent claims and takeovers for simulated tenants (METADATA.simulated = true). Runtime deps only (@aws-sdk provided by Lambda).",
+  "dependencies": {}
+}

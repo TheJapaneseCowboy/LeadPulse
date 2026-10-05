@@ -87,10 +87,14 @@
   .foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 
   @media(max-width:560px){.page-head h1{font-size:25px}}
+  /* Dev simulator tenant (team/status.simulated): every page says so, always. */
+  .sim-banner{display:none;background:rgba(255,90,44,.12);border-bottom:1px solid rgba(255,90,44,.35);color:#ffd3c4;font-size:13px;font-weight:600;text-align:center;padding:8px 16px}
+  .sim-banner.on{display:block}
 </style>
 </head>
 <body>
 
+<div class="sim-banner" id="sim-banner" role="status">Simulated data — this workspace runs the dev simulator. Nothing here reached a phone or a CRM.</div>
 <header>
   <div class="wrap nav">
     <a href="/dashboard" class="logo"><span class="dot"></span>AppointmentTurn</a>
@@ -428,6 +432,9 @@
   }
 
   // ── FUB state ───────────────────────────────────────────────────────────────
+  // Simulated tenant banner: driven by GET /v1/team/status → simulated:true.
+  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (b) b.classList.toggle('on', !!(status && status.simulated === true)); }
+
   function renderStatus(status) {
     const chip   = document.getElementById('fub-chip');
     const action = document.getElementById('fub-action');
@@ -467,7 +474,7 @@
     if (res.status === 401 || res.status === 403) { redirectToLogin(); return; }
     let status = null;
     if (res.ok) { try { status = await res.json(); } catch {} }
-    if (status) { renderStatus(status); setupAccount(status.email); }
+    if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); }
     app.classList.remove('hidden'); gate.classList.add('hidden');
   }
 

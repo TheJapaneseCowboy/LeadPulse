@@ -34,6 +34,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand, UpdateCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                                   // outbound REST send only
+import { makeSmsSender } from "./sms_provider.mjs";            // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { isValidTwilioSignature } from "./signature.mjs";      // pure, tested (KAN-60)
 import { classifyCall, isTextableCaller } from "./classify.mjs"; // pure, tested (KAN-60)
 import { voiceGreetingTwiml, emptyTwiml } from "./twiml.mjs";  // pure, tested (KAN-60)
@@ -225,7 +226,12 @@ export const handler = async (event) => {
       } else {
         // TWILIO API-KEY AUTH — same 3-argument constructor as the ai lambda.
         const client = twilio(secrets.apiKeySid, secrets.apiKeySecret, { accountSid: secrets.accountSid });
-        await client.messages.create({ body: smsBody, from: team.twilio_number, to: fromPhone });
+        const sendSms = makeSmsSender({
+          sendReal: (m) => client.messages.create(m),
+          putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
+          log: (o) => console.log(JSON.stringify(o)),
+        });
+        await sendSms({ team, teamId, body: smsBody, from: team.twilio_number, to: fromPhone, purpose: "lead" });
         log("INFO", "MISSED_CALL_SMS_SENT", { teamId });
       }
 

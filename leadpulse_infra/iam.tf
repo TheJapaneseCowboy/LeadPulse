@@ -192,7 +192,8 @@ resource "aws_iam_role_policy" "routing" {
         Sid    = "DynamoAgentQueue"
         Effect = "Allow"
         # dynamodb:Scan added for the D-5 weekly LPP-decay admin sweep (Law-2 exception).
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems", "dynamodb:Scan"]
+        # dynamodb:PutItem: dev-simulator SMS capture (TEAM#<id>#SIMSMS, sms_provider.mjs).
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems", "dynamodb:Scan", "dynamodb:PutItem"]
         Resource = local.table_arn
       },
       {
@@ -904,9 +905,10 @@ resource "aws_iam_role_policy" "onboarding" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "TeamRecord"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Sid    = "TeamRecord"
+        Effect = "Allow"
+        # dynamodb:PutItem: dev-simulator SMS capture (TEAM#<id>#SIMSMS, sms_provider.mjs).
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
         Resource = local.table_arn
       },
       {
@@ -1076,9 +1078,10 @@ resource "aws_iam_role_policy" "outbox_flush" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "OutboxRW"
-        Effect   = "Allow"
-        Action   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem"]
+        Sid    = "OutboxRW"
+        Effect = "Allow"
+        # dynamodb:PutItem: dev-simulator SMS capture (TEAM#<id>#SIMSMS, sms_provider.mjs).
+        Action   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:PutItem"]
         Resource = local.table_arn
       },
       {
