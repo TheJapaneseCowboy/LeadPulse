@@ -22,7 +22,7 @@
  */
 import { STSClient, AssumeRoleCommand }       from "@aws-sdk/client-sts";
 import { DynamoDBClient }                     from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand, GetCommand, UpdateCommand, DeleteCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added; BatchWriteCommand for account delete
+import { DynamoDBDocumentClient, QueryCommand, GetCommand, PutCommand, UpdateCommand, DeleteCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";  // FIX 3 — UpdateCommand added; BatchWriteCommand for account delete
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";           // FIX 2 — added
 import { CognitoIdentityProviderClient, AdminDeleteUserCommand } from "@aws-sdk/client-cognito-identity-provider"; // account delete
 import crypto                                 from "crypto";                                             // FIX 2 — added
@@ -34,6 +34,7 @@ import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./bil
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
+import { resolveView, simConfigItem, mockStatusFields, validateMockBody, SIMCONFIG_SK, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view (pure, tested)
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -188,13 +189,54 @@ function json(status, body) {
 }
 
 export const handler = async (event) => {
-  const { teamId, role, sub, email } = getClaims(event);
-  if (!teamId) return json(403, { error: "no tenant context" });
+  const claims = getClaims(event);
+  const { role, sub, email } = claims;
+  if (!claims.teamId) return json(403, { error: "no tenant context" });
 
   const route = event.requestContext?.routeKey ?? `${event.httpMethod} ${event.path}`;
 
+  // Dev real/mock switch (mock_view.mjs): `?view=mock` runs the request against
+  // the sibling tenant TEAM#<id>-SIM. The tenant role is assumed with the
+  // EFFECTIVE tenant id, so IAM LeadingKeys scope the request to that
+  // partition — exactly as for a real tenant. Refused in prod by resolveView.
+  const mv = resolveView({ query: event.queryStringParameters, environment: process.env.ENVIRONMENT, route, teamId: claims.teamId });
+  const { teamId, realTeamId, view } = mv;
+  if (mv.blocked) return json(409, { error: "not_in_mock_view", hint: "switch to real data for billing, CRM, import and account actions" });
+
   try {
     const doc = await tenantClient(teamId);
+
+    // ── Broker: POST /v1/team/mock — opt this tenant in/out of the mock sibling ──
+    // Writes TEAM#<id>/SIMCONFIG on the REAL partition; the dev simulator picks
+    // it up on its next tick (gsi1pk = SIMCONFIG), creates TEAM#<id>-SIM and
+    // backfills it. Nothing is created here. Not available in prod.
+    if (route === "POST /v1/team/mock") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      if (process.env.ENVIRONMENT === "prod") return json(404, { error: "mock_unavailable" });
+      let body; try { body = JSON.parse(event.body ?? "{}"); } catch { return json(400, { error: "invalid_body" }); }
+      const v = validateMockBody(body);
+      if (!v.ok) return json(400, { error: v.error });
+      const prev = (await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: SIMCONFIG_SK } }))).Item ?? null;
+      if (prev) assertOwnership([prev], teamId);
+      const item = simConfigItem({ teamId, enabled: v.enabled, nowMs: Date.now(), previous: prev });
+      await doc.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: item }));
+      console.log(JSON.stringify({ level: "INFO", event: "MOCK_VIEW_CONFIG", teamId, enabled: v.enabled, ts: Date.now() }));
+      return json(200, mockStatusFields({ view, realTeamId, config: item }));
+    }
+
+    // Mock view before the sibling exists: team/status answers with the opt-in
+    // state so the page switch can say "generating"; every other route is 404.
+    let mockConfig = null;
+    if (view === MOCK_VIEW) {
+      const simMeta = await getTeamMeta(doc, teamId);
+      if (!simMeta) {
+        if (route !== "GET /v1/team/status") return json(404, { error: "mock_unavailable" });
+        const realDoc = await tenantClient(realTeamId);
+        const cfg = (await realDoc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${realTeamId}`, SK: SIMCONFIG_SK } }))).Item ?? null;
+        return json(200, { team_id: teamId, onboarding_complete: true, simulated: true, mock_available: false, email, ...mockStatusFields({ view, realTeamId, config: cfg }) });
+      }
+      mockConfig = { enabled: true, ready_at: simMeta.created_at ?? 1 };
+    }
 
     // ── Performance metrics — four read-only tiles (KAN-21) ──────────────────
     if (route === "GET /v1/metrics") {
@@ -411,6 +453,10 @@ export const handler = async (event) => {
         ai_persona_name:     m.ai_persona_name ?? null,
         simulated:           m.simulated === true,         // dev simulator tenant: mock leads/agents, no carrier or CRM traffic
         email,
+        mock_available:      view === MOCK_VIEW,
+        // Dev real/mock switch state (mock_view.mjs). Real view reads the opt-in
+        // row from this partition; mock view is by definition enabled + ready.
+        ...mockStatusFields({ view, realTeamId, config: mockConfig ?? (await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: SIMCONFIG_SK } }))).Item ?? null }),
       });
     }
 

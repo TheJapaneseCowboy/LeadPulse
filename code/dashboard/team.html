@@ -146,6 +146,7 @@
   <div class="wrap">© <span id="yr"></span> AppointmentTurn · support@appointmentturn.com</div>
 </footer>
 
+<script src="/dashboard/view.js"></script> <!-- dev-only Real | Mock data switch (no-op elsewhere) -->
 <script>
   document.getElementById('yr').textContent = new Date().getFullYear();
 
@@ -163,15 +164,23 @@
   function note(id, text, kind){ const el = $(id); el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); }
   // Auth is the dashboard's httpOnly session cookie — send credentials, no token.
   async function api(method, path, body){
-    const r = await fetch(`${API_BASE}${path}`, {
-      method, credentials: 'include',
-      headers: body ? { 'content-type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    let r;
+    try {
+      r = await fetch(`${API_BASE}${path}`, {
+        method, credentials: 'include',
+        headers: body ? { 'content-type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      // Network or CORS failure: fetch rejects before any status exists.
+      return { status: 0, ok: false, data: { error: 'network' } };
+    }
     let data = null; try { data = await r.json(); } catch (e) { /* no body */ }
     return { status: r.status, ok: r.ok, data: data || {} };
   }
   const ERR = {
+    network: 'The request did not reach the server (network or CORS). Reload and try again.',
+    not_in_mock_view: 'Switch to Real data to do this.',
     missing_name: 'Name is required.', invalid_phone: 'Enter a 10-digit mobile number.', invalid_email: 'That email looks wrong.',
     phone_required: 'Add a mobile number before putting this agent in rotation.',
     max_agents_reached: 'Your plan’s seat limit is reached. Take someone out of rotation first, or upgrade.',
@@ -217,7 +226,7 @@
       if (!aRes.ok) throw new Error('http ' + aRes.status);
       agents = aRes.data.agents || []; maxAgents = Number(aRes.data.max_agents) || 1;
       if (tRes.ok) {
-        renderSimBanner(tRes.data);
+        renderSimBanner(tRes.data); if (window.ATView) ATView.onStatus(tRes.data);
         $('p-brokerage').value = tRes.data.brokerage_name || '';
         $('p-agent').value     = tRes.data.agent_name || tRes.data.broker_name || '';
         $('p-persona').value   = tRes.data.ai_persona_name || '';
@@ -231,9 +240,10 @@
   async function toggle(a, sw){
     sw.disabled = true;
     const next = a.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
-    const r = await api('PATCH', `/v1/agents/${encodeURIComponent(a.agent_id)}`, { status: next });
-    sw.disabled = false;
-    if (!r.ok) { note('import-msg', human(r.data.error), 'err'); return; }
+    let r;
+    try { r = await api('PATCH', `/v1/agents/${encodeURIComponent(a.agent_id)}`, { status: next }); }
+    finally { sw.disabled = false; }
+    if (!r.ok) { note('import-msg', human(r.data.error), 'err'); render(); return; }
     Object.assign(a, r.data.agent); note('import-msg', ''); render();
   }
 

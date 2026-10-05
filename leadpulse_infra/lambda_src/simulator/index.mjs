@@ -1,8 +1,10 @@
 /**
  * Dev simulator (week 2 of the pilot build) — exists ONLY where the Terraform
  * variable `simulator_enabled` is true (dev). Product Lambdas are identical in
- * dev and prod; this function only produces DATA for tenants listed in
- * SIM_TEAM_IDS, through the product's real entry points:
+ * dev and prod; this function only produces DATA for simulated tenants —
+ * the mock siblings TEAM#<id>-SIM brokers opt into from the dev dashboard
+ * (SIMCONFIG rows, see sim_tenant.mjs) plus any ids in SIM_TEAM_IDS — through
+ * the product's real entry points:
  *
  *   new lead      → signed FUB `peopleCreated` webhook → receiver → worker → AI
  *   lead reply    → Twilio-signed inbound SMS → ingest → AI
@@ -27,6 +29,7 @@ import { twilioInboundRequest, fubWebhookRequest } from "./signing.mjs";
 import { generateBackfill } from "./backfill.mjs";
 import { simPK, simPersonItem, simTextItem } from "./sim_store.mjs";
 import { simSmsPK } from "./sms_provider.mjs";
+import { SIMCONFIG_SK, SIMCONFIG_GSI_PK, discoveredTenants, tickTeams, simTenantMetaFrom } from "./sim_tenant.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const sm  = new SecretsManagerClient({});
@@ -359,8 +362,51 @@ async function runTakeovers(teamId, team, state, rng, nowMs, secrets) {
   return { fired, resumed };
 }
 
+// ── Mock sibling tenants (dashboard real/mock switch) ─────────────────────────
+// Opted-in brokers: TEAM#<id>/SIMCONFIG rows carry gsi1pk = SIMCONFIG, so one
+// Query on lead-status-index lists them (no Scan permission, no tfvars edit).
+async function discoverSiblings() {
+  const rows = [];
+  let ExclusiveStartKey;
+  do {
+    const r = await ddb.send(new QueryCommand({
+      TableName: TABLE, IndexName: "lead-status-index",
+      KeyConditionExpression: "gsi1pk = :pk", ExpressionAttributeValues: { ":pk": SIMCONFIG_GSI_PK },
+      ExclusiveStartKey,
+    }));
+    rows.push(...(r.Items ?? []));
+    ExclusiveStartKey = r.LastEvaluatedKey;
+  } while (ExclusiveStartKey);
+  return discoveredTenants(rows);
+}
+
+// Create TEAM#<id>-SIM once from the real tenant's profile. The sibling is an
+// ordinary tenant (simulated:true) — every product Lambda treats it as such.
+async function ensureSibling(realTeamId, simTeamId, nowMs) {
+  const existing = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${simTeamId}`, SK: "METADATA" } }));
+  if (existing.Item) return false;
+  const real = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${realTeamId}`, SK: "METADATA" } }))).Item ?? { team_id: realTeamId };
+  await ddb.send(new PutCommand({
+    TableName: TABLE, Item: simTenantMetaFrom(real, simTeamId, nowMs),
+    ConditionExpression: "attribute_not_exists(PK)",
+  })).catch((e) => { if (e.name !== "ConditionalCheckFailedException") throw e; });
+  log("INFO", "SIM_SIBLING_CREATED", { realTeamId, simTeamId });
+  return true;
+}
+
+// Tell the real tenant's opt-in row the sibling has data (dashboard shows "ready").
+async function markSiblingReady(realTeamId, simTeamId, nowMs) {
+  await ddb.send(new UpdateCommand({
+    TableName: TABLE, Key: { PK: `TEAM#${realTeamId}`, SK: SIMCONFIG_SK },
+    UpdateExpression: "SET ready_at = if_not_exists(ready_at, :now), sim_team_id = :sim, updated_at = :now",
+    ConditionExpression: "attribute_exists(PK)",
+    ExpressionAttributeValues: { ":now": nowMs, ":sim": simTeamId },
+  })).catch((e) => log("WARN", "SIM_READY_MARK_FAIL", { realTeamId, error: e.message }));
+}
+
 // ── Tick ──────────────────────────────────────────────────────────────────────
-async function runTeam(teamId, nowMs) {
+async function runTeam(teamId, nowMs, realTeamId = null) {
+  if (realTeamId) await ensureSibling(realTeamId, teamId, nowMs);
   const teamRes = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
   if (!teamRes.Item) { log("WARN", "SIM_TEAM_NOT_FOUND", { teamId }); return { teamId, skipped: "not_found" }; }
   if (!(await acquireLock(teamId, nowMs))) { log("INFO", "SIM_TICK_LOCKED", { teamId }); return { teamId, skipped: "locked" }; }
@@ -370,7 +416,10 @@ async function runTeam(teamId, nowMs) {
   try {
     await ensureTenant(teamRes.Item, teamId, nowMs);
     const team = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }))).Item;
-    if (!state.backfilled) await runBackfill(teamId, team, state, nowMs);
+    if (!state.backfilled) {
+      await runBackfill(teamId, team, state, nowMs);
+      if (realTeamId) await markSiblingReady(realTeamId, teamId, nowMs);
+    }
     const leads = await spawnLeads(teamId, state, rng, nowMs, secrets);
     const captured = await processCapturedSms(teamId, team, state, rng, nowMs);
     const replies = await deliverDueReplies(teamId, team, state, rng, nowMs, secrets);
@@ -385,12 +434,15 @@ async function runTeam(teamId, nowMs) {
 
 export const handler = async (event = {}) => {
   const nowMs = Date.now();
-  const teamIds = Array.isArray(event.teamIds) && event.teamIds.length ? event.teamIds.filter((t) => TEAM_IDS.includes(t)) : TEAM_IDS;
-  if (!teamIds.length) { log("WARN", "SIM_NO_TEAMS", { hint: "set SIM_TEAM_IDS (tfvars simulated_team_ids)" }); return { teams: 0 }; }
+  let discovered = [];
+  try { discovered = await discoverSiblings(); }
+  catch (err) { log("ERROR", "SIM_DISCOVER_FAIL", { error: err.message }); }
+  const teams = tickTeams({ discovered, envIds: TEAM_IDS, requested: Array.isArray(event.teamIds) ? event.teamIds : null });
+  if (!teams.length) { log("WARN", "SIM_NO_TEAMS", { hint: "opt in from the dev dashboard (Mock switch) or set SIM_TEAM_IDS (tfvars simulated_team_ids)" }); return { teams: 0 }; }
   const results = [];
-  for (const teamId of teamIds) {
-    try { results.push(await runTeam(teamId, nowMs)); }
+  for (const { teamId, realTeamId } of teams) {
+    try { results.push(await runTeam(teamId, nowMs, realTeamId)); }
     catch (err) { log("ERROR", "SIM_TEAM_FAIL", { teamId, error: err.message, stack: err.stack?.split("\n").slice(0, 3).join(" | ") }); results.push({ teamId, error: err.message }); }
   }
-  return { teams: teamIds.length, results };
+  return { teams: teams.length, results };
 };
