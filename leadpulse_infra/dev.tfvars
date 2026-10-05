@@ -63,3 +63,9 @@ lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 # plan can be exercised end to end (TC-1.x / founders preflight). Staging and
 # prod stay paused until the full system test passes.
 checkout_paused = false
+
+# Dev simulator (simulator.tf): mock agents, leads, replies, claims, takeovers.
+# Add the simulated tenant's team_id below (a tenant listed here never sends a
+# real SMS or writes to a real Follow Up Boss account; remove it to unflag).
+simulator_enabled  = true
+simulated_team_ids = []

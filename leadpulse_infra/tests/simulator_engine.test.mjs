@@ -223,3 +223,59 @@ test("simulator handler only acts on SIM_TEAM_IDS, through the public webhook ro
 test("appointment.mjs copy in the simulator is byte-identical to the ai copy", () => {
   assert.equal(read("../lambda_src/simulator/appointment.mjs"), read("../lambda_src/ai/appointment.mjs"));
 });
+
+// ── Handoff parsing against the product's real SMS builders ───────────────────
+import { leadNameFromHandoffSms, fictionalTeamNumber } from "../lambda_src/simulator/personas.mjs";
+import { buildClaimSms } from "../lambda_src/routing/handoff.mjs";
+
+test("leadNameFromHandoffSms reads every agent handoff text the product sends", () => {
+  assert.equal(leadNameFromHandoffSms(buildClaimSms({ name: "Elena Iyer", property_address: "1 Main St" }, "https://app/claim?t=1")), "Elena Iyer");
+  // Red-zone blast (routing) and failover (escalation) are inline template strings:
+  // assert the templates still have the shape the parser reads, then parse a sample.
+  const routing = read("../lambda_src/routing/index.mjs");
+  const escalation = read("../lambda_src/escalation/index.mjs");
+  assert.ok(routing.includes("🚨 Unclaimed lead — first to respond wins! ${lead.name ?? \"\"} interested in"), "routing blast template changed");
+  assert.ok(escalation.includes("`⚡ Unclaimed lead! ${lead?.name ?? \"A lead\"} is interested in`"), "escalation failover template changed");
+  assert.equal(leadNameFromHandoffSms("🚨 Unclaimed lead — first to respond wins! Elena Iyer interested in 1 Main St. Claim: https://x"), "Elena Iyer");
+  assert.equal(leadNameFromHandoffSms("⚡ Unclaimed lead! Tom & Ana Reyes is interested in 78 Lakeview Dr. First to respond wins. Claim now: https://x"), "Tom & Ana Reyes");
+  assert.equal(leadNameFromHandoffSms(buildClaimSms({}, "u")), null);      // nameless lead → nothing to match
+  assert.equal(leadNameFromHandoffSms("📅 New booking: Elena Iyer, Thu 2pm"), null);
+  assert.equal(leadNameFromHandoffSms(null), null);
+});
+test("fictionalTeamNumber: deterministic, fictional, clear of agent and lead ranges", () => {
+  const n = fictionalTeamNumber("TEAM-abc");
+  assert.equal(n, fictionalTeamNumber("TEAM-abc"));
+  assert.ok(isFictionalNumber(n));
+  const suffix = Number(n.slice(-4));
+  assert.ok(suffix >= 100 && suffix <= 999, n);
+  assert.ok(!SIM_AGENT_PHONES.has(n));
+});
+
+// ── Terraform contracts: dev-only, prod untouched ─────────────────────────────
+test("simulator.tf: every resource and data source is count-gated by simulator_enabled", () => {
+  const tf = read("../simulator.tf");
+  const blocks = [...tf.matchAll(/^(resource|data) "([^"]+)" "([^"]+)" \{\n([\s\S]*?)^\}/gm)];
+  assert.ok(blocks.length >= 8, `found ${blocks.length} blocks`);
+  for (const [, kind, type, name, body] of blocks) {
+    assert.match(body, /^\s*count\s*=\s*local\.simulator_count\s*$/m, `${kind} ${type}.${name} is not count-gated`);
+  }
+  assert.ok(tf.includes("simulator_count = var.simulator_enabled ? 1 : 0"));
+  assert.ok(tf.includes('SIM_TEAM_IDS    = join(",", var.simulated_team_ids)'));
+  assert.equal(read("../lambda.tf").includes("simulator"), false, "simulator must stay out of local.functions (prod for_each untouched)");
+});
+test("tfvars: simulator on in dev only; variable has no default so no env can forget it", () => {
+  assert.match(read("../dev.tfvars"), /^simulator_enabled\s*=\s*true$/m);
+  assert.match(read("../prod.tfvars"), /^simulator_enabled\s*=\s*false$/m);
+  assert.match(read("../staging.tfvars"), /^simulator_enabled\s*=\s*false$/m);
+  assert.doesNotMatch(read("../prod.tfvars"), /simulated_team_ids/);
+  const v = read("../variables.tf");
+  const block = v.slice(v.indexOf('variable "simulator_enabled"'), v.indexOf('variable "simulated_team_ids"'));
+  assert.ok(block.includes("type        = bool"));
+  assert.equal(block.includes("default"), false);
+});
+test("iam.tf: roles that capture simulated SMS can PutItem", () => {
+  const iam = read("../iam.tf");
+  assert.ok(iam.includes('["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:TransactWriteItems", "dynamodb:Scan", "dynamodb:PutItem"]'), "routing");
+  assert.ok(iam.includes('["dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:PutItem"]'), "outbox_flush");
+  assert.ok(iam.includes('["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]'), "onboarding");
+});

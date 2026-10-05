@@ -66,3 +66,6 @@ lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 
 # Kill switch (required): no subscriptions in staging.
 checkout_paused = true
+
+# Dev simulator: never in this environment (simulator.tf).
+simulator_enabled = false

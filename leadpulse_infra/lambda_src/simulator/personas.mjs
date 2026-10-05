@@ -54,6 +54,31 @@ export function personaWeights() {
   return [["buyer_warm", 30], ["buyer_cold", 25], ["seller_curious", 15], ["renter", 10], ["price_sensitive", 20]];
 }
 
+/**
+ * The simulated tenant's texting number when it has none (no Twilio purchase in
+ * dev): +1 500 555 0100–0999, derived from the team id. Inbound replies resolve
+ * the tenant through the twilio-number-index GSI exactly as for a real number.
+ * Never collides with agents (0001–0004) or leads (1000–9999).
+ */
+export function fictionalTeamNumber(teamId) {
+  let h = 0;
+  for (const ch of String(teamId)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `${FICTIONAL_PREFIX}0${100 + (h % 900)}`;
+}
+
+/**
+ * Lead name from a handoff SMS the product sends an agent: the routing claim
+ * text ("🔔 Hot lead: NAME is interested in …"), the routing red-zone blast
+ * ("🚨 Unclaimed lead — first to respond wins! NAME interested in …") and the
+ * escalation failover ("⚡ Unclaimed lead! NAME is interested in …").
+ * Returns null for anything else (booking notices, broker escalations).
+ */
+export function leadNameFromHandoffSms(body) {
+  const m = /(?:Hot lead:|Unclaimed lead[^!]*!)\s*(.+?)\s+(?:is\s+)?interested in\b/u.exec(String(body ?? ""));
+  const name = m?.[1]?.trim();
+  return name && name !== "A lead" && name !== "New lead" ? name : null;
+}
+
 export function fictionalPhone(n) {
   const suffix = ((Number(n) % 9000) + 1000);        // 1000..9999 — agents own 0001..0004
   return `${FICTIONAL_PREFIX}${suffix}`;

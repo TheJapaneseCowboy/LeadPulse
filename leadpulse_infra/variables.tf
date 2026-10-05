@@ -153,3 +153,27 @@ variable "checkout_paused" {
   description = "Kill switch: when true the checkout lambda refuses ALL new subscriptions (503 checkout_paused) and the site shows Coming soon on subscribe CTAs. NO DEFAULT on purpose: every environment must declare it in its tfvars, so no env can silently launch open."
   type        = bool
 }
+
+# ── Dev simulator (simulator.tf) ──────────────────────────────────────────────
+variable "simulator_enabled" {
+  description = "Deploy the dev-only simulator Lambda + schedule. NO DEFAULT on purpose: every environment declares it; prod and staging set false (zero resources)."
+  type        = bool
+}
+
+variable "simulated_team_ids" {
+  description = "Tenants the simulator flags `simulated` and fills with mock data. Their SMS and FUB traffic is captured, never sent. Empty = the simulator runs but does nothing."
+  type        = list(string)
+  default     = []
+}
+
+variable "simulator_schedule" {
+  description = "EventBridge schedule for the simulator tick."
+  type        = string
+  default     = "rate(15 minutes)"
+}
+
+variable "simulator_daily_leads" {
+  description = "Average new mock leads per simulated tenant per day."
+  type        = number
+  default     = 3.5
+}

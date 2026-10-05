@@ -21,7 +21,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryCommand, DeleteCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { makeRng } from "./rng.mjs";
-import { SIM_AGENTS, SIM_AGENT_PHONES, SIM_INTAKE_SOURCES, SIM_BROKERAGE, PERSONA_BEHAVIOUR, buildSimPerson } from "./personas.mjs";
+import { SIM_AGENTS, SIM_AGENT_PHONES, SIM_INTAKE_SOURCES, SIM_BROKERAGE, PERSONA_BEHAVIOUR, buildSimPerson, fictionalTeamNumber, leadNameFromHandoffSms } from "./personas.mjs";
 import { leadsDueThisTick, replyDueMs } from "./schedule.mjs";
 import { twilioInboundRequest, fubWebhookRequest } from "./signing.mjs";
 import { generateBackfill } from "./backfill.mjs";
@@ -104,6 +104,9 @@ async function ensureTenant(team, teamId, nowMs) {
     values[":src"] = Array.from(new Set([...have, ...SIM_INTAKE_SOURCES]));
   }
   if ((Number(team.max_agents) || 0) < SIM_AGENTS.length) { sets.push("max_agents = :max"); values[":max"] = SIM_AGENTS.length; }
+  // No purchased number (dev Twilio unfunded, or signup skipped provisioning):
+  // give the tenant a fictional one so inbound replies route through ingest.
+  if (!team.twilio_number) { sets.push("twilio_number = :num"); values[":num"] = fictionalTeamNumber(teamId); }
   await ddb.send(new UpdateCommand({
     TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
     UpdateExpression: `SET ${sets.join(", ")}`, ExpressionAttributeValues: values,
@@ -216,8 +219,7 @@ async function processCapturedSms(teamId, team, state, rng, nowMs) {
 
 /** A claim/steal SMS reached a mock agent: claim the lead the way the dashboard route does. */
 async function reactToHandoff(teamId, state, sms, rng, nowMs) {
-  const m = /(?:Hot lead|Unclaimed lead[^!]*!|Unclaimed lead)[:\s—-]*\s*([A-Z][\w'.-]+(?:\s[A-Z][\w'.-]+)*)\s+(?:is )?interested/u.exec(sms.body ?? "");
-  const name = m?.[1] ?? null;
+  const name = leadNameFromHandoffSms(sms.body);
   if (!name) return 0;
   const q = await ddb.send(new QueryCommand({
     TableName: TABLE, KeyConditionExpression: "PK = :pk", FilterExpression: "#n = :n AND routing_status = :p",
@@ -368,11 +370,10 @@ async function runTeam(teamId, nowMs) {
   try {
     await ensureTenant(teamRes.Item, teamId, nowMs);
     const team = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }))).Item;
-    if (!team.twilio_number) { log("ERROR", "SIM_TEAM_NO_NUMBER", { teamId, hint: "the tenant needs a twilio_number for inbound routing (any value; nothing is sent)" }); }
     if (!state.backfilled) await runBackfill(teamId, team, state, nowMs);
     const leads = await spawnLeads(teamId, state, rng, nowMs, secrets);
     const captured = await processCapturedSms(teamId, team, state, rng, nowMs);
-    const replies = team.twilio_number ? await deliverDueReplies(teamId, team, state, rng, nowMs, secrets) : 0;
+    const replies = await deliverDueReplies(teamId, team, state, rng, nowMs, secrets);
     const takeovers = await runTakeovers(teamId, team, state, rng, nowMs, secrets);
     const summary = { teamId, leads, ...captured, replies, ...takeovers };
     log("INFO", "SIM_TICK", summary);
