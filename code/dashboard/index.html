@@ -257,6 +257,7 @@
   </div>
 </div>
 
+<script src="/dashboard/view.js"></script> <!-- dev-only Real | Mock data switch (no-op elsewhere) -->
 <script>
   // ── Config (host-aware: app.dev.* → dev backend, prod → prod) ───────────────
   const IS_DEV      = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
@@ -438,7 +439,7 @@
   function renderStatus(status) {
     const chip   = document.getElementById('fub-chip');
     const action = document.getElementById('fub-action');
-    const connected = status && (status.fub_auth_method === 'oauth' || status.fub_auth_method === 'api_key');
+    const connected = status && (status.fub_auth_method === 'oauth' || status.fub_auth_method === 'api_key' || status.simulated === true); // simulated tenant: CRM traffic is captured, not sent
     if (connected) {
       chip.className = 'chip connected'; chip.textContent = 'Connected';
       action.textContent = 'Manage'; action.className = 'btn btn-ghost';
@@ -474,7 +475,7 @@
     if (res.status === 401 || res.status === 403) { redirectToLogin(); return; }
     let status = null;
     if (res.ok) { try { status = await res.json(); } catch {} }
-    if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); }
+    if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
     app.classList.remove('hidden'); gate.classList.add('hidden');
   }
 

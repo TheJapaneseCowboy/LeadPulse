@@ -144,6 +144,7 @@
   <div class="wrap">© <span id="yr"></span> AppointmentTurn · support@appointmentturn.com</div>
 </footer>
 
+<script src="/dashboard/view.js"></script> <!-- dev-only Real | Mock data switch (no-op elsewhere) -->
 <script>
   document.getElementById('yr').textContent = new Date().getFullYear();
 
@@ -230,7 +231,7 @@
   // Simulated tenant banner: driven by GET /v1/team/status → simulated:true.
   function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (b) b.classList.toggle('on', !!(status && status.simulated === true)); }
   async function loadSimBanner(){
-    try { const r = await fetch(`${API_BASE}/v1/team/status`, { credentials: 'include' }); if (r.ok) renderSimBanner(await r.json()); } catch {}
+    try { const r = await fetch(`${API_BASE}/v1/team/status`, { credentials: 'include' }); if (r.ok) { const s = await r.json(); renderSimBanner(s); if (window.ATView) ATView.onStatus(s); } } catch {}
   }
 
   async function load(){
