@@ -66,14 +66,24 @@ export function brokerAsImplicitAgent(teamMeta) {
  * raw round-robin pointer); no I/O.
  *
  * Returns one of:
+ *   { mode: "PINNED", selected }                      (FUB-assigned agent, in rotation)
  *   { mode: "ROUND_ROBIN", selected, pointer, newPointer }
  *   { mode: "RED_ZONE_BLAST" }
  *   { mode: "SOLO_BROKER", selected }
  *   { mode: "UNROUTABLE", reason }
  */
-export function selectHandoff({ agents, teamMeta, pointer }) {
+export function selectHandoff({ agents, teamMeta, pointer, pinnedAgentId = null }) {
   const roster   = Array.isArray(agents) ? agents : [];
   const eligible = eligibleAgents(roster);
+
+  // FUB assignment mirror (fub_lead_worker/takeover.mjs writes LEAD.assigned_agent_id
+  // = fub-<userId> on peopleUpdated): when the assigned agent is in rotation and
+  // reachable, the handoff goes to them, bypassing round-robin. An assigned
+  // agent who is paused or has no phone falls through to the normal paths.
+  if (pinnedAgentId) {
+    const pinned = eligible.find(a => a.SK === `AGENT#${pinnedAgentId}` && a.phone_number);
+    if (pinned) return { mode: "PINNED", selected: pinned };
+  }
 
   // Identical pointer math to the historical inline code.
   const p = (pointer ?? 0) % Math.max(eligible.length, 1);

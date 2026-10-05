@@ -47,7 +47,11 @@ const FUB_WEBHOOKS_URL = "https://api.followupboss.com/v1/webhooks";
 // per-account, so we register one for THIS tenant using its just-issued OAuth
 // token, pointing at a per-tenant URL. Returns the new webhook id, or throws —
 // the caller swallows errors so a registration failure never fails the connect.
-async function registerFubWebhook({ accessToken, sec, teamId }) {
+// Events the receiver + worker consume (mirror fub_lead_worker/takeover.mjs
+// WEBHOOK_EVENTS; each Lambda zip contains only its own dir).
+const FUB_WEBHOOK_EVENTS = ["peopleCreated", "peopleUpdated", "textMessagesCreated"];
+
+async function registerFubWebhook({ accessToken, sec, teamId, event = "peopleCreated" }) {
   const url = buildWebhookUrl(apiBaseFromRedirect(REDIRECT_URI), teamId);
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -59,7 +63,7 @@ async function registerFubWebhook({ accessToken, sec, teamId }) {
   const r = await fetch(FUB_WEBHOOKS_URL, {
     method: "POST",
     headers,
-    body: buildWebhookRegistration({ event: "peopleCreated", url }),
+    body: buildWebhookRegistration({ event, url }),
   });
   if (!r.ok) {
     const t = await r.text().catch(() => "");
@@ -162,19 +166,33 @@ export const handler = async (event) => {
 
     // 4b) Register the per-tenant FUB webhook so new inbound leads flow to us
     //     (KAN-13). Best-effort — a failure here must NOT fail the connection.
+    //     One subscription per event: peopleCreated (new leads), plus
+    //     peopleUpdated + textMessagesCreated (takeover pause / assignment).
+    //     Reconnecting re-registers — FUB dedupes identical event+url pairs.
+    const webhookIds = {};
+    for (const ev of FUB_WEBHOOK_EVENTS) {
+      try {
+        const id = await registerFubWebhook({ accessToken: tok.access_token, sec, teamId, event: ev });
+        if (id) webhookIds[ev] = String(id);
+        console.log(JSON.stringify({ level: "INFO", event: "FUB_WEBHOOK_REGISTERED", teamId, fubEvent: ev, webhookId: id }));
+      } catch (whErr) {
+        console.error(JSON.stringify({ level: "ERROR", event: "FUB_WEBHOOK_REG_FAIL", teamId, fubEvent: ev, message: whErr?.message }));
+      }
+    }
     try {
-      const webhookId = await registerFubWebhook({ accessToken: tok.access_token, sec, teamId });
+      const legacyId = webhookIds.peopleCreated;
       await ddb.send(new UpdateItemCommand({
         TableName: TABLE_NAME,
         Key: { PK: { S: `TEAM#${teamId}` }, SK: { S: "METADATA" } },
-        UpdateExpression: "SET fub_webhook_registered = :t" + (webhookId ? ", fub_webhook_id = :w" : ""),
-        ExpressionAttributeValues: webhookId
-          ? { ":t": { BOOL: true }, ":w": { S: String(webhookId) } }
-          : { ":t": { BOOL: true } },
+        UpdateExpression: "SET fub_webhook_registered = :t, fub_webhook_ids = :ids" + (legacyId ? ", fub_webhook_id = :w" : ""),
+        ExpressionAttributeValues: {
+          ":t": { BOOL: true },
+          ":ids": { M: Object.fromEntries(Object.entries(webhookIds).map(([k, v]) => [k, { S: v }])) },
+          ...(legacyId ? { ":w": { S: legacyId } } : {}),
+        },
       }));
-      console.log(JSON.stringify({ level: "INFO", event: "FUB_WEBHOOK_REGISTERED", teamId, webhookId }));
     } catch (whErr) {
-      console.error(JSON.stringify({ level: "ERROR", event: "FUB_WEBHOOK_REG_FAIL", teamId, message: whErr?.message }));
+      console.error(JSON.stringify({ level: "ERROR", event: "FUB_WEBHOOK_RECORD_FAIL", teamId, message: whErr?.message }));
     }
 
     // 5) Consume the one-time state, then redirect.

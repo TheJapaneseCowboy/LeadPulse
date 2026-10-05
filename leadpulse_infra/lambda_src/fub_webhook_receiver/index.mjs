@@ -25,7 +25,9 @@ const sm = new SecretsManagerClient({});
 
 const QUEUE_URL = process.env.FUB_EVENTS_QUEUE_URL;
 const SECRET_CRM_FUB = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss";
-const ALLOWED_EVENTS = (process.env.FUB_WEBHOOK_EVENTS || "peopleCreated")
+// peopleUpdated / textMessagesCreated feed the takeover pause + assignment
+// mirror in fub_lead_worker (takeover.mjs). Override via FUB_WEBHOOK_EVENTS.
+const ALLOWED_EVENTS = (process.env.FUB_WEBHOOK_EVENTS || "peopleCreated,peopleUpdated,textMessagesCreated")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
 // 5-minute cache of the system key (same for all tenants).

@@ -119,6 +119,22 @@ async function sendTwilioSms(to, body, team) {
   });
 }
 
+// FUB text-timeline mirror: hand the turn to crm_sync (async). Best-effort —
+// a failed invoke is a timeline gap, never a failed turn.
+async function invokeCrmTextLog(teamId, lead, leadId, entries) {
+  if (!entries?.length) return;
+  try {
+    const fnPrefix = process.env.TABLE_NAME.replace("-master", "");
+    await lam.send(new InvokeCommand({
+      FunctionName:   `${fnPrefix}-crm_sync`,
+      InvocationType: "Event",
+      Payload: Buffer.from(JSON.stringify({ teamId, lead, lead_id: leadId, text_log: entries })),
+    }));
+  } catch (e) {
+    console.log(JSON.stringify({ level: "WARN", event: "CRM_TEXT_LOG_INVOKE_FAIL", teamId, error: e.message, ts: Date.now() }));
+  }
+}
+
 // Quiet-hours-safe send (KAN-15). Outside the lead's 8am–9pm local window we send
 // NO text — the message is stored in the outbox (SYS#OUTBOX) and the outbox_flush
 // sweep delivers it at ~08:05 local. Inside the window we send immediately.
@@ -319,6 +335,32 @@ export const handler = async (event) => {
         continue;
       }
 
+      // Human takeover pause: a FUB agent is texting this lead (fub_lead_worker
+      // writes TEAM#<id>#PAUSE / <phone> on textMessagesCreated, or on a
+      // closed/trash stage). Keep the inbound turn for history and the FUB
+      // timeline, send nothing. The broker resumes from the dashboard.
+      const paused = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#PAUSE`, SK: lead.phone },
+      }));
+      if (paused.Item) {
+        const nowP = Date.now();
+        if (lead.raw_message) {
+          await ddb.send(new PutCommand({
+            TableName: process.env.TABLE_NAME,
+            Item: {
+              PK: `TEAM#${teamId}#CONV`, SK: `${lead.phone}#${nowP}`,
+              role: "user", content: lead.raw_message, channel: "sms",
+              expires_at: Math.floor(nowP / 1000) + 15_552_000,
+            },
+          }));
+          await invokeCrmTextLog(teamId, lead, lead.lead_id ?? `LEAD#${lead.phone}`, [{ direction: "in", body: lead.raw_message, at: nowP }]);
+        }
+        console.log(JSON.stringify({ level: "INFO", event: "AI_SUPPRESSED_PAUSED", teamId, reason: paused.Item.reason ?? null, ts: nowP }));
+        await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId }))).catch(() => {});
+        continue;
+      }
+
       // Load conversation history scoped to this team+phone.
       const convPK  = `TEAM#${teamId}#CONV`;
       const histRes = await ddb.send(new QueryCommand({
@@ -476,23 +518,21 @@ export const handler = async (event) => {
         filtered.text = buildSlotTakenText(slots, schedTz);
       }
 
+      let outboundBody = null;   // exactly what the lead receives (for the FUB timeline mirror)
       if (!filtered.ok) {
         // Blocked — send generic fallback, alert broker.
         console.log(JSON.stringify({ level: "ERROR", event: "AI_RESPONSE_BLOCKED", teamId, ts: now }));
 
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, "message", teamRes.Item.twilio_number)
         // Now:     sendTwilioSms(to,          body,       team)
-        await sendOrDefer(
-          lead.phone,
-          withDisclosure("I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!"),
-          teamRes.Item,
-          teamId,
-        );
+        outboundBody = withDisclosure("I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!");
+        await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
 
       } else {
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, filtered.text)
         if (filtered.text) {
-          await sendOrDefer(lead.phone, withDisclosure(filtered.text), teamRes.Item, teamId);
+          outboundBody = withDisclosure(filtered.text);
+          await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
         }
 
         // FIX 3 — escalation broker SMS was broken with same wrong argument order
@@ -534,6 +574,15 @@ export const handler = async (event) => {
           expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
         },
       }));
+
+      // Mirror the turn into the lead's FUB timeline (crm_sync → POST
+      // /v1/textMessages, async, idempotent per entry). The synthetic opener
+      // for a brand-new lead is not a real lead text, so only genuine replies
+      // are logged inbound.
+      await invokeCrmTextLog(teamId, lead, leadId, [
+        ...(lead.raw_message ? [{ direction: "in", body: lead.raw_message, at: now - 1 }] : []),
+        ...(outboundBody ? [{ direction: "out", body: outboundBody, at: now }] : []),
+      ]);
 
       // ── KAN-18: post-booking side effects (calendar, reschedule, notify) ──
       // All best-effort — the APPT row already committed in the transaction above;

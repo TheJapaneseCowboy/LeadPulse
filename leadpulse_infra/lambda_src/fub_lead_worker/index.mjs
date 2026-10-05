@@ -4,6 +4,10 @@
  * ─────────────────────────────────────────────────────────────────────────────
  *  SQS consumer of the fub-events queue (fed by fub_webhook_receiver).
  *
+ *  Events: peopleCreated (enroll, below), textMessagesCreated (human takeover
+ *  → pause the AI for that lead), peopleUpdated (mirror assignment/stage;
+ *  closed/trash pauses). See takeover.mjs.
+ *
  *  For each peopleCreated event, for each resource id:
  *    1) Load the tenant (TEAM METADATA); skip if not OAuth-connected.
  *    2) Get a valid per-tenant access token (refresh if near-expiry).
@@ -26,6 +30,11 @@ import {
   isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders,
 } from "./fub.mjs";
 import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
+import {
+  classifyFubText, pauseItem, leadPauseParams, assignmentFromPerson, leadAssignmentParams,
+  isClosedStage, fubTextMessageUrl, fubPersonUrl, PAUSE_REASONS,
+} from "./takeover.mjs"; // human-takeover pause + FUB assignment mirror (pure/tested)
+import { firstPhone, toE164 } from "./gate.mjs";
 import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -195,8 +204,66 @@ async function enrollPerson(person, team, teamId) {
   console.log(JSON.stringify({ level: "INFO", event: "FUB_LEAD_ENROLLED", teamId, fubId: personId, source: norm.source }));
 }
 
+// GET with the 401-refresh backstop (token died early → refresh once, retry).
+async function fubGet(url, team, teamId, sec, sysName, sysKey) {
+  let token = await getValidToken(team, teamId, sec);
+  let resp = await fetch(url, { method: "GET", headers: buildBearerHeaders({ accessToken: token, sysName, sysKey }) });
+  if (resp.status === 401) {
+    token = await refreshToken(team, teamId, sec);
+    resp = await fetch(url, { method: "GET", headers: buildBearerHeaders({ accessToken: token, sysName, sysKey }) });
+  }
+  if (!resp.ok) {
+    const t = await resp.text().catch(() => "");
+    throw new Error(`FUB GET ${url} ${resp.status}: ${t.slice(0, 150)}`);
+  }
+  return resp.json();
+}
+
+// Pause the AI for one lead: PAUSE record (read by ai + outbox_flush) and the
+// LEAD flag the dashboard shows. A lead FUB knows but we never enrolled has no
+// LEAD row — the conditional update then no-ops and the PAUSE record is harmless.
+async function pauseLead(teamId, phone, meta) {
+  await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: pauseItem(teamId, phone, meta) }));
+  try {
+    await ddb.send(new UpdateCommand(leadPauseParams(TABLE_NAME, teamId, phone, { reason: meta.reason })));
+  } catch (e) {
+    if (e.name !== "ConditionalCheckFailedException") throw e;
+  }
+  console.log(JSON.stringify({ level: "INFO", event: "FUB_TAKEOVER_PAUSED", teamId, reason: meta.reason, fubUserId: meta.fubUserId ?? "", ts: Date.now() }));
+}
+
+// textMessagesCreated: a human FUB user texted the lead → pause the AI.
+async function handleTextCreated(id, team, teamId, sec, sysName, sysKey) {
+  const tm = await fubGet(fubTextMessageUrl(id), team, teamId, sec, sysName, sysKey);
+  const c = classifyFubText(tm, team);
+  if (c.kind !== "human_outbound") {
+    console.log(JSON.stringify({ level: "INFO", event: "FUB_TEXT_IGNORED", teamId, kind: c.kind, ts: Date.now() }));
+    return;
+  }
+  await pauseLead(teamId, c.phone, { reason: PAUSE_REASONS.HUMAN_TEXT, fubUserId: c.fubUserId, fubTextId: String(id), personId: c.personId });
+}
+
+// peopleUpdated: mirror assignment + stage; a closed/trashed lead pauses too.
+async function handlePersonUpdated(id, team, teamId, sec, sysName, sysKey) {
+  const person = await fubGet(fubPersonUrl(id), team, teamId, sec, sysName, sysKey);
+  const phone = toE164(firstPhone(person));   // LEAD keys are E.164 (gate.mjs normalizeFubPerson)
+  if (!phone) return;
+  const a = assignmentFromPerson(person);
+  try {
+    await ddb.send(new UpdateCommand(leadAssignmentParams(TABLE_NAME, teamId, phone, a)));
+  } catch (e) {
+    if (e.name !== "ConditionalCheckFailedException") throw e;
+    return; // not one of our leads
+  }
+  console.log(JSON.stringify({ level: "INFO", event: "FUB_LEAD_ASSIGNMENT_SYNCED", teamId, fubUserId: a.fubUserId, stage: a.stage, ts: Date.now() }));
+  if (isClosedStage(a.stage)) {
+    await pauseLead(teamId, phone, { reason: PAUSE_REASONS.STAGE_CLOSED, personId: String(id) });
+  }
+}
+
 async function processMessage(msg) {
   const { teamId, resourceIds = [] } = msg;
+  const fubEvent = msg.event || "peopleCreated"; // pre-upgrade queue messages carry no event
   if (!teamId) throw new Error("message missing teamId");
 
   const team = await getTeam(teamId);
@@ -211,6 +278,12 @@ async function processMessage(msg) {
   const sysKey = sec.x_system_key ?? sec.system_key;
 
   for (const id of resourceIds) {
+    if (fubEvent === "textMessagesCreated") { await handleTextCreated(id, team, teamId, sec, sysName, sysKey); continue; }
+    if (fubEvent === "peopleUpdated")       { await handlePersonUpdated(id, team, teamId, sec, sysName, sysKey); continue; }
+    if (fubEvent !== "peopleCreated") {
+      console.log(JSON.stringify({ level: "INFO", event: "FUB_EVENT_IGNORED", teamId, fubEvent, ts: Date.now() }));
+      continue;
+    }
     let token = await getValidToken(team, teamId, sec);
     let resp = await fetchPerson(id, buildBearerHeaders({ accessToken: token, sysName, sysKey }));
     if (resp.status === 401) {

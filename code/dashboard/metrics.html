@@ -201,7 +201,22 @@
       main.append(name, sub);
       const badge = document.createElement('span'); badge.className = 'badge ' + cls; badge.textContent = label;
       const time = document.createElement('div'); time.className = 'lead-time'; time.textContent = timeAgo(it.created_at);
-      row.append(main, badge, time);
+      row.append(main, badge);
+      // Human takeover: an agent is texting this lead from Follow Up Boss, so
+      // the AI is silent until the broker resumes it (POST /v1/leads/{id}/resume).
+      if (it.ai_paused === true) {
+        const paused = document.createElement('span'); paused.className = 'badge b-qual';
+        paused.textContent = it.ai_paused_reason === 'stage_closed' ? 'AI off · closed in FUB' : 'AI paused · agent texting';
+        const resume = document.createElement('button'); resume.className = 'btn-ghost'; resume.type = 'button';
+        resume.textContent = 'Resume AI'; resume.style.padding = '5px 10px'; resume.style.fontSize = '12px';
+        resume.addEventListener('click', async () => {
+          resume.disabled = true;
+          const r = await fetch(`${API_BASE}/v1/leads/${encodeURIComponent(it.lead_id || ('LEAD#' + it.phone))}/resume`, { method: 'POST', credentials: 'include' });
+          if (r.ok) { it.ai_paused = false; renderLeads(items); } else { resume.disabled = false; resume.textContent = 'Retry'; }
+        });
+        row.append(paused, resume);
+      }
+      row.append(time);
       grid.appendChild(row);
     }
     setLeadsState('ready');

@@ -36,6 +36,7 @@ import {
   normalizeAppointment, extractFubPersonId,
   deriveIdempotencyKey, isRetryableSyncError,
 } from "./writeback.mjs";
+import { FUB_TEXT_MESSAGES_URL, selectTextLogEntries, textLogMarkerItem, buildFubTextMessageBody } from "./textlog.mjs"; // FUB text-timeline mirror (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -116,17 +117,10 @@ async function getValidFubAccessToken(team, teamId, secrets) {
  * — when an appointment exists — the appointment itself via /v1/appointments.
  * Returns "synced" | "synced_partial" (partial = events OK, appointment not).
  */
-async function syncFollowUpBoss(secrets, payload) {
-  const { teamId, lead, qualification, transcript, appointment, team } = payload;
-
-  const appt = normalizeAppointment(appointment);
-  const note = buildWritebackNote({ qualification, lead, transcript, appointment: appt });
-  const eventBody = JSON.stringify(buildFubEventBody({ lead, qualification, note }));
-
-  // Which credential does this tenant use? OAuth if connected via OAuth, else api-key.
+// Per-tenant FUB poster: auth method, X-System headers, 401-refresh backstop.
+// Shared by the qualification write-back and the text-timeline mirror.
+function fubClient(secrets, team, teamId) {
   const method = chooseFubAuthMethod(team);
-
-  // Optional X-System headers — only sent if present in the secret (not required for OAuth).
   const sysName = secrets.fub.system_name ?? secrets.fub.x_system_name ?? secrets.fub.x_system;
   const sysKey  = secrets.fub.system_key  ?? secrets.fub.x_system_key;
 
@@ -137,24 +131,17 @@ async function syncFollowUpBoss(secrets, payload) {
         : await getValidFubAccessToken(team, teamId, secrets);
       return buildFubHeaders({ method, accessToken, sysName, sysKey });
     }
-    // Legacy api-key path — the key is stored on the tenant's own team record.
     const apiKey = team?.fub_api_key;
     if (!apiKey) throw new Error("FUB api_key not found on team record");
     return buildFubHeaders({ method, apiKey, sysName, sysKey });
   }
 
-  // POST helper with the 401-refresh backstop shared by both FUB endpoints.
-  // Failures throw an Error carrying `.status` so the handler can decide
-  // whether the failure is transient (retry) or permanent (log and stop).
-  async function fubPost(url, body) {
+  async function post(url, body) {
     let resp = await fetch(url, { method: "POST", headers: await buildHeaders(false), body });
-
-    // OAuth tokens are short-lived; a 401 means it expired early — refresh once and retry.
     if (resp.status === 401 && method === "oauth") {
       console.log(JSON.stringify({ level: "WARN", event: "FUB_401_REFRESH_RETRY", teamId, ts: Date.now() }));
       resp = await fetch(url, { method: "POST", headers: await buildHeaders(true), body });
     }
-
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
       const err  = new Error(`FUB API ${resp.status}: ${text}`);
@@ -163,6 +150,23 @@ async function syncFollowUpBoss(secrets, payload) {
     }
     return resp;
   }
+
+  /** True when this tenant has any usable FUB credential. */
+  const connected = method === "oauth"
+    ? Boolean(team?.fub_oauth_credentials?.access_token)
+    : Boolean(team?.fub_api_key);
+
+  return { method, post, connected };
+}
+
+async function syncFollowUpBoss(secrets, payload) {
+  const { teamId, lead, qualification, transcript, appointment, team } = payload;
+
+  const appt = normalizeAppointment(appointment);
+  const note = buildWritebackNote({ qualification, lead, transcript, appointment: appt });
+  const eventBody = JSON.stringify(buildFubEventBody({ lead, qualification, note }));
+
+  const { method, post: fubPost } = fubClient(secrets, team, teamId);
 
   // POST /v1/events — creates/dedupes contact + adds the full note in one call.
   const eventsResp = await fubPost(FUB_EVENTS_URL, eventBody);
@@ -200,6 +204,49 @@ async function syncSierra(secrets, payload) {
   console.log(JSON.stringify({ level: "INFO", event: "CRM_SYNC_SIERRA_STUB", teamId, ts: Date.now() }));
 }
 
+// ── Text-timeline mirror (takeover PR): every AI SMS turn → FUB textMessages ──
+// Log-only (FUB cannot send through this endpoint). Per-entry idempotency
+// markers make async re-invokes safe. Never throws: a timeline gap is logged,
+// never retried into duplicates.
+async function logFubTexts(secrets, { teamId, lead, leadId, entries, team }) {
+  const client = fubClient(secrets, team, teamId);
+  if (!client.connected) {
+    console.log(JSON.stringify({ level: "INFO", event: "CRM_TEXT_LOG_SKIP_NOT_CONNECTED", teamId, ts: Date.now() }));
+    return;
+  }
+  const phone = lead?.phone;
+  let personId = lead?.fub_person_id;
+  if (!personId && phone) {
+    // Reply turns (ingest → ai) carry only the phone; the LEAD row has the FUB id.
+    const row = await ddb.send(new GetCommand({
+      TableName: process.env.TABLE_NAME,
+      Key: { PK: `TEAM#${teamId}#LEAD`, SK: leadId ?? `LEAD#${phone}` },
+    }));
+    if (row.Item && !row.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation");
+    personId = row.Item?.fub_person_id;
+  }
+  if (!personId || !phone) {
+    console.log(JSON.stringify({ level: "INFO", event: "CRM_TEXT_LOG_SKIP_NO_PERSON", teamId, ts: Date.now() }));
+    return;
+  }
+  const teamNumber = team?.twilio_number ?? "";
+  let posted = 0, skipped = 0, failed = 0;
+  for (const entry of selectTextLogEntries(entries)) {
+    const marker = textLogMarkerItem(teamId, phone, entry);
+    const seen = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: marker.PK, SK: marker.SK } }));
+    if (seen.Item) { skipped++; continue; }
+    try {
+      await client.post(FUB_TEXT_MESSAGES_URL, JSON.stringify(buildFubTextMessageBody(entry, { personId, teamNumber, leadPhone: phone })));
+      await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: marker }));
+      posted++;
+    } catch (err) {
+      failed++;
+      console.log(JSON.stringify({ level: "ERROR", event: "CRM_TEXT_LOG_FAIL", teamId, direction: entry.direction, error: err.message, ts: Date.now() }));
+    }
+  }
+  console.log(JSON.stringify({ level: "INFO", event: "CRM_TEXT_LOG_DONE", teamId, posted, skipped, failed, ts: Date.now() }));
+}
+
 // kvCORE adapter — TODO: implement in next milestone sprint
 async function syncKvcore(_secrets, payload) {
   const { teamId } = payload;
@@ -233,6 +280,14 @@ export const handler = async (event) => {
   }));
   if (!team.Item) throw new Error("Team not found");
   if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation");
+
+  // ── Text-timeline mirror — a separate, lighter contract from the ai Lambda ──
+  if (Array.isArray(event.text_log)) {
+    if ((team.Item.crm_type ?? "follow_up_boss") !== "follow_up_boss") return;
+    const secrets = await getSecrets();
+    await logFubTexts(secrets, { teamId, lead, leadId: event.lead_id, entries: event.text_log, team: team.Item });
+    return;
+  }
 
   // ── Idempotency gate (KAN-20) ─────────────────────────────────────────────
   // One deterministic key per (tenant, lead, qualification event). Async

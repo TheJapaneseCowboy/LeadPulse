@@ -103,9 +103,21 @@ export function isGenuineInboundLead(person, rules = {}, connectedAtS = 0) {
   return { enroll: true, reason: "ok" };
 }
 
+/** Best-effort E.164 (US default) — the LEAD key, Twilio and the takeover
+ * pause all compare phones as E.164 (ingest looks replies up by Twilio's
+ * E.164 `From`, so a raw-formatted FUB phone could never match its own lead). */
+export function toE164(raw) {
+  let d = String(raw || "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) return d;
+  d = d.replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d.startsWith("1")) return "+" + d;
+  return d ? "+" + d : "";
+}
+
 /** Map a FUB person into the normalized lead the AI pipeline consumes (matches ingest). */
 export function normalizeFubPerson(person, teamId) {
-  const phone = firstPhone(person);
+  const phone = toE164(firstPhone(person));
   return {
     team_id: teamId,
     lead_id: `LEAD#${phone}`,
