@@ -86,6 +86,24 @@ test("patch params are conditional on the row existing (no phantom agents)", () 
   assert.equal(p.ReturnValues, "ALL_NEW");
   assert.deepEqual(p.Key, { PK: "TEAM#T1", SK: "AGENT#fub-1" });
 });
+test("patch params declare only the attribute-name aliases the expression uses (DynamoDB rejects unused ones)", () => {
+  // Regression: a status-only toggle ("put in rotation") carried #n unused and
+  // DynamoDB answered "Value provided in ExpressionAttributeNames unused in
+  // expressions: keys: {#n}" → 500 (dev, 2026-10-06).
+  const used = (p) => Object.keys(p.ExpressionAttributeNames ?? {}).filter((k) => p.UpdateExpression.includes(k));
+  const statusOnly = agentPatchParams("tbl", "T1", "a", { status: "ACTIVE" }, 5);
+  assert.deepEqual(statusOnly.ExpressionAttributeNames, { "#st": "status" });
+  assert.deepEqual(used(statusOnly), ["#st"]);
+  const nameOnly = agentPatchParams("tbl", "T1", "a", { name: "Mia" }, 5);
+  assert.deepEqual(nameOnly.ExpressionAttributeNames, { "#n": "name" });
+  const both = agentPatchParams("tbl", "T1", "a", { name: "Mia", status: "INACTIVE" }, 5);
+  assert.deepEqual(both.ExpressionAttributeNames, { "#st": "status", "#n": "name" });
+  const phoneOnly = agentPatchParams("tbl", "T1", "a", { phone_number: "+15555550100" }, 5);
+  assert.equal("ExpressionAttributeNames" in phoneOnly, false, "no alias map at all when no alias is used (an empty map is also rejected)");
+  for (const p of [statusOnly, nameOnly, both, phoneOnly]) {
+    for (const k of Object.keys(p.ExpressionAttributeNames ?? {})) assert.ok(p.UpdateExpression.includes(k), `${k} declared but unused`);
+  }
+});
 
 // ── Seat cap ─────────────────────────────────────────────────────────────────
 test("activation enforces max_agents, ignoring the agent being toggled, and requires a phone", () => {
