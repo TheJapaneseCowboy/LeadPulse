@@ -71,6 +71,8 @@ header{position:sticky;top:0;z-index:50;background:rgba(250,246,239,.82);backdro
 .form input[type=tel]{width:100%;font-family:inherit;font-size:18px;padding:15px 16px;border:1.5px solid var(--line-strong);border-radius:12px;background:#fff;color:var(--ink);letter-spacing:.01em}
 .form input:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px rgba(255,90,44,.15)}
 .form .btn{width:100%;margin-top:4px}
+.consent{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--ink-soft);line-height:1.45}
+.consent input{margin-top:4px;flex:none}
 .hint{font-size:13px;color:var(--ink-faint);margin-top:2px}
 .hint b{color:var(--orange-deep)}
 
@@ -143,9 +145,22 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
         <p class="sub">Enter the number that should receive the test text. An assistant will text it within ~60 seconds.</p>
         <form class="form" id="leadForm" novalidate>
           <div class="field">
+            <label for="name">Name (shown to the assistant)</label>
+            <input type="text" id="name" name="name" placeholder="Jordan Lee" autocomplete="off" />
+          </div>
+          <div class="field">
             <label for="phone">Phone number</label>
             <input type="tel" id="phone" name="phone" placeholder="+1 512 555 0142" autocomplete="off" required />
           </div>
+          <div class="field">
+            <label for="team">Team ID</label>
+            <input type="text" id="team" name="team" placeholder="TEAM-xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false" required />
+          </div>
+          <div class="field">
+            <label for="secret">Webhook secret (kept in this tab only)</label>
+            <input type="password" id="secret" name="secret" placeholder="64-char hex from onboarding" autocomplete="off" required />
+          </div>
+          <label class="consent"><input type="checkbox" id="consent" name="consent" /> <span id="consent-text">I agree to receive automated text messages from AppointmentTurn about my inquiry. Msg &amp; data rates may apply. Reply STOP to opt out.</span></label>
           <div class="cap" id="cap"><span class="pip"></span><span id="cap-text">Ready to send.</span></div>
           <button type="submit" class="btn btn-primary" id="submit">Send test text →</button>
           <p class="hint">One text per number every <b>2 hours</b>. The number you enter is the recipient.</p>
@@ -172,22 +187,53 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
   "use strict";
 
   /* ════════════════════════════════════════════════════════════════════════
-     CONFIG — EDIT THESE TWO VALUES LOCALLY BEFORE DEPLOYING.
-     Do NOT paste the secret into chat or email. Fill it in here only.
+     CONFIG. No credentials live in this file: the Team ID and the webhook
+     secret are typed into the form and kept in sessionStorage for this tab
+     only, so the page can be deployed to the dev site without leaking the
+     HMAC secret. The API host follows the page host (dev → api.dev).
      ════════════════════════════════════════════════════════════════════════ */
+  var IS_DEV = /^dev\./.test(location.hostname) || /\.dev\./.test(location.hostname);
+
+  // Dev only. deploy_frontend.sh already keeps this file out of the prod
+  // bucket; this gate makes the page inert anywhere but a dev host even if the
+  // file is ever copied to prod (same code everywhere, nothing to flag).
+  if (!IS_DEV) {
+    document.title = "Not available";
+    while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    var gone = document.createElement("p");
+    gone.style.cssText = "padding:48px 24px;text-align:center;font-size:17px";
+    gone.textContent = "This page is only available on the dev site.";
+    document.body.appendChild(gone);
+    return;
+  }
+
   var CONFIG = {
-    API_BASE:     "https://api.appointmentturn.com", // not surfaced in the UI
-    TEAM_ID:      "__PASTE_TEAM_ID__",               // e.g. TEAM-xxxxxxxxxxxxxxxx
-    HMAC_SECRET:  "__PASTE_HMAC_SECRET__",           // 64-char hex from onboarding
+    API_BASE:      IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com",
     CAP_WINDOW_MS: 2 * 60 * 60 * 1000                // 2 hours, per destination number
   };
+  var CFG_KEY = "at_test_cfg";
   /* ════════════════════════════════════════════════════════════════════════ */
 
   document.getElementById("yr").textContent = new Date().getFullYear();
 
-  var form    = document.getElementById("leadForm");
-  var phoneEl = document.getElementById("phone");
-  var btn     = document.getElementById("submit");
+  var form     = document.getElementById("leadForm");
+  var phoneEl  = document.getElementById("phone");
+  var nameEl   = document.getElementById("name");
+  var teamEl   = document.getElementById("team");
+  var secretEl = document.getElementById("secret");
+  var consentEl   = document.getElementById("consent");
+  var consentText = document.getElementById("consent-text").textContent.replace(/\s+/g, " ").trim();
+  var btn      = document.getElementById("submit");
+
+  // Restore Team ID / secret for this tab (sessionStorage: gone when the tab closes).
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(CFG_KEY) || "{}");
+    if (saved.team)   teamEl.value   = saved.team;
+    if (saved.secret) secretEl.value = saved.secret;
+  } catch (e) {}
+  function rememberCfg() {
+    try { sessionStorage.setItem(CFG_KEY, JSON.stringify({ team: teamEl.value.trim(), secret: secretEl.value.trim() })); } catch (e) {}
+  }
   var out      = document.getElementById("out");
   var outTitle = document.getElementById("out-title");
   var outBody  = document.getElementById("out-body");
@@ -262,9 +308,18 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
 
-    if (CONFIG.TEAM_ID.indexOf("__PASTE") === 0 || CONFIG.HMAC_SECRET.indexOf("__PASTE") === 0) {
-      return render("err", "Not configured", "TEAM_ID / HMAC_SECRET are still placeholders. Edit the CONFIG block at the top of this file before use.");
+    var teamId = teamEl.value.trim();
+    var secret = secretEl.value.trim();
+    if (!/^TEAM-[A-Za-z0-9-]+$/.test(teamId)) {
+      return render("err", "Team ID missing", "Enter the tenant's Team ID (TEAM-…). It is on the dashboard's account section.");
     }
+    if (!secret) {
+      return render("err", "Webhook secret missing", "Enter the tenant's webhook HMAC secret (Secrets Manager: leadpulse/webhook/<Team ID>, key hmac_secret).");
+    }
+    if (!consentEl.checked) {
+      return render("err", "Consent not given", "Tick the consent box. The ingest consent policy (source \"website\") requires the verbatim consent text and the page URL; without the tick the lead would be accepted with no contact.");
+    }
+    rememberCfg();
 
     var phone = toE164(phoneEl.value.trim());
     if (!phone || phone.length < 11) {
@@ -280,20 +335,26 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
     // Unique email per send so the ingest 48h phone+email dedup never suppresses
     // a legitimate re-test (the 2h cap is the intended throttle, not dedup).
     var stamp = Date.now();
+    var leadName = nameEl.value.trim() || ("E2E Test " + phone.slice(-4));
+    // source must be a registered consent source (ingest consent_policy.mjs):
+    // "website" is proof_required/form_capture, so the verbatim consent text
+    // shown above and this page's URL travel with the lead.
     var payload = {
       timestamp: stamp,
       nonce: (crypto.randomUUID ? crypto.randomUUID() : String(stamp) + Math.random()),
       phone: phone,
-      name: "E2E Test " + phone.slice(-4),
+      name: leadName,
       email: "e2e+" + stamp + "@appointmentturn-test.com",
-      source: "Internal Test Page",
+      source: "website",
+      consent_text: consentText,
+      consent_url: location.href.split("#")[0],
       property_address: "128 Maplewood Drive, Austin, TX 78704",
       price: "$525,000",
       opted_in: true
     };
     var bodyString = JSON.stringify(payload);
-    var signature  = await hmacHex(CONFIG.HMAC_SECRET, bodyString);
-    var url = CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.TEAM_ID);
+    var signature  = await hmacHex(secret, bodyString);
+    var url = CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(teamId);
 
     btn.disabled = true; btn.textContent = "Sending…";
     render("warn", "Sending…", { sending_to: phone, status: "contacting webhook" });
@@ -316,7 +377,16 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
       } else if (res.status === 200) {
         render("warn", "Duplicate — no text sent", { sent_to: phone, response: text });
       } else if (res.status === 202) {
-        render("warn", "Accepted, no contact (opt-in not honored)", { http_status: res.status, response: text });
+        render("warn", "Accepted, no contact — consent gate rejected it", {
+          http_status: res.status, response: text,
+          check: "CloudWatch /aws/lambda/<env>-ingest: TCPA_OPTIN_MISSING or CONSENT_POLICY_REJECT (reason + missing fields)"
+        });
+      } else if (res.status === 401) {
+        render("err", "401 — signature or Team ID rejected", { http_status: res.status, response: text,
+          likely_cause: "Wrong webhook secret for this Team ID, or no secret leadpulse/webhook/<Team ID> in this environment." });
+      } else if (res.status === 402) {
+        render("err", "402 — subscription inactive", { http_status: res.status, response: text,
+          likely_cause: "TEAM METADATA subscription_status is not \"active\"." });
       } else {
         render("err", res.status + " — request rejected", { http_status: res.status, response: text });
       }
