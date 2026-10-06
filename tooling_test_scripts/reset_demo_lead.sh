@@ -53,7 +53,10 @@ TOTAL=$(wc -l < "$KEYS" | tr -d ' ')
 echo "table=$TABLE team=$TEAM_ID phone=$PHONE → deleting up to $TOTAL item(s) (3 are exact keys that may not exist)"
 
 # BatchWriteItem takes 25 deletes per call; unprocessed items are retried once.
-python3 - "$KEYS" "$TABLE" "$REGION" <<'PY'
+# The Python runs from a file, not from stdin: with `python3 -` the aws child
+# processes inherited the heredoc on stdin and macOS bash 3.2 fed the delimiter
+# line to the interpreter (NameError after "done", 2026-10-06).
+cat > "$TMP/delete.py" <<'PY'
 import json, subprocess, sys
 keys_path, table, region = sys.argv[1:4]
 keys = [json.loads(l) for l in open(keys_path) if l.strip()]
@@ -61,7 +64,7 @@ def batch(items):
     req = {table: [{"DeleteRequest": {"Key": k}} for k in items]}
     out = subprocess.run(["aws", "dynamodb", "batch-write-item", "--region", region,
                           "--request-items", json.dumps(req), "--output", "json"],
-                         check=True, capture_output=True, text=True).stdout
+                         check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
     return json.loads(out).get("UnprocessedItems", {}).get(table, [])
 left = []
 for i in range(0, len(keys), 25):
@@ -70,3 +73,4 @@ if left:
     left = batch([r["DeleteRequest"]["Key"] for r in left])
 print("done" if not left else f"WARNING: {len(left)} item(s) unprocessed, rerun")
 PY
+python3 "$TMP/delete.py" "$KEYS" "$TABLE" "$REGION"
