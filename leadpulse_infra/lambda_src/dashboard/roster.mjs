@@ -150,16 +150,21 @@ export function validateAgentPatch(body = {}) {
 export function agentPatchParams(tableName, teamId, agentId, patch, nowMs) {
   const values = { ":u": nowMs };
   const sets = ["updated_at = :u"];
-  if (patch.status       !== undefined) { sets.push("#st = :st");         values[":st"] = patch.status; }
+  // DynamoDB rejects the whole update when ExpressionAttributeNames carries an
+  // alias the expression does not use ("Value provided in
+  // ExpressionAttributeNames unused in expressions"), so only the aliases this
+  // patch references are declared. A status-only toggle used to fail here.
+  const names = {};
+  if (patch.status       !== undefined) { sets.push("#st = :st");         values[":st"] = patch.status;       names["#st"] = "status"; }
   if (patch.phone_number !== undefined) { sets.push("phone_number = :p"); values[":p"]  = patch.phone_number; }
-  if (patch.name         !== undefined) { sets.push("#n = :n");           values[":n"]  = patch.name; }
+  if (patch.name         !== undefined) { sets.push("#n = :n");           values[":n"]  = patch.name;         names["#n"]  = "name"; }
   if (patch.email        !== undefined) { sets.push("email = :e");        values[":e"]  = patch.email; }
   return {
     TableName: tableName,
     Key: { PK: `TEAM#${teamId}`, SK: `AGENT#${agentId}` },
     UpdateExpression: "SET " + sets.join(", "),
     ConditionExpression: "attribute_exists(PK)",
-    ExpressionAttributeNames: { "#n": "name", "#st": "status" },
+    ...(Object.keys(names).length ? { ExpressionAttributeNames: names } : {}),
     ExpressionAttributeValues: values,
     ReturnValues: "ALL_NEW",
   };
