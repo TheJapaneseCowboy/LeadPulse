@@ -33,6 +33,17 @@ test("test page: API host follows the page host (dev → api.dev)", () => {
   assert.ok(/IS_DEV\s*\?/.test(html), "selection is gated on the page host");
 });
 
+test("test page: inert on any non-dev host (prod gets the same file, never a working form)", () => {
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const gateAt = script.indexOf("if (!IS_DEV) {");
+  assert.ok(gateAt > 0, "a non-dev gate exists");
+  assert.ok(gateAt < script.indexOf("addEventListener(\"submit\""), "the gate runs before the form is wired");
+  assert.ok(/if \(!IS_DEV\) \{[\s\S]*?return;\s*\}/.test(script), "the gate returns before any handler is bound");
+  // The deploy script must still keep the file out of the prod bucket.
+  const deploy = readFileSync(new URL("../../tooling_test_scripts/deploy_frontend.sh", import.meta.url), "utf8");
+  assert.ok(/--exclude "test\.html"/.test(deploy), "deploy_frontend.sh excludes test.html from prod");
+});
+
 test("test page: the inline script parses", async () => {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   // Must at least be syntactically valid JS; bind the handful of browser globals.

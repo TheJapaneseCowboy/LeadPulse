@@ -193,6 +193,20 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
      HMAC secret. The API host follows the page host (dev → api.dev).
      ════════════════════════════════════════════════════════════════════════ */
   var IS_DEV = /^dev\./.test(location.hostname) || /\.dev\./.test(location.hostname);
+
+  // Dev only. deploy_frontend.sh already keeps this file out of the prod
+  // bucket; this gate makes the page inert anywhere but a dev host even if the
+  // file is ever copied to prod (same code everywhere, nothing to flag).
+  if (!IS_DEV) {
+    document.title = "Not available";
+    while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    var gone = document.createElement("p");
+    gone.style.cssText = "padding:48px 24px;text-align:center;font-size:17px";
+    gone.textContent = "This page is only available on the dev site.";
+    document.body.appendChild(gone);
+    return;
+  }
+
   var CONFIG = {
     API_BASE:      IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com",
     CAP_WINDOW_MS: 2 * 60 * 60 * 1000                // 2 hours, per destination number
