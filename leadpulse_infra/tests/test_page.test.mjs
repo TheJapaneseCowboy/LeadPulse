@@ -49,3 +49,22 @@ test("test page: the inline script parses", async () => {
   // Must at least be syntactically valid JS; bind the handful of browser globals.
   assert.doesNotThrow(() => new Function("document", "location", "sessionStorage", "crypto", "fetch", "TextEncoder", script));
 });
+
+test("test page: mock listing is 1189 Shadow Creek Blvd and travels with the lead", () => {
+  const addr = "1189 Shadow Creek Blvd, Buda, TX 78610";
+  const listing = html.match(/var LISTING = \{[\s\S]*?\};/);
+  assert.ok(listing, "LISTING constant exists");
+  assert.ok(listing[0].includes(`address: "${addr}"`), "LISTING.address is the Buda house");
+  assert.ok(/property_address:\s*LISTING\.address/.test(html), "payload property_address comes from LISTING");
+  assert.ok(/price:\s*LISTING\.price/.test(html), "payload price comes from LISTING");
+  assert.ok(/id="addr"/.test(html) && /id="price"/.test(html) && /id="headline"/.test(html), "card and headline are filled from LISTING");
+  assert.equal(html.includes("Maplewood"), false, "old placeholder address is gone");
+});
+
+test("test page: operator fields sit in a collapsible Setup panel with a cooldown reset", () => {
+  assert.ok(/<details class="setup" id="setup">/.test(html), "Setup panel exists");
+  const setup = html.match(/<details class="setup" id="setup">([\s\S]*?)<\/details>/)[1];
+  assert.ok(/id="team"/.test(setup) && /id="secret"/.test(setup), "Team ID and secret live inside Setup");
+  assert.ok(/id="clearcap"/.test(setup), "cooldown reset button is inside Setup");
+  assert.ok(/clearSent\(phone\)/.test(html), "reset removes the per-number cooldown key");
+});
