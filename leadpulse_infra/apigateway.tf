@@ -199,6 +199,7 @@ locals {
     "GET /v1/leads/archive/{phone}", # KAN-69: archived lead detail + transcript
     "POST /v1/leads/claim",
     "POST /v1/leads/{leadId}/resume", # lift a human-takeover pause (broker)
+    "GET /v1/leads/{leadId}",         # lead detail drawer: transcript, appointment, pause, agent (broker)
     "GET /v1/dashboard/me",
     "GET /v1/agents",
     "POST /v1/agents",
