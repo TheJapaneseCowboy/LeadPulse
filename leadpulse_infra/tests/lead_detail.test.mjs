@@ -105,3 +105,13 @@ test("Performance page opens the drawer from a lead row, calls the detail route,
   assert.equal(/innerHTML\s*=\s*[^'"]/.test(html.replace(/innerHTML = '';/g, "")), false, "innerHTML with dynamic content");
   assert.ok(html.includes("a.rel = 'noopener'"), "FUB link opens safely");
 });
+
+test("metrics.html: the drawer starts hidden and its hidden state beats its own display rule", () => {
+  const html = readFileSync(new URL("../../code/dashboard/metrics.html", import.meta.url), "utf8");
+  assert.ok(/<aside class="drawer hidden" id="drawer"/.test(html), "drawer markup carries hidden");
+  assert.ok(/<div class="drawer-back hidden" id="drawer-back"/.test(html), "backdrop markup carries hidden");
+  const css = html.slice(0, html.indexOf("</style>"));
+  const drawerRule = css.indexOf(".drawer{");
+  const override   = css.indexOf(".drawer.hidden,.drawer-back.hidden{display:none}");
+  assert.ok(drawerRule > 0 && override > drawerRule, ".drawer.hidden{display:none} must follow .drawer{display:flex} (regression: drawer open on load, 2026-10-06)");
+});
