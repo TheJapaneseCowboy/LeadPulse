@@ -72,6 +72,9 @@
   .turn.system{align-self:center;background:transparent;color:var(--ink-faint);font-size:12.5px}
   .turn .at{display:block;font-size:11px;color:var(--ink-faint);margin-top:4px}
   .drawer .state{padding:12px 0}
+  /* .drawer sets display:flex after .hidden{display:none} with equal specificity, so the
+     generic class lost and the drawer rendered open on every page load. */
+  .drawer.hidden,.drawer-back.hidden{display:none}
 
   /* Recent leads (KAN-22) */
   .leads-h{font-size:18px;margin:34px 0 14px}
