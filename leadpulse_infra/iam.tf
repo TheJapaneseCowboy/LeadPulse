@@ -365,7 +365,19 @@ resource "aws_iam_role_policy" "dashboard" {
           aws_secretsmanager_secret.cognito.arn,
           aws_secretsmanager_secret.crm_fub.arn,     # roster import: FUB OAuth client + X-System
           aws_secretsmanager_secret.jwt_signing.arn, # POST /v1/leads/claim verifies claim tokens
+          aws_secretsmanager_secret.twilio.arn,      # A2P 10DLC registration: Trust Hub + number purchase (env-scoped secret)
         ]
+      },
+      {
+        # A2P registration poller (EventBridge → {action:"registration_poll"}):
+        # one Query on lead-status-index finds every in-review tenant. LeadingKeys
+        # pins this role to that single index partition; per-tenant reads and
+        # writes then go through the tenant-scoped role as for any request.
+        Sid       = "RegistrationPendingIndex"
+        Effect    = "Allow"
+        Action    = ["dynamodb:Query"]
+        Resource  = "${local.table_arn}/index/lead-status-index"
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["REGISTRATION#PENDING"] } }
       },
       {
         # KAN-69: Archive tab (read) + account purge (delete). Tenant isolation

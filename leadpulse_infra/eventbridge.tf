@@ -101,3 +101,30 @@ resource "aws_lambda_permission" "eb_number_release" {
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.number_release.arn
 }
+
+# ── A2P 10DLC registration poller (every 15 min) ──────────────────────────────
+# Invokes the dashboard Lambda with {action:"registration_poll"}: for every
+# tenant whose registration is in review it fetches the Trust Hub / TCR status
+# and advances the chain (profile → brand → campaign → number live) or records
+# the registry's rejection reason. Decisions: lambda_src/dashboard/registration.mjs.
+resource "aws_cloudwatch_event_rule" "registration_poll" {
+  name                = "${local.prefix}-registration-poll"
+  description         = "Every 15 min: advance in-review A2P 10DLC registrations against Twilio Trust Hub."
+  schedule_expression = "rate(15 minutes)"
+  state               = "ENABLED"
+}
+
+resource "aws_cloudwatch_event_target" "registration_poll" {
+  rule      = aws_cloudwatch_event_rule.registration_poll.name
+  target_id = "dashboard-lambda-registration-poll"
+  arn       = aws_lambda_function.fn["dashboard"].arn
+  input     = jsonencode({ action = "registration_poll" })
+}
+
+resource "aws_lambda_permission" "eb_registration_poll" {
+  statement_id  = "AllowEventBridgeRegistrationPoll"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["dashboard"].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.registration_poll.arn
+}

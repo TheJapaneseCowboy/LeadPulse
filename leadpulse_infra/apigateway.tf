@@ -214,6 +214,8 @@ locals {
     "GET /v1/lpp/scores",
     "GET /v1/appointments",
     "GET /v1/team/status",
+    "GET /v1/team/registration",  # A2P 10DLC business texting registration (dashboard/registration.mjs)
+    "POST /v1/team/registration", # save draft | submit | resubmit
     "GET /v1/metrics",
     "POST /v1/account/delete"
   ]
