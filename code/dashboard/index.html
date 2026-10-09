@@ -92,9 +92,17 @@
   .sim-banner.on{display:block}
 
   /* ── A2P 10DLC business texting registration (dashboard/registration.mjs) ── */
-  .reg{border-color:rgba(255,90,44,.45);box-shadow:0 0 0 1px rgba(255,90,44,.12),0 20px 50px -30px rgba(255,90,44,.35);margin-bottom:22px}
-  .reg.live{border-color:rgba(31,170,89,.45);box-shadow:none}
-  .reg.hidden{display:none}
+  /* compact card in the grid (like FUB); the full flow opens in a modal */
+  #reg-card.hidden{display:none}
+  #reg-card .num{font-size:15px}
+  .reg-overlay{position:fixed;inset:0;background:rgba(10,11,15,.78);display:none;align-items:flex-start;justify-content:center;z-index:200;padding:28px 16px;overflow-y:auto}
+  .reg-overlay.open{display:flex}
+  .reg-modal{position:relative;width:100%;max-width:900px;background:var(--card);border:1px solid var(--card-line);border-radius:16px;padding:26px 24px 24px;margin:auto 0}
+  .reg-close{position:absolute;top:14px;right:14px;width:34px;height:34px;border-radius:50%;border:1px solid var(--card-line);background:transparent;color:var(--cream);font-size:18px;cursor:pointer;font-family:inherit;line-height:1}
+  .reg-close:hover{border-color:var(--orange)}
+  .reg{padding-right:32px}
+  .reg.live{padding-right:32px}
+  body.reg-lock{overflow:hidden}
   .reg-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:18px}
   .reg-head h2{font-size:22px;margin-bottom:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .reg-head p{margin:0;max-width:62ch}
@@ -245,11 +253,16 @@
       <p style="margin-top:12px"><a href="/dashboard/metrics.html" style="color:var(--orange);font-weight:600;text-decoration:none">📊 View Performance →</a></p>
     </div>
 
-    <!-- A2P 10DLC business texting registration: form / in review / rejected / live.
-         Rendered by renderRegistration() from GET /v1/team/registration (brokers). -->
-    <section class="card reg hidden" id="reg" aria-live="polite"></section>
-
     <div class="grid">
+      <!-- A2P 10DLC business texting registration. Compact card (like FUB); the full
+           form / in-review timeline / rejection / live detail opens in #reg-overlay.
+           Filled by renderRegCard() from GET /v1/team/registration (brokers only). -->
+      <div class="card hidden" id="reg-card">
+        <h3>Business texting <span class="chip pending" id="reg-chip">Action needed</span></h3>
+        <p id="reg-summary">Register your brokerage with the US carriers so the AI can text your leads from your own number.</p>
+        <button class="btn btn-primary" id="reg-open" type="button">Start registration</button>
+      </div>
+
       <div class="card">
         <h3>Follow Up Boss
           <span class="chip pending" id="fub-chip">Not connected</span>
@@ -299,6 +312,14 @@
   .del-actions .danger{background:#c0392b;color:#fff}
   .del-actions .danger:disabled{opacity:.5;cursor:not-allowed}
 </style>
+<!-- Business texting registration: the full flow, opened from #reg-card -->
+<div class="reg-overlay" id="reg-overlay" role="dialog" aria-modal="true" aria-labelledby="reg-title">
+  <div class="reg-modal">
+    <button class="reg-close" id="reg-close" type="button" aria-label="Close">&times;</button>
+    <section class="reg" id="reg" aria-live="polite"></section>
+  </div>
+</div>
+
 <div class="del-overlay" id="del-overlay" role="dialog" aria-modal="true">
   <div class="del-card">
     <h2>Delete your account</h2>
@@ -543,14 +564,51 @@
   const fmtNum = (e164) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164 || ''); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : (e164 || ''); };
 
   async function loadRegistration() {
-    const el = REG.el(); if (!el) return;
+    const card = document.getElementById('reg-card'); if (!card) return;
     try {
       const res = await fetch(`${API_BASE}/v1/team/registration`, { credentials: 'include' });
-      if (!res.ok) { el.classList.add('hidden'); return; }          // agents (403), mock view (409): no card
+      if (!res.ok) { card.classList.add('hidden'); return; }        // agents (403), mock view (409): no card
       REG.data = await res.json();
-      renderRegistration();
-    } catch (e) { el.classList.add('hidden'); }
+      renderRegCard();
+      if (document.getElementById('reg-overlay').classList.contains('open')) renderRegistration();
+    } catch (e) { card.classList.add('hidden'); }
   }
+
+  // Compact card: one chip, one line, one button. The flow itself lives in the modal.
+  function renderRegCard() {
+    const card = document.getElementById('reg-card'); if (!card || !REG.data) return;
+    const chip = document.getElementById('reg-chip'), sum = document.getElementById('reg-summary'), btn = document.getElementById('reg-open');
+    const reg = REG.data.registration, status = reg ? reg.status : 'none';
+    const set = (chipClass, chipText, text, btnClass, btnText) => { chip.className = 'chip ' + chipClass; chip.textContent = chipText; sum.innerHTML = text; btn.className = 'btn ' + btnClass; btn.textContent = btnText; };
+    if (status === 'live')           set('connected', 'Live', `${esc(reg.fields.business_name)} is registered with the carriers. The AI texts from <span class="num">${esc(fmtNum(reg.twilio_number))}</span>.`, 'btn-ghost', 'Details');
+    else if (status === 'in_review') set('review', 'In carrier review', `Submitted ${esc(fmtWhen(reg.submitted_at))}. Carriers take 1 to 7 business days; nothing to do on your side.`, 'btn-ghost', 'View status');
+    else if (status === 'rejected')  set('blocked', 'Fix and resubmit', `Carrier review returned your submission: <em>${esc(reg.rejection.reason)}</em>`, 'btn-primary', 'Fix and resubmit');
+    else if (status === 'error')     set('blocked', 'Retry needed', 'We could not file your registration. Your entries are saved.', 'btn-primary', 'Retry');
+    else if (status === 'draft')     set('pending', 'Draft saved', 'Your draft is saved. Finish the form and submit it for carrier approval.', 'btn-primary', 'Continue registration');
+    else                             set('pending', 'Action needed', 'Register your brokerage with the US carriers so the AI can text your leads from your own number. About 4 minutes.', 'btn-primary', 'Start registration');
+    card.classList.remove('hidden');
+  }
+
+  function openRegModal() {
+    if (!REG.data) return;
+    renderRegistration();
+    document.getElementById('reg-overlay').classList.add('open');
+    document.body.classList.add('reg-lock');
+    const first = document.querySelector('#reg .in'); if (first) setTimeout(() => first.focus(), 50);
+  }
+  function closeRegModal() {
+    document.getElementById('reg-overlay').classList.remove('open');
+    document.body.classList.remove('reg-lock');
+    renderRegCard();
+  }
+  (function wireRegModal() {
+    const ov = document.getElementById('reg-overlay'), open = document.getElementById('reg-open'), close = document.getElementById('reg-close');
+    if (!ov || !open || !close) return;
+    open.addEventListener('click', openRegModal);
+    close.addEventListener('click', closeRegModal);
+    ov.addEventListener('click', (e) => { if (e.target === ov) closeRegModal(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ov.classList.contains('open')) closeRegModal(); });
+  })();
 
   function regSteps(status, stage) {
     const done = status === 'live';
@@ -589,7 +647,7 @@
       ? `<div class="banner info"><div class="ico">i</div><div>Carrier filing is being set up on our side. You can fill in and save the form now; Submit becomes available as soon as filing is open.</div></div>` : '';
     return `${errBanner}${notConfigured}
       <div class="reg-head"><div>
-        <h2>Business texting registration ${chip}</h2>
+        <h2 id="reg-title">Business texting registration ${chip}</h2>
         <p>US carriers require every business that texts consumers to be registered (A2P 10DLC). We file it for you under your brokerage's name. Takes about 4 minutes; carriers take 1 to 7 business days to approve. Your number goes live the moment they do.</p>
       </div></div>
       ${regSteps(reg ? reg.status : 'draft')}
@@ -659,7 +717,7 @@
     const campState  = stage === 'campaign' || stage === 'number' ? 'on' : stage === 'brand' || stage === 'profile' ? '' : 'done';
     return `
       <div class="reg-head"><div>
-        <h2>Business texting registration <span class="chip review">In carrier review</span></h2>
+        <h2 id="reg-title">Business texting registration <span class="chip review">In carrier review</span></h2>
         <p>Submitted ${esc(fmtWhen(reg.submitted_at))} by ${esc(reg.signature ? reg.signature.name : '')}. Nothing to do on your side; this page updates as the registry answers.</p>
       </div></div>
       ${regSteps('in_review', stage)}
@@ -675,7 +733,7 @@
   function regLive(reg) {
     return `
       <div class="reg-head"><div>
-        <h2>Business texting <span class="chip connected">Live</span></h2>
+        <h2 id="reg-title">Business texting <span class="chip connected">Live</span></h2>
         <p>${esc(reg.fields.business_name)} is registered with the US carriers. The AI texts your leads from <span class="num">${esc(fmtNum(reg.twilio_number))}</span>${reg.live_at ? ' since ' + esc(fmtWhen(reg.live_at)) : ''}.</p>
       </div></div>`;
   }
@@ -684,7 +742,7 @@
     const el = REG.el(); if (!el || !REG.data) return;
     const reg = REG.data.registration;
     const status = reg ? reg.status : 'draft';
-    el.classList.remove('hidden', 'live');
+    el.classList.remove('live');
     if (status === 'live') { el.classList.add('live'); el.innerHTML = regLive(reg); return; }
     if (status === 'in_review') { el.innerHTML = regReview(reg); return; }
     el.innerHTML = regForm(reg, REG.data.prefill, status === 'rejected');
@@ -720,13 +778,14 @@
       let body = null; try { body = await res.json(); } catch (e) {}
       if (res.ok) {
         if (body && body.registration) REG.data.registration = body.registration;
+        renderRegCard();
         if (action === 'save') { renderRegistration(); const n = document.getElementById('reg-note'); if (n) n.textContent = 'Draft saved.'; return; }
-        renderRegistration(); window.scrollTo({ top: 0, behavior: 'smooth' }); return;
+        renderRegistration(); document.getElementById('reg-overlay').scrollTo({ top: 0, behavior: 'smooth' }); return;
       }
-      if (res.status === 409 && body && body.registration) { REG.data.registration = body.registration; renderRegistration(); return; }
+      if (res.status === 409 && body && body.registration) { REG.data.registration = body.registration; renderRegCard(); renderRegistration(); return; }
       if (res.status === 400 && body) { regShowError(body.field, body.error || 'Check the highlighted field.'); return; }
       if (res.status === 503) { regShowError(null, 'Carrier filing is not open in this environment yet. Your draft is kept; try again later.'); return; }
-      if (res.status === 502 && body) { if (body.registration) REG.data.registration = body.registration; renderRegistration(); return; }
+      if (res.status === 502 && body) { if (body.registration) REG.data.registration = body.registration; renderRegCard(); renderRegistration(); return; }
       regShowError(null, 'Something went wrong. Please try again or email support@appointmentturn.com.');
     } catch (e) {
       regShowError(null, 'Network error. Please try again.');

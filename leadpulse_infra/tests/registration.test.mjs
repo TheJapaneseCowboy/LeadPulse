@@ -494,6 +494,14 @@ test("handler, Terraform and page agree on the routes, the poller action and the
   assert.ok(iam.includes("aws_secretsmanager_secret.twilio.arn,      # A2P 10DLC"), "dashboard role must read the Twilio secret");
   assert.equal(PENDING_GSI_PK, "REGISTRATION#PENDING");
   assert.ok(html.includes('id="reg"') && html.includes("/v1/team/registration") && !html.includes("Contact setup"), "page card");
+  // Compact card in the grid (like FUB) + the flow in a modal; the card never renders the form inline.
+  assert.ok(html.includes('id="reg-card"') && html.includes('id="reg-open"') && html.includes('id="reg-chip"'), "compact card");
+  assert.ok(html.includes('id="reg-overlay"') && html.includes('id="reg-close"') && html.includes('role="dialog"'), "modal");
+  const gridStart = html.indexOf('<div class="grid">'), cardAt = html.indexOf('id="reg-card"'), fubAt = html.indexOf("Follow Up Boss\n");
+  assert.ok(gridStart < cardAt && cardAt < fubAt, "registration card sits first in the grid");
+  assert.ok(html.indexOf('id="reg-overlay"') > html.indexOf("</main>"), "modal lives outside the grid");
+  for (const fn of ["function renderRegCard", "function openRegModal", "function closeRegModal"]) assert.ok(html.includes(fn), fn);
+  assert.match(html, /e\.key === 'Escape'/, "Escape closes the modal");
   assert.match(html.slice(html.indexOf("async function postRegistration")), /credentials:\s*'include'/);
   const deps = JSON.parse(readFileSync(new URL("../lambda_src/dashboard/package.json", import.meta.url), "utf8")).dependencies;
   assert.ok(deps.twilio, "dashboard zip must bundle twilio");
