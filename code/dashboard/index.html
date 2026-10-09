@@ -90,6 +90,64 @@
   /* Dev simulator tenant (team/status.simulated): every page says so, always. */
   .sim-banner{display:none;background:rgba(255,90,44,.12);border-bottom:1px solid rgba(255,90,44,.35);color:#ffd3c4;font-size:13px;font-weight:600;text-align:center;padding:8px 16px}
   .sim-banner.on{display:block}
+
+  /* ── A2P 10DLC business texting registration (dashboard/registration.mjs) ── */
+  .reg{border-color:rgba(255,90,44,.45);box-shadow:0 0 0 1px rgba(255,90,44,.12),0 20px 50px -30px rgba(255,90,44,.35);margin-bottom:22px}
+  .reg.live{border-color:rgba(31,170,89,.45);box-shadow:none}
+  .reg.hidden{display:none}
+  .reg-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:18px}
+  .reg-head h2{font-size:22px;margin-bottom:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .reg-head p{margin:0;max-width:62ch}
+  .chip.review{background:rgba(226,169,59,.16);color:#ffd98a}
+  .chip.blocked{background:rgba(224,75,75,.16);color:#f3a8a8}
+  .steps{display:flex;margin:18px 0 24px;border:1px solid var(--card-line);border-radius:12px;overflow:hidden}
+  .step{flex:1;padding:12px 14px;font-size:13px;color:var(--ink-faint);display:flex;align-items:center;gap:10px;background:var(--ink-2);border-right:1px solid var(--card-line)}
+  .step:last-child{border-right:none}
+  .step .n{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:12px;background:#2c2d36;color:var(--cream);flex-shrink:0}
+  .step.on{color:var(--cream);background:rgba(255,90,44,.10)}
+  .step.on .n{background:var(--orange);color:#fff}
+  .step.done .n{background:var(--green);color:#fff}
+  .step.done{color:#bdf0d2}
+  .step small{display:block;color:var(--ink-faint);font-weight:400;font-size:12px}
+  .reg fieldset{border:1px solid var(--card-line);border-radius:12px;padding:18px 18px 8px;margin-bottom:16px;min-width:0}
+  .reg legend{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:15px;padding:0 8px;color:var(--cream)}
+  .reg .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 14px;margin-bottom:12px}
+  .reg .fld{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .reg .fld.full{grid-column:1/-1}
+  .reg label{font-weight:600;font-size:12.5px;color:#b8bac3}
+  .reg label .req{color:var(--orange)}
+  .reg .in{background:var(--ink);border:1px solid var(--card-line);border-radius:9px;color:var(--cream);padding:10px 12px;font-size:14px;font-family:inherit;width:100%}
+  .reg .in:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px rgba(255,90,44,.15)}
+  .reg .in.bad{border-color:var(--red)}
+  .reg select.in{appearance:auto}
+  .reg .hint{font-size:12px;color:var(--ink-faint);line-height:1.5}
+  .reg .hint.warn{color:#ffd98a}
+  .reg .hint.bad{color:#f3a8a8;font-weight:600}
+  .reg .check{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:#d6d4ce;line-height:1.5;margin-bottom:10px;cursor:pointer}
+  .reg .check input{width:18px;height:18px;margin-top:2px;flex-shrink:0;accent-color:var(--green)}
+  .reg details{border:1px dashed var(--card-line);border-radius:12px;padding:12px 16px;margin-bottom:16px}
+  .reg summary{cursor:pointer;font-weight:600;font-size:14px;color:#b8bac3;list-style:none;display:flex;justify-content:space-between;align-items:center}
+  .reg summary::after{content:"\25BE";color:var(--ink-faint)}
+  .reg details[open] summary{margin-bottom:10px}
+  .prefill{display:grid;grid-template-columns:160px 1fr;gap:6px 14px;font-size:13px;color:#b8bac3}
+  .prefill b{color:var(--ink-faint);font-weight:600}
+  .prefill code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#d6d4ce;background:var(--ink);padding:1px 6px;border-radius:5px}
+  .reg .actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:6px}
+  .reg .actions .note{font-size:12.5px;color:var(--ink-faint)}
+  .reg .btn[disabled]{opacity:.45;cursor:not-allowed}
+  .tl{list-style:none;margin:6px 0 18px}
+  .tl li{display:grid;grid-template-columns:26px 1fr auto;gap:12px;align-items:start;padding:10px 0;border-bottom:1px solid var(--card-line);font-size:14px}
+  .tl li:last-child{border-bottom:none}
+  .tl .dot{width:14px;height:14px;border-radius:50%;margin:4px 6px;background:#2c2d36;border:2px solid #4a4b56}
+  .tl .dot.done{background:var(--green);border-color:var(--green)}
+  .tl .dot.on{background:#e2a93b;border-color:#e2a93b;box-shadow:0 0 0 4px rgba(226,169,59,.18)}
+  .tl .when{color:var(--ink-faint);font-size:12.5px;white-space:nowrap}
+  .tl small{display:block;color:var(--ink-faint);font-size:12.5px;margin-top:2px}
+  .num{font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:22px;letter-spacing:.01em;color:var(--cream)}
+  .reg .banner{margin-bottom:18px}
+  .banner.info{background:rgba(226,169,59,.10);border-color:rgba(226,169,59,.30);color:#ffe3a8}
+  .banner.info .ico{background:#e2a93b;color:#1b1c23}
+  @media(max-width:560px){.steps{flex-direction:column}.step{border-right:none;border-bottom:1px solid var(--card-line)}.prefill{grid-template-columns:1fr}.tl li{grid-template-columns:26px 1fr}.tl .when{grid-column:2}}
 </style>
 </head>
 <body>
@@ -187,6 +245,10 @@
       <p style="margin-top:12px"><a href="/dashboard/metrics.html" style="color:var(--orange);font-weight:600;text-decoration:none">📊 View Performance →</a></p>
     </div>
 
+    <!-- A2P 10DLC business texting registration: form / in review / rejected / live.
+         Rendered by renderRegistration() from GET /v1/team/registration (brokers). -->
+    <section class="card reg hidden" id="reg" aria-live="polite"></section>
+
     <div class="grid">
       <div class="card">
         <h3>Follow Up Boss
@@ -195,12 +257,6 @@
         <p>Sync leads and book appointments automatically into your Follow Up Boss account.</p>
         <!-- Connect now starts FUB OAuth via the authenticated start endpoint. -->
         <a class="btn btn-primary" id="fub-action" href="https://api.appointmentturn.com/v1/crm/fub/oauth/start">Connect</a>
-      </div>
-
-      <div class="card">
-        <h3>Twilio SMS <span class="chip pending">Setup</span></h3>
-        <p>Your dedicated number for instant lead conversations. Configured during onboarding.</p>
-        <a class="btn btn-ghost" href="mailto:support@appointmentturn.com">Contact setup</a>
       </div>
 
       <!-- KAN-72: real Google Calendar connect (replaced the dead third-party placeholder) -->
@@ -470,12 +526,223 @@
     }
   }
 
+
+  // ── A2P 10DLC business texting registration ─────────────────────────────────
+  // One card, four states (form | in review | rejected+form | live), fed by
+  // GET /v1/team/registration; POST {action:"save"|"submit", fields}.
+  const LEGAL_BASE = (IS_DEV ? 'https://dev.appointmentturn.com' : 'https://appointmentturn.com') + '/subpages/legal.html'; // marketing site hosts the legal page
+  const REG = {
+    el: () => document.getElementById('reg'),
+    types: [['llc','LLC'],['corporation','Corporation'],['partnership','Partnership'],['non_profit','Non-profit'],['co_op','Co-operative'],['sole_proprietor','Sole proprietor (no EIN)']],
+    positions: [['CEO','Owner / CEO'],['Director','Director'],['GM','General manager'],['VP','VP'],['CFO','CFO'],['General Counsel','General counsel'],['Other','Other']],
+    states: 'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(' '),
+    data: null,
+  };
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtWhen = (ms) => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const fmtNum = (e164) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164 || ''); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : (e164 || ''); };
+
+  async function loadRegistration() {
+    const el = REG.el(); if (!el) return;
+    try {
+      const res = await fetch(`${API_BASE}/v1/team/registration`, { credentials: 'include' });
+      if (!res.ok) { el.classList.add('hidden'); return; }          // agents (403), mock view (409): no card
+      REG.data = await res.json();
+      renderRegistration();
+    } catch (e) { el.classList.add('hidden'); }
+  }
+
+  function regSteps(status, stage) {
+    const done = status === 'live';
+    const s1 = (status === 'in_review' || done) ? 'done' : 'on';
+    const s2 = done ? 'done' : status === 'in_review' ? 'on' : '';
+    const s3 = done ? 'done' : '';
+    return `<div class="steps">
+      <div class="step ${s1}"><span class="n">${s1 === 'done' ? '✓' : '1'}</span><span>Business details<small>${s1 === 'done' ? 'Done' : 'You, now'}</small></span></div>
+      <div class="step ${s2}"><span class="n">${s2 === 'done' ? '✓' : '2'}</span><span>Carrier review<small>${s2 === 'done' ? 'Approved' : 'Us. 1 to 7 business days'}</small></span></div>
+      <div class="step ${s3}"><span class="n">${s3 === 'done' ? '✓' : '3'}</span><span>Number live<small>AI starts texting</small></span></div>
+    </div>`;
+  }
+
+  function regField(name, label, f, opts = {}) {
+    const v = f[name] == null ? '' : f[name];
+    const req = opts.optional ? ' <span style="color:var(--ink-faint);font-weight:400">(optional)</span>' : ' <span class="req">*</span>';
+    let input;
+    if (opts.select) input = `<select class="in" id="reg-${name}" name="${name}">${opts.select.map(([val, lab]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
+    else input = `<input class="in" id="reg-${name}" name="${name}" type="${opts.type || 'text'}" value="${esc(v)}" ${opts.ph ? `placeholder="${esc(opts.ph)}"` : ''} ${opts.auto ? `autocomplete="${opts.auto}"` : ''} />`;
+    return `<div class="fld${opts.full ? ' full' : ''}"><label for="reg-${name}">${label}${req}</label>${input}${opts.hint ? `<div class="hint${opts.warn ? ' warn' : ''}">${opts.hint}</div>` : ''}<div class="hint bad hidden" id="reg-err-${name}"></div></div>`;
+  }
+
+  function regForm(reg, prefill, rejected) {
+    const f = Object.assign({}, prefill || {}, (reg && reg.fields) || {});
+    if (!f.business_type) f.business_type = 'llc';
+    if (!f.state) f.state = 'TX';
+    if (!f.rep_job_position) f.rep_job_position = 'CEO';
+    const brand = f.business_name || 'your brokerage';
+    const chip = rejected ? '<span class="chip blocked">Fix and resubmit</span>' : (reg && reg.status === 'error') ? '<span class="chip blocked">Retry needed</span>' : '<span class="chip pending">Action needed</span>';
+    const errBanner = rejected
+      ? `<div class="banner err"><div class="ico">!</div><div><strong>Carrier review returned your submission (${esc(fmtWhen(reg.rejection.at))}).</strong> Reason from the registry: <em>“${esc(reg.rejection.reason)}”</em> Fix the field it names and resubmit. Nothing else needs to change.</div></div>`
+      : (reg && reg.status === 'error')
+        ? `<div class="banner err"><div class="ico">!</div><div><strong>We could not file your registration (${esc(fmtWhen(reg.error.at))}).</strong> ${esc(reg.error.message)} Your entries are saved; press Submit to retry. If it fails again, email support@appointmentturn.com.</div></div>`
+        : '';
+    const notConfigured = REG.data && REG.data.configured === false
+      ? `<div class="banner info"><div class="ico">i</div><div>Carrier filing is being set up on our side. You can fill in and save the form now; Submit becomes available as soon as filing is open.</div></div>` : '';
+    return `${errBanner}${notConfigured}
+      <div class="reg-head"><div>
+        <h2>Business texting registration ${chip}</h2>
+        <p>US carriers require every business that texts consumers to be registered (A2P 10DLC). We file it for you under your brokerage's name. Takes about 4 minutes; carriers take 1 to 7 business days to approve. Your number goes live the moment they do.</p>
+      </div></div>
+      ${regSteps(reg ? reg.status : 'draft')}
+      <form id="reg-form" novalidate>
+      <fieldset><legend>Your brokerage</legend>
+        <div class="row">${regField('business_name', 'Legal business name', f, { full: true, hint: 'Exactly as on your IRS letter (CP-575 or 147C). A DBA here is the most common rejection reason.', auto: 'organization' })}</div>
+        <div class="row">
+          ${regField('business_type', 'Business type', f, { select: REG.types })}
+          ${regField('ein', 'EIN', f, { ph: '12-3456789', hint: 'No EIN? Choose “Sole proprietor”: filed by hand on request, 1 number, about 3,000 texts a day.', warn: true })}
+        </div>
+        <div class="row">
+          ${regField('website_url', 'Website', f, { type: 'url', ph: 'https://', hint: 'Must show your brokerage name. Carriers visit it.', auto: 'url' })}
+          ${regField('license_number', 'Brokerage license #', f, { optional: true, ph: 'TREC 9001234' })}
+        </div>
+        <div class="row">${regField('street', 'Business address', f, { full: true, auto: 'street-address' })}</div>
+        <div class="row">
+          ${regField('city', 'City', f, { auto: 'address-level2' })}
+          ${regField('state', 'State', f, { select: REG.states.map((s) => [s, s]) })}
+          ${regField('postal_code', 'ZIP', f, { auto: 'postal-code', ph: '78610' })}
+        </div>
+      </fieldset>
+      <fieldset><legend>Authorized representative</legend>
+        <div class="hint" style="margin:-6px 0 12px">The owner or broker who may sign for the business. Carriers may email or call this person.</div>
+        <div class="row">
+          ${regField('rep_first_name', 'First name', f, { auto: 'given-name' })}
+          ${regField('rep_last_name', 'Last name', f, { auto: 'family-name' })}
+        </div>
+        <div class="row">
+          ${regField('rep_title', 'Title', f, { ph: 'Broker / Owner' })}
+          ${regField('rep_job_position', 'Role', f, { select: REG.positions })}
+        </div>
+        <div class="row">
+          ${regField('rep_email', 'Work email', f, { type: 'email', auto: 'email' })}
+          ${regField('rep_phone', 'Mobile', f, { type: 'tel', auto: 'tel', ph: '(512) 555-0142', hint: 'Your number is bought in this area code when possible.' })}
+        </div>
+      </fieldset>
+      <fieldset><legend>Consent attestation</legend>
+        <label class="check"><input type="checkbox" id="reg-consent_attested" ${f.consent_attested ? 'checked' : ''}/><span>Every lead the AI texts gave <strong>express written consent</strong> to receive texts from my brokerage, through a web form, Zillow/Realtor.com inquiry, or a signed agreement that discloses texting.</span></label>
+        <label class="check"><input type="checkbox" id="reg-no_purchased_lists" ${f.no_purchased_lists ? 'checked' : ''}/><span>I will not import purchased, scraped, or expired-listing phone lists into Follow Up Boss for the AI to text.</span></label>
+        <label class="check"><input type="checkbox" id="reg-terms_accepted" ${f.terms_accepted ? 'checked' : ''}/><span>I accept the <a href="${LEGAL_BASE}#terms" target="_blank" rel="noopener" style="color:var(--orange)">Terms of Service</a> and <a href="${LEGAL_BASE}#privacy" target="_blank" rel="noopener" style="color:var(--orange)">Privacy Policy</a> on behalf of the business.</span></label>
+        <div class="hint bad hidden" id="reg-err-attest"></div>
+        <div class="row" style="margin-top:6px">${regField('signature_name', 'Type your full name to sign', f, { hint: 'Recorded with date, time and IP as your signature. Must match the representative’s name.' })}</div>
+      </fieldset>
+      <details><summary>What we file for you (no action needed)</summary>
+        <div class="prefill">
+          <b>Industry</b><span>Real estate</span>
+          <b>Use case</b><span>Lead follow-up and appointment scheduling for inbound inquiries</span>
+          <b>Opt-in flow</b><span>Lead submits a web or portal inquiry whose form discloses texting; first text includes brokerage name, STOP and rates notice</span>
+          <b>Sample text</b><span><code>Hi Sam, this is our assistant with ${esc(brand)} about the home you asked about. Still interested in a showing this week? Reply STOP to opt out. Msg &amp; data rates may apply.</code></span>
+          <b>STOP / HELP</b><span>Handled automatically; opt-outs are honored within one message and logged</span>
+          <b>Sender</b><span>${esc(brand)} (your brand, your EIN). AppointmentTurn is the filing vendor.</span>
+        </div>
+      </details>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit" id="reg-submit" ${REG.data && REG.data.configured === false ? 'disabled' : ''}>${rejected || (reg && reg.status === 'error') ? 'Resubmit' : 'Submit for carrier approval'}</button>
+        <button class="btn btn-ghost" type="button" id="reg-save">Save draft</button>
+        <span class="note" id="reg-note">You can connect Follow Up Boss and import your roster while this is under review.</span>
+      </div>
+      </form>`;
+  }
+
+  function regReview(reg) {
+    const h = {}; (reg.history || []).forEach((e) => { if (!h[e.event]) h[e.event] = e.at; });
+    const stage = reg.stage;
+    const row = (state, title, sub, when) => `<li><span class="dot ${state}"></span><span>${title}<small>${sub}</small></span><span class="when">${when}</span></li>`;
+    const brandState = stage === 'profile' ? 'on' : 'done';
+    const campState  = stage === 'campaign' || stage === 'number' ? 'on' : stage === 'brand' || stage === 'profile' ? '' : 'done';
+    return `
+      <div class="reg-head"><div>
+        <h2>Business texting registration <span class="chip review">In carrier review</span></h2>
+        <p>Submitted ${esc(fmtWhen(reg.submitted_at))} by ${esc(reg.signature ? reg.signature.name : '')}. Nothing to do on your side; this page updates as the registry answers.</p>
+      </div></div>
+      ${regSteps('in_review', stage)}
+      <ul class="tl">
+        ${row('done', 'Submission received', 'Fields validated, signature recorded', esc(fmtWhen(reg.submitted_at)))}
+        ${row(brandState, 'Business profile and brand review', `${esc(reg.fields.business_name)} · EIN ${esc(reg.fields.ein || '')}. The registry matches the legal name against IRS records. Usually same day; up to 7 business days if manual vetting is triggered.`, brandState === 'done' ? esc(fmtWhen(h.stage_brand || h.stage_campaign)) : 'In progress')}
+        ${row(campState, 'Campaign review', 'Use case “lead follow-up” reviewed by the carriers', campState === 'done' ? esc(fmtWhen(h.stage_campaign)) : campState === 'on' ? 'In progress' : 'Pending')}
+        ${row('', 'Number live', reg.twilio_number ? `Reserved for you: <span class="num">${esc(fmtNum(reg.twilio_number))}</span>` : 'Bought in your area code the moment the campaign is approved', 'Pending')}
+      </ul>
+      <div class="banner info"><div class="ico">i</div><div>${reg.twilio_number ? 'Your number keeps working during review on our platform registration; it moves onto your own brand registration the minute carriers approve it.' : 'Your number is bought and goes live the minute carriers approve the campaign. Leads that arrive meanwhile still appear in Follow Up Boss.'}</div></div>`;
+  }
+
+  function regLive(reg) {
+    return `
+      <div class="reg-head"><div>
+        <h2>Business texting <span class="chip connected">Live</span></h2>
+        <p>${esc(reg.fields.business_name)} is registered with the US carriers. The AI texts your leads from <span class="num">${esc(fmtNum(reg.twilio_number))}</span>${reg.live_at ? ' since ' + esc(fmtWhen(reg.live_at)) : ''}.</p>
+      </div></div>`;
+  }
+
+  function renderRegistration() {
+    const el = REG.el(); if (!el || !REG.data) return;
+    const reg = REG.data.registration;
+    const status = reg ? reg.status : 'draft';
+    el.classList.remove('hidden', 'live');
+    if (status === 'live') { el.classList.add('live'); el.innerHTML = regLive(reg); return; }
+    if (status === 'in_review') { el.innerHTML = regReview(reg); return; }
+    el.innerHTML = regForm(reg, REG.data.prefill, status === 'rejected');
+    document.getElementById('reg-form').addEventListener('submit', (e) => { e.preventDefault(); postRegistration('submit'); });
+    document.getElementById('reg-save').addEventListener('click', () => postRegistration('save'));
+  }
+
+  function regCollect() {
+    const fields = {};
+    document.querySelectorAll('#reg-form .in').forEach((i) => { fields[i.name] = i.value.trim(); });
+    ['consent_attested', 'no_purchased_lists', 'terms_accepted'].forEach((k) => { fields[k] = document.getElementById('reg-' + k).checked; });
+    return fields;
+  }
+
+  function regShowError(field, message) {
+    document.querySelectorAll('#reg-form .hint.bad').forEach((h) => { h.classList.add('hidden'); h.textContent = ''; });
+    document.querySelectorAll('#reg-form .in.bad').forEach((i) => i.classList.remove('bad'));
+    const target = field && document.getElementById('reg-err-' + field) || (['consent_attested','no_purchased_lists','terms_accepted'].includes(field) ? document.getElementById('reg-err-attest') : null);
+    const copy = {
+      'sole_proprietor_not_automated': 'Sole proprietor registrations are filed by hand. Email support@appointmentturn.com with your mobile number and we start it the same day.',
+      "signature_name must match the representative's name": 'Type the representative’s first and last name exactly as entered above.',
+    }[message] || message.replace(/^([a-z_]+) is (invalid|required)$/, (m, f, why) => why === 'required' ? 'Required.' : 'Check this value.').replace(/^([a-z_]+) must be accepted$/, 'Please tick all three statements.');
+    if (target) { target.textContent = copy; target.classList.remove('hidden'); const inp = document.getElementById('reg-' + field); if (inp && inp.classList) inp.classList.add('bad'); inp && inp.scrollIntoView && inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    else { const n = document.getElementById('reg-note'); if (n) { n.textContent = copy; n.style.color = '#f3a8a8'; } }
+  }
+
+  async function postRegistration(action) {
+    const submit = document.getElementById('reg-submit'), save = document.getElementById('reg-save'), note = document.getElementById('reg-note');
+    submit.disabled = true; save.disabled = true; note.style.color = ''; note.textContent = action === 'submit' ? 'Filing with the registry…' : 'Saving…';
+    try {
+      const res = await fetch(`${API_BASE}/v1/team/registration`, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, fields: regCollect() }) });
+      if (res.status === 401 || res.status === 403) { redirectToLogin(); return; }
+      let body = null; try { body = await res.json(); } catch (e) {}
+      if (res.ok) {
+        if (body && body.registration) REG.data.registration = body.registration;
+        if (action === 'save') { renderRegistration(); const n = document.getElementById('reg-note'); if (n) n.textContent = 'Draft saved.'; return; }
+        renderRegistration(); window.scrollTo({ top: 0, behavior: 'smooth' }); return;
+      }
+      if (res.status === 409 && body && body.registration) { REG.data.registration = body.registration; renderRegistration(); return; }
+      if (res.status === 400 && body) { regShowError(body.field, body.error || 'Check the highlighted field.'); return; }
+      if (res.status === 503) { regShowError(null, 'Carrier filing is not open in this environment yet. Your draft is kept; try again later.'); return; }
+      if (res.status === 502 && body) { if (body.registration) REG.data.registration = body.registration; renderRegistration(); return; }
+      regShowError(null, 'Something went wrong. Please try again or email support@appointmentturn.com.');
+    } catch (e) {
+      regShowError(null, 'Network error. Please try again.');
+    } finally {
+      const s2 = document.getElementById('reg-submit'), v2 = document.getElementById('reg-save');
+      if (s2) s2.disabled = REG.data && REG.data.configured === false; if (v2) v2.disabled = false;
+    }
+  }
+
   async function loadStatus() {
     const res = await fetch(`${API_BASE}/v1/team/status`, { credentials: 'include' });
     if (res.status === 401 || res.status === 403) { redirectToLogin(); return; }
     let status = null;
     if (res.ok) { try { status = await res.json(); } catch {} }
     if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
+    if (status && status.simulated !== true) loadRegistration();
     app.classList.remove('hidden'); gate.classList.add('hidden');
   }
 

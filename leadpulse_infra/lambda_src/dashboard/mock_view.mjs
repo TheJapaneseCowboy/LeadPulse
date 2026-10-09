@@ -34,6 +34,8 @@ export const MOCK_BLOCKED_ROUTES = Object.freeze(new Set([
   "POST /v1/agents/import",
   "POST /v1/account/delete",
   "POST /v1/team/mock",
+  "GET /v1/team/registration",  // A2P 10DLC registration: a real brand, a real EIN, never for the mock tenant
+  "POST /v1/team/registration",
 ]));
 
 export const simTeamIdFor = (teamId) => `${teamId}${SIM_TEAM_SUFFIX}`;

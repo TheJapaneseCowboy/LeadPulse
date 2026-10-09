@@ -36,12 +36,40 @@ import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validat
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
 import { resolveView, simConfigItem, mockStatusFields, validateMockBody, SIMCONFIG_SK, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view (pure, tested)
 import { parseLeadId, leadDetailKeys, buildLeadDetail } from "./lead_detail.mjs"; // lead detail drawer (pure, tested)
+import twilio from "twilio"; // A2P 10DLC registration: Trust Hub + number purchase (dashboard/registration.mjs, trusthub.mjs)
+import { REGISTRATION_SK, PENDING_GSI_PK, STATUS as REG_STATUS, STAGE as REG_STAGE, validateRegistrationForm, draftItem, submittedItem, applyTransition, nextStep, publicRegistration, prefillFromTeam, pickPolicySids, missingSecretKeys, classifyTwilioError } from "./registration.mjs"; // pure, tested
+import { RegistrationError, fileSecondaryProfile, submitProfile, fileA2PBrand, fileCampaign, attachNumber, purchaseNumber, fetchRemote } from "./trusthub.mjs"; // Twilio side effects, injected client, tested with a fake
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
 const cognito = new CognitoIdentityProviderClient({});
 const s3      = new S3Client({});               // KAN-69 — archive bucket (prefix scoped by JWT teamId in code)
 const sqsBilling = new SQSClient({});           // durable Stripe-cancellation intents (account delete)
+// Registration poller only: ONE Query on lead-status-index (gsi1pk = REGISTRATION#PENDING),
+// IAM-pinned to that partition. Every tenant read/write still goes through tenantClient().
+const ddbPlain = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+
+// Twilio secret (env-scoped: prod leadpulse/twilio/main, dev leadpulse/dev/twilio/main).
+// Credentials, ISV primary profile SID and policy overrides all come from here, so a
+// separate prod Twilio account later is a secret value change only. 5-min cache.
+let _twilioSec = null, _twilioSecExp = 0;
+async function getTwilioSecret() {
+  if (_twilioSec && Date.now() < _twilioSecExp) return _twilioSec;
+  _twilioSec = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO }))).SecretString || "{}");
+  _twilioSecExp = Date.now() + 300_000;
+  return _twilioSec;
+}
+const twilioClientFor = (t) => twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
+let _policies = null, _policiesExp = 0;
+async function policySidsFor(client, secret) {
+  if (!_policies || Date.now() > _policiesExp) {
+    try { _policies = await client.trusthub.v1.policies.list({ limit: 50 }); }
+    catch (e) { _policies = []; console.log(JSON.stringify({ level: "WARN", event: "A2P_POLICY_LIST_FAILED", error: e.message, ts: Date.now() })); }
+    _policiesExp = Date.now() + 3_600_000;
+  }
+  return pickPolicySids(_policies, secret);
+}
+const regLog = (o) => console.log(JSON.stringify({ level: o.level ?? "INFO", ...o, ts: Date.now() }));
 
 // 5-minute JWT secret cache
 let _jwtSecret = null, _jwtExp = 0;
@@ -185,11 +213,132 @@ async function fubReadHeaders(doc, team, teamId) {
   return buildBearerHeaders({ accessToken: token, sysName: sec.x_system, sysKey: sec.x_system_key });
 }
 
+// ── A2P 10DLC registration (registration.mjs decides, trusthub.mjs calls Twilio) ──
+async function getRegistration(doc, teamId) {
+  const r = await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: REGISTRATION_SK } }));
+  if (r.Item) assertOwnership([r.Item], teamId);
+  return r.Item ?? null;
+}
+const putRegistration = (doc, item) => doc.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: item }));
+
+// Advance one in-review registration by one step. Transient Twilio failures
+// (429/5xx/network) leave it in review for the next tick; permanent ones mark
+// it `error` so the broker sees it and can retry (the chain resumes from the
+// stored SIDs). Returns the stored item.
+async function advanceRegistration({ doc, teamId, item, team, client, secret }) {
+  const now = Date.now();
+  let remote = {};
+  try { remote = await fetchRemote({ client, item }); }
+  catch (err) {
+    const c = classifyTwilioError(err);
+    const next = applyTransition(item, c.transient ? { type: "transient", message: c.message } : { type: "error", ...c }, now);
+    await putRegistration(doc, next);
+    regLog({ level: "ERROR", event: "A2P_FETCH_FAILED", teamId, stage: item.stage, ...c });
+    return next;
+  }
+  const step = nextStep({ item, remote });
+  const notifyEmail = secret.notification_email || process.env.SES_FROM_ADDRESS || "support@appointmentturn.com";
+  const mock = String(secret.registration_mock ?? "") === "true";
+  let transition;
+  try {
+    switch (step.action) {
+      case "none":   return item;
+      case "wait":   transition = { type: "wait", note: step.note }; break;
+      case "reject": transition = { type: "reject", source: step.source, reason: step.reason }; break;
+      case "submit_profile": {
+        const policies = await policySidsFor(client, secret);
+        await submitProfile({ client, policySid: policies.secondary_profile, ids: item.twilio });
+        transition = { type: "wait" };
+        break;
+      }
+      case "create_brand": {
+        const policies = await policySidsFor(client, secret);
+        const r = await fileA2PBrand({ client, secret, policySid: policies.a2p_messaging, teamId, fields: item.fields, notifyEmail, ids: item.twilio, reregister: item.resubmit_of?.source === "brand" && !item.twilio?.brand_reregistered, mock, log: regLog });
+        const twilioIds = { ...r.ids }; // never undefined values: the document client marshaller rejects them
+        if (!r.waiting && item.resubmit_of?.source === "brand") twilioIds.brand_reregistered = true;
+        transition = r.waiting ? { type: "wait", twilio: twilioIds, note: "A2P messaging profile pending" } : { type: "stage", stage: REG_STAGE.BRAND, twilio: twilioIds, detail: "brand filed with the registry" };
+        break;
+      }
+      case "create_campaign": {
+        const ids = await fileCampaign({ client, secret, teamId, fields: item.fields, ids: item.twilio, recreate: item.resubmit_of?.source === "campaign" && !item.twilio?.campaign_recreated, mock, log: regLog });
+        if (item.resubmit_of?.source === "campaign") ids.campaign_recreated = true;
+        transition = { type: "stage", stage: REG_STAGE.CAMPAIGN, twilio: ids, detail: "campaign submitted to carriers" };
+        break;
+      }
+      case "attach_number": {
+        if (!team?.twilio_number_sid) {
+          const smsUrl = process.env.TWILIO_INBOUND_WEBHOOK_URL;
+          const bought = await purchaseNumber({ client, secret, fields: item.fields, smsUrl, voiceUrl: process.env.TWILIO_VOICE_WEBHOOK_URL ?? null, log: regLog });
+          if (!bought) { transition = { type: "stage", stage: REG_STAGE.NUMBER, detail: "no local number available; retrying" }; break; }
+          await doc.send(new UpdateCommand({
+            TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+            UpdateExpression: "SET twilio_number = :n, twilio_number_sid = :s, updated_at = :t",
+            ExpressionAttributeValues: { ":n": bought.phoneNumber, ":s": bought.sid, ":t": now },
+          }));
+          team = { ...team, twilio_number: bought.phoneNumber, twilio_number_sid: bought.sid };
+        }
+        await attachNumber({ client, secret, team, messagingServiceSid: item.twilio.messaging_service_sid, log: regLog });
+        await doc.send(new UpdateCommand({
+          TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+          UpdateExpression: "SET messaging_service_sid = :m, a2p_status = :l, updated_at = :t",
+          ExpressionAttributeValues: { ":m": item.twilio.messaging_service_sid, ":l": REG_STATUS.LIVE, ":t": now },
+        }));
+        transition = { type: "live" };
+        break;
+      }
+      default: transition = { type: "wait", note: `unknown action ${step.action}` };
+    }
+  } catch (err) {
+    const c = classifyTwilioError(err);
+    transition = c.transient && !(err instanceof RegistrationError) ? { type: "transient", message: c.message, twilio: err.ids ?? {} } : { type: "error", ...c, twilio: err.ids ?? {} };
+    regLog({ level: "ERROR", event: "A2P_STEP_FAILED", teamId, action: step.action, ...c });
+  }
+  const next = applyTransition(item, transition, now);
+  await putRegistration(doc, next);
+  if (transition.type !== "wait" && transition.type !== "transient") regLog({ event: "A2P_REGISTRATION_TRANSITION", teamId, action: step.action, to: transition.type, status: next.status, stage: next.stage });
+  return next;
+}
+
+// EventBridge: {action:"registration_poll"} every 15 minutes. One index Query,
+// then each tenant through its own scoped role.
+async function runRegistrationPoll() {
+  const pending = await ddbPlain.send(new QueryCommand({
+    TableName: process.env.TABLE_NAME, IndexName: "lead-status-index",
+    KeyConditionExpression: "gsi1pk = :pk", ExpressionAttributeValues: { ":pk": PENDING_GSI_PK }, Limit: 100,
+  }));
+  const rows = pending.Items ?? [];
+  if (!rows.length) { regLog({ event: "A2P_POLL_EMPTY" }); return { checked: 0 }; }
+  const secret = await getTwilioSecret();
+  const missing = missingSecretKeys(secret);
+  if (missing.length) { regLog({ level: "ERROR", event: "A2P_POLL_NOT_CONFIGURED", missing }); return { checked: 0, missing }; }
+  const client = twilioClientFor(secret);
+  let advanced = 0, failed = 0;
+  for (const row of rows) {
+    const teamId = row.team_id;
+    try {
+      const doc  = await tenantClient(teamId);
+      const item = await getRegistration(doc, teamId);
+      if (!item || item.status !== REG_STATUS.IN_REVIEW) continue;
+      const team = await getTeamMeta(doc, teamId);
+      await advanceRegistration({ doc, teamId, item, team, client, secret });
+      advanced++;
+    } catch (err) {
+      failed++;
+      regLog({ level: "ERROR", event: "A2P_POLL_TENANT_FAILED", teamId, error: err.message });
+    }
+  }
+  regLog({ event: "A2P_POLL", pending: rows.length, advanced, failed });
+  return { checked: rows.length, advanced, failed };
+}
+
 function json(status, body) {
   return { statusCode: status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
 }
 
 export const handler = async (event) => {
+  // EventBridge poller (eventbridge.tf registration_poll) — no API Gateway context, no claims.
+  if (event?.action === "registration_poll" && !event.requestContext) return runRegistrationPoll();
+
   const claims = getClaims(event);
   const { role, sub, email } = claims;
   if (!claims.teamId) return json(403, { error: "no tenant context" });
@@ -624,6 +773,70 @@ export const handler = async (event) => {
       }
       console.log(JSON.stringify({ level: "INFO", event: "TEAM_PROFILE_UPDATED", teamId, fields: Object.keys(v.fields), ts: Date.now() }));
       return json(200, v.fields);
+    }
+
+    // ── A2P 10DLC business texting registration (brokers) ──────────────────
+    // GET: current registration (EIN masked once filed) + prefill + whether our
+    // side is configured (ISV primary profile SID present in the Twilio secret).
+    if (route === "GET /v1/team/registration") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const [team, item] = await Promise.all([getTeamMeta(doc, teamId), getRegistration(doc, teamId)]);
+      if (!team) return json(404, { error: "team not found" });
+      let configured = false;
+      try { configured = missingSecretKeys(await getTwilioSecret()).length === 0; } catch { configured = false; }
+      return json(200, { registration: publicRegistration(item, { team }), prefill: prefillFromTeam(team, claims), configured, twilio_number: team.twilio_number ?? null });
+    }
+
+    // POST {action:"save"|"submit", fields}. save = draft (partial validation).
+    // submit = full validation, signature recorded, secondary customer profile
+    // filed with Twilio synchronously; the poller carries it from there.
+    if (route === "POST /v1/team/registration") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      let body; try { body = JSON.parse(event.body ?? "{}"); } catch { return json(400, { error: "invalid JSON" }); }
+      const action = body.action ?? "submit";
+      if (action !== "save" && action !== "submit") return json(400, { error: "action must be save or submit" });
+      const [team, previous] = await Promise.all([getTeamMeta(doc, teamId), getRegistration(doc, teamId)]);
+      if (!team) return json(404, { error: "team not found" });
+      if (previous?.status === REG_STATUS.IN_REVIEW) return json(409, { error: "in_review", registration: publicRegistration(previous, { team }) });
+      if (previous?.status === REG_STATUS.LIVE)      return json(409, { error: "live", registration: publicRegistration(previous, { team }) });
+      const now = Date.now();
+
+      if (action === "save") {
+        const v = validateRegistrationForm(body.fields, { partial: true });
+        if (!v.ok) return json(400, { error: v.error, field: v.field });
+        const item = draftItem({ teamId, fields: v.fields, previous, nowMs: now });
+        await putRegistration(doc, item);
+        return json(200, { registration: publicRegistration(item, { team }) });
+      }
+
+      const v = validateRegistrationForm(body.fields);
+      if (!v.ok) return json(400, { error: v.error, field: v.field });
+      const secret = await getTwilioSecret();
+      const missing = missingSecretKeys(secret);
+      if (missing.length) {
+        regLog({ level: "ERROR", event: "A2P_SUBMIT_NOT_CONFIGURED", teamId, missing });
+        return json(503, { error: "registration_not_configured", hint: "our Twilio ISV profile is not configured in this environment yet" });
+      }
+      const signature = { name: v.fields.signature_name, ip: event.requestContext?.http?.sourceIp ?? null, userAgent: event.headers?.["user-agent"] ?? event.headers?.["User-Agent"] ?? null };
+      let item = submittedItem({ teamId, fields: v.fields, previous, nowMs: now, signature });
+      await putRegistration(doc, item); // signature + in_review persisted BEFORE any Twilio call
+      const client = twilioClientFor(secret);
+      const notifyEmail = secret.notification_email || process.env.SES_FROM_ADDRESS || "support@appointmentturn.com";
+      try {
+        const policies = await policySidsFor(client, secret);
+        const ids = await fileSecondaryProfile({ client, secret, policySid: policies.secondary_profile, teamId, fields: v.fields, notifyEmail, ids: item.twilio, log: regLog });
+        item = applyTransition(item, { type: "wait", twilio: ids }, Date.now());
+        await putRegistration(doc, item);
+        regLog({ event: "A2P_REGISTRATION_SUBMITTED", teamId, resubmit: Boolean(previous?.submit_count) });
+        return json(200, { registration: publicRegistration(item, { team }) });
+      } catch (err) {
+        const c = classifyTwilioError(err);
+        // Whatever Twilio already created is kept on the item: a retry resumes, never duplicates.
+        item = applyTransition(item, { type: "error", ...c, twilio: err.ids ?? {} }, Date.now());
+        await putRegistration(doc, item);
+        regLog({ level: "ERROR", event: "A2P_SUBMIT_FAILED", teamId, ...c });
+        return json(502, { error: "twilio_error", message: c.transient ? "Twilio did not respond; nothing was lost, try again in a minute." : c.message, registration: publicRegistration(item, { team }) });
+      }
     }
 
     // ── KAN-65: Broker billing + CRM config (previously routed-but-unhandled) ──

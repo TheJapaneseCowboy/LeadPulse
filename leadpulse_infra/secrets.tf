@@ -26,6 +26,15 @@ resource "aws_secretsmanager_secret" "twilio" {
   kms_key_id  = aws_kms_key.main.arn
 }
 
+# A2P 10DLC registration (dashboard/registration.mjs) reads MORE keys from this
+# same env-scoped secret, so a separate prod Twilio account later is only a
+# different secret value: primary_profile_sid (REQUIRED: our ISV primary customer
+# profile, BU…, created once in the console), notification_email (status mails
+# from Twilio; must be ours), messaging_service_sid (shared service numbers are
+# parked on until their own campaign is verified), and optional overrides
+# secondary_profile_policy_sid, a2p_policy_sid, a2p_company_type,
+# campaign_usecase, ai_display_name, registration_mock ("true" = Twilio mock
+# brands/campaigns, dev only, no TCR fees).
 # NOTE: key NAMES here are the contract the Lambdas read (ai/routing/escalation/
 # nurture/stripe_webhook use accountSid/apiKeySid/apiKeySecret; ingest inbound uses
 # authToken). ignore_changes means this seed only applies at CREATE — fill real
