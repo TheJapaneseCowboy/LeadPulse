@@ -42,3 +42,24 @@ test("defaults: unknown source, attested true, ~5y TTL", () => {
   assert.equal(r.consent_basis, "inbound_inquiry");
   assert.equal(r.expires_at, 157_680_000);
 });
+
+test("FUB evidence: provider_source and intake_rule persisted when given; absent otherwise", () => {
+  const r = buildConsentRecord({
+    teamId: "t", leadId: "L", phone: "+1", source: "Zillow", basis: "fub_inbound_inquiry", eventRef: 7,
+    providerSource: "Zillow", intakeRule: { kind: "source", value: "zillow" }, nowMs: 9,
+  });
+  assert.equal(r.provider_source, "Zillow");
+  assert.equal(r.intake_rule, "source:zillow");
+  assert.equal(r.inbound_event_ref, "7");
+  assert.equal(r.consent_basis, "fub_inbound_inquiry");   // the label does not change the basis
+  const bare = buildConsentRecord({ teamId: "t", leadId: "L", phone: "+1", source: "website", nowMs: 9 });
+  assert.equal("provider_source" in bare, false);
+  assert.equal("intake_rule" in bare, false);
+});
+test("FUB evidence: blank provider source and a null/partial rule are not written", () => {
+  const r = buildConsentRecord({ teamId: "t", leadId: "L", phone: "+1", source: "x", providerSource: "  ", intakeRule: { kind: "tag" }, nowMs: 9 });
+  assert.equal("provider_source" in r, false);
+  assert.equal("intake_rule" in r, false);
+  const r2 = buildConsentRecord({ teamId: "t", leadId: "L", phone: "+1", source: "x", intakeRule: null, nowMs: 9 });
+  assert.equal("intake_rule" in r2, false);
+});
