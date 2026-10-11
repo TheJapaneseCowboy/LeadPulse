@@ -46,7 +46,7 @@ import { turnMarkerItem, turnMarkerKey, TURN_MARKER_CONDITION, conflictAction, c
 import {                                        // KAN-32/KAN-18 appointment record + writer helpers (pure, tested)
   buildAppointmentItem, buildConversionEvent, toCrmAppointment, APPT_PUT_CONDITION,
   SLOT_LOCK_CONDITION, buildSlotLockItem, slotLockKey, findReschedulableAppointments,
-  buildCalendarEventBody, buildAgentBookingSms, buildAgentBookingEmail,
+  buildCalendarEventBody, buildAgentBookingSms, buildAgentBookingEmail, bookingAgentPhone, bookingAgentEmail,
 } from "./appointment.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -660,8 +660,8 @@ export const handler = async (event) => {
         // confirmation in the reply above).
         await notifyAgentBooking({
           team:       teamRes.Item,
-          agentPhone: schedAgent?.phone ?? teamRes.Item.broker_phone ?? null,
-          agentEmail: schedAgent?.email ?? teamRes.Item.broker_email ?? null,
+          agentPhone: bookingAgentPhone(schedAgent, teamRes.Item),   // roster rows store phone_number, not phone
+          agentEmail: bookingAgentEmail(schedAgent, teamRes.Item),
           apptItem:   apptItemBooked, whenLabel, rescheduled,
           calendarAdded: Boolean(eventId),   // never claim a calendar write that didn't happen
         });

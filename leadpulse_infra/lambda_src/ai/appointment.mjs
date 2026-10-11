@@ -197,3 +197,18 @@ export function buildAgentBookingEmail({ leadName = null, phone = null, whenLabe
     + `<p style="font-size:12px;color:#888">AppointmentTurn · <a href="https://appointmentturn.com/subpages/legal.html#privacy">Privacy Policy</a> · <a href="https://appointmentturn.com/subpages/legal.html#terms">Terms of Service</a></p>`;
   return { subject, text, html };
 }
+
+// ── KAN-18 (AC3): who to notify. Roster rows (dashboard/roster.mjs) store the
+// agent's number as `phone_number` (E.164) and may hold "" for an unset field;
+// `phone` is accepted for any legacy row. Falls back to the team's broker.
+function present(v) {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+export function bookingAgentPhone(schedAgent, team) {
+  return present(schedAgent?.phone_number) ?? present(schedAgent?.phone) ?? present(team?.broker_phone);
+}
+
+export function bookingAgentEmail(schedAgent, team) {
+  return present(schedAgent?.email) ?? present(team?.broker_email);
+}

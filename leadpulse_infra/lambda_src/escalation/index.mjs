@@ -29,10 +29,11 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";  // FIX 2 — QueryCommand added
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";    // FIX 1 — import Twilio
-import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { makeSmsSender, isSimulatedTeam } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 import crypto from "crypto";
 import { SOLO_BROKER_AGENT_ID, isSoloBrokerAgent, timeoutDecision, buildSoloRenotifySms, claimUrlFor } from "./solo.mjs"; // KAN-19 + env-aware claim link (pure, tested)
+import { claimOutcome } from "./claim_outcome.mjs"; // CLAIMED scoring: real tenants have no call-logging source (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -257,15 +258,25 @@ export const handler = async (event) => {
           // ADD would upsert a phantom AGENT#SOLO_BROKER roster row.
           console.log(JSON.stringify({ level: "INFO", event: "SOLO_BROKER_CLAIM_RESOLVED", teamId, leadId, ts: Date.now() }));
         } else {
-          const claimedAt  = leadRec.Item?.claimed_at  ?? 0;
-          const callLogged = leadRec.Item?.call_logged_at ?? 0;
-          const ghostWindow = 5 * 60 * 1000;
-          if (!callLogged || callLogged - claimedAt > ghostWindow) {
-            console.log(JSON.stringify({ level: "WARN", event: "GHOST_SNATCH", teamId, leadId, agentId, ts: Date.now() }));
-            await writeLPPEvent(teamId, agentId, -3, "GHOST_SNATCH", leadId);
-          } else {
-            await writeLPPEvent(teamId, agentId, +1, "CLAIM_SUCCESS", leadId);
-          }
+          // `call_logged_at` is written only by the dev simulator; a real
+          // tenant has no call-logging source, so a missing log must not
+          // score −3 (it dropped every real agent below the 4.0 routing floor
+          // after one claim). Decision is pure — see ./claim_outcome.mjs.
+          const teamRes = await ddb.send(new GetCommand({
+            TableName: process.env.TABLE_NAME,
+            Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+          }));
+          // Law 8: post-read ownership check.
+          if (teamRes.Item && !teamRes.Item.PK.startsWith(`TEAM#${teamId}`))
+            throw new Error("TenantViolation");
+
+          const outcome = claimOutcome({
+            claimedAt:    leadRec.Item?.claimed_at,
+            callLoggedAt: leadRec.Item?.call_logged_at,
+            simulated:    isSimulatedTeam(teamRes.Item),
+          });
+          console.log(JSON.stringify({ level: outcome.level, event: outcome.event, teamId, leadId, agentId, ts: Date.now() }));
+          if (outcome.delta !== 0) await writeLPPEvent(teamId, agentId, outcome.delta, outcome.event, leadId);
         }
       }
 
