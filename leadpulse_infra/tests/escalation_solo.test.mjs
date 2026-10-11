@@ -17,7 +17,6 @@ import {
   claimUrlFor as routingClaimUrlFor,
 } from "../lambda_src/routing/handoff.mjs";
 import { claimOutcome, GHOST_WINDOW_MS } from "../lambda_src/escalation/claim_outcome.mjs";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
