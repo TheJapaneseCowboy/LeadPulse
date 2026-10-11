@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  isGenuineInboundLead, normalizeFubPerson, dedupKey,
+  isGenuineInboundLead, normalizeFubPerson, dedupKey, matchedIntakeRule,
   toEpochSeconds, firstPhone, firstEmail, fullName,
 } from "../lambda_src/fub_lead_worker/gate.mjs";
 import {
@@ -69,6 +69,30 @@ test("gate: rejects when allowlisted but unreachable (no phone)", () => {
 });
 test("gate: no connect timestamp → temporal gate is skipped", () => {
   assert.equal(isGenuineInboundLead(person({ created: before * 1000 }), ALLOW, 0).enroll, true);
+});
+
+// ── matched rule (evidence only) ───────────────────────────────────────────
+test("matchedIntakeRule: source match, case-insensitive, reported lowercased", () => {
+  assert.deepEqual(matchedIntakeRule(person({ source: "ZILLOW" }), ALLOW), { kind: "source", value: "zillow" });
+});
+test("matchedIntakeRule: tag match when the source does not match", () => {
+  const v = matchedIntakeRule(person({ source: "SomeIDX", tags: ["VIP", "Inbound"] }), { allowSources: ["zillow"], allowTags: ["inbound"] });
+  assert.deepEqual(v, { kind: "tag", value: "inbound" });
+});
+test("matchedIntakeRule: source wins when both match", () => {
+  const v = matchedIntakeRule(person({ tags: ["Inbound"] }), { allowSources: ["zillow"], allowTags: ["inbound"] });
+  assert.equal(v.kind, "source");
+});
+test("matchedIntakeRule: null when nothing matches, when no rules, when person is empty", () => {
+  assert.equal(matchedIntakeRule(person({ source: "Facebook" }), ALLOW), null);
+  assert.equal(matchedIntakeRule(person(), {}), null);
+  assert.equal(matchedIntakeRule(null, ALLOW), null);
+  assert.equal(matchedIntakeRule({ tags: "not-a-list", source: "" }, { allowTags: ["x"] }), null);
+});
+test("matchedIntakeRule never widens the gate: a denied person can still report a null match", () => {
+  const denied = person({ source: "CSV Import" });
+  assert.equal(isGenuineInboundLead(denied, ALLOW, CONNECT_S).enroll, false);
+  assert.equal(matchedIntakeRule(denied, ALLOW), null);
 });
 
 // ── helpers ──────────────────────────────────────────────────────────────────
