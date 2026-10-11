@@ -289,7 +289,7 @@ async function blastAllAgents(agents, teamId, lead, team, leadId) {
     { lead_id: leadId, team_id: teamId, agent_id: agentId, exp: Math.floor(Date.now() / 1000) + 180 },
     secrets.jwt.private_key,
   );
-  const stealUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(stealToken)}&steal=1`;
+  const stealUrl = claimUrlFor(stealToken, { steal: true });
 
   // Concurrent send (Promise.all) — fire all SMS simultaneously instead of
   // awaiting each in series. Per-promise .catch isolates failures so one
