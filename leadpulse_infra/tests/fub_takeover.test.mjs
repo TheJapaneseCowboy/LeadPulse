@@ -134,7 +134,7 @@ test("ai Lambda checks the pause record right after opt-out and before any model
   const ai = read("../lambda_src/ai/index.mjs");
   const optIdx = ai.indexOf("#OPTOUT`, SK: lead.phone");
   const pauseIdx = ai.indexOf("#PAUSE`, SK: lead.phone");
-  const claudeIdx = ai.indexOf("https://api.anthropic.com/v1/messages");
+  const claudeIdx = ai.indexOf("await callModel(");   // the model call now goes through model_call.mjs
   assert.ok(optIdx > 0 && pauseIdx > optIdx && pauseIdx < claudeIdx, "pause gate out of order");
   assert.match(ai, /AI_SUPPRESSED_PAUSED/);
   assert.match(ai, /text_log: entries/);
