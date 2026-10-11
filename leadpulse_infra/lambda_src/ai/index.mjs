@@ -29,7 +29,7 @@ import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Twilio statusCallback + SID#<sid> lookup for delivery status (pure, tested)
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
-import { callModel, capHistory } from "./model_call.mjs";   // bounded model call: timeout + status-aware retries + history cap (pure, tested)
+import { callModel, capHistory, hasTimeBudget, RECORD_TIME_BUDGET_MS } from "./model_call.mjs";   // bounded model call: timeout + status-aware retries + history cap + per-record time budget (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 import { generateCandidateSlots, DURATIONS_MIN } from "./slots.mjs";   // local copy of calendar/availability/slots.mjs (per-dir zip; drift-guarded in tests)
 import {                                        // KAN-33 time negotiation (pure, tested)
@@ -291,10 +291,22 @@ async function notifyAgentBooking({ team, agentPhone, agentEmail, apptItem, when
   }
 }
 
-export const handler = async (event) => {
+export const handler = async (event, context) => {
   const failures = [];
 
   for (const record of event.Records ?? []) {
+    // Records are processed one after another inside a single 240 s run. A
+    // record is started only when the remaining time covers its worst case
+    // (model_call.mjs RECORD_TIME_BUDGET_MS); otherwise it is failed untouched
+    // so SQS redelivers it, instead of the run being killed mid-turn and every
+    // record of the batch coming back.
+    const remainingMs = typeof context?.getRemainingTimeInMillis === "function" ? context.getRemainingTimeInMillis() : Infinity;
+    if (!hasTimeBudget(remainingMs)) {
+      console.log(JSON.stringify({ level: "WARN", event: "AI_TURN_DEFERRED_NO_BUDGET", messageId: record.messageId, remaining_ms: remainingMs, budget_ms: RECORD_TIME_BUDGET_MS, ts: Date.now() }));
+      failures.push({ itemIdentifier: record.messageId });
+      continue;
+    }
+
     // Per-message idempotency marker (turn_marker.mjs). `turnSent` flips once the
     // lead-facing side effect is done; the catch block uses it to decide whether
     // a retry is safe (release marker) or would double-text (keep marker, ack).
@@ -563,7 +575,12 @@ export const handler = async (event) => {
       await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId, nowMs: now }))).catch(() => {});
 
       // Persist assistant turn — PK server-side. A real send also records its
-      // Twilio SID so the delivery-status webhook can mark this exact row.
+      // Twilio SID so the delivery-status webhook can mark this exact row. A
+      // send the provider boundary refused (sms_provider.mjs `paused` route:
+      // operator stop or non-live subscription) is kept for operator recovery
+      // but marked send_status "paused" so no reader mistakes it for a text
+      // the lead received.
+      const sendPaused = sent?.paused === true;
       const convSK = `${lead.phone}#${now}`;
       await ddb.send(new PutCommand({
         TableName: process.env.TABLE_NAME,
@@ -572,6 +589,7 @@ export const handler = async (event) => {
           role: "assistant", content: (filtered.ok ? (filtered.text ?? "") : "[blocked output]"), channel: "sms",
           expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
           ...(sent?.sid && !sent.simulated ? { twilio_sid: sent.sid } : {}),
+          ...(sendPaused ? { send_status: "paused", send_paused_reason: sent.reason ?? null } : {}),
         },
       }));
 
@@ -594,10 +612,11 @@ export const handler = async (event) => {
       // Mirror the turn into the lead's FUB timeline (crm_sync → POST
       // /v1/textMessages, async, idempotent per entry). The synthetic opener
       // for a brand-new lead is not a real lead text, so only genuine replies
-      // are logged inbound.
+      // are logged inbound; a text the provider boundary refused never went
+      // out, so it is not mirrored as an outbound message either.
       await invokeCrmTextLog(teamId, lead, leadId, [
         ...(lead.raw_message ? [{ direction: "in", body: lead.raw_message, at: now - 1 }] : []),
-        ...(outboundBody ? [{ direction: "out", body: outboundBody, at: now }] : []),
+        ...(outboundBody && !sendPaused ? [{ direction: "out", body: outboundBody, at: now }] : []),
       ]);
 
       // ── KAN-18: post-booking side effects (calendar, reschedule, notify) ──

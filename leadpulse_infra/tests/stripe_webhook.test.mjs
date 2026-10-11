@@ -123,7 +123,7 @@ test("statusFromStripeObject: our vocabulary is unchanged (trialing stays active
   assert.equal(statusFromStripeObject("canceled"),           "canceled");
   assert.equal(statusFromStripeObject("incomplete_expired"), "canceled");
   assert.equal(statusFromStripeObject("incomplete"),         null);       // leave stored status alone
-  assert.equal(statusFromStripeObject("paused"),             null);
+  assert.equal(statusFromStripeObject("paused"),             "past_due");  // trial ended without a card: service stops
   assert.equal(statusFromStripeObject(undefined),            null);
 });
 test("subscriptionStatusForEvent: `updated` no longer means active — it carries the object status", () => {
@@ -138,10 +138,16 @@ test("subscriptionStatusForEvent: deleted → canceled regardless of object stat
   assert.equal(subscriptionStatusForEvent("customer.subscription.deleted", { status: "active" }), "canceled");
   assert.equal(subscriptionStatusForEvent("invoice.payment_failed", { status: "whatever" }), "past_due");
 });
-test("subscriptionStatusForEvent: unknown object status falls back to the event map; unknown events → null", () => {
-  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "incomplete" }), "active");
+test("subscriptionStatusForEvent: an unmapped object status is unhandled (never 'active'); the event map applies only without a status; unknown events → null", () => {
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "incomplete" }), null);
+  assert.equal(subscriptionStatusForEvent("customer.subscription.updated", { status: "some_future_state" }), null);
   assert.equal(subscriptionStatusForEvent("customer.subscription.updated", {}), "active");
+  assert.equal(subscriptionStatusForEvent("customer.subscription.created", { status: "" }), "active");
   assert.equal(subscriptionStatusForEvent("invoice.paid", { status: "active" }), null);
+});
+test("statusFromStripeObject: paused (trial ended without a card) blocks like past_due; incomplete is unmapped", () => {
+  assert.equal(statusFromStripeObject("paused"), "past_due");
+  assert.equal(statusFromStripeObject("incomplete"), null);
 });
 test("stripeEventDedupItem: PK-only key family with a 30-day TTL; conditional put", () => {
   const it = stripeEventDedupItem("evt_123", 1_000_000);
