@@ -175,3 +175,80 @@ backend env/prod/terraform.tfstate, Terraform v1.15.5, at 132963d) was PARTIAL:
   it planned 2 creates (registration_poll rule, sms_delivery_failed alarm) and then aborted with 28x
   AccessDenied iam:GetRole on leadpulse-prod-* roles for the local IAM user. Treat the CodeBuild plan
   above as the plan of record; the local user lacks iam:GetRole on prod roles.
+
+=====================================================================
+I. POST-RELEASE ADDENDUM — captured 2026-10-11T19:36:03Z after PR #43 merge (main 137eb0f) shipped
+=====================================================================
+Pipeline execution 2549a5ac (commit 137eb0f): Source, Validate, Deploy-Dev, Gate-Dev, Plan-Prod,
+Approve-Prod, Apply-Prod, Gate-Prod all Succeeded. The stale PR #31 approval (afe8e5d0) was rejected
+by the owner first; execution 429d553e (PR #33) was superseded.
+  Validate  build a7d31fff: node v20.20.2; tests 942 / pass 942 / fail 0 (buildspec now pins nodejs 20)
+  Deploy-Dev build 3d4557bc: Apply complete! Resources: 30 added, 3 changed, 27 destroyed
+  Plan-Prod  build baaf06cc: Plan: 40 to add, 29 to change, 27 to destroy; plan_gate verdict escalate
+             (budgets x3 + sns subscription unknown-type fail-closed; cognito google IdP in-place)
+  Apply-Prod build e37566d8 (14:27:53-14:31:06 CDT): Apply complete! Resources: 40 added, 14 changed, 27 destroyed
+  Gate-Prod  build c296373a: prod_smoke green=true failures=[]; sweep_prod green=false (non-blocking),
+             2/17 functions throw on an empty invoke (fub_api_setup, fub_oauth_init) — identical to the
+             previous release b9eb80de and to today's dev sweep, so pre-existing, not a regression.
+Prod tenant rows at approval time: 1 (subscription_status=canceled, no twilio_number, no messaging_service_sid).
+
+-- release_evidence.sh dev 137eb0f, after the release:
+== release evidence: env=dev region=us-east-1 at 2026-10-11T19:34:46Z
+== expected commit: 137eb0f
+
+-- 1. pipeline stages (latest execution per stage, with source revision)
+Source        Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Validate      Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Deploy-Dev    Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Gate-Dev      Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Plan-Prod     Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Approve-Prod  Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Apply-Prod    Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Gate-Prod     Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+-- 1b. last 5 pipeline executions (id, status, started, commit)
+2549a5ac-1daa-4179-99ff-122cfb91c4d8  Succeeded   2026-10-11T13:57:51.476000-05:00  137eb0f39c92450fb855b7d22d4ea5c713c38647
+3969c050-44dc-4d7a-a9e8-286bdd41283d  Failed      2026-10-11T13:37:08.483000-05:00  132963d5f4f89cf39ac185a20dae21640618131c
+429d553e-277e-409a-92ab-a1b5b96cebe2  Superseded  2026-10-11T11:17:39.725000-05:00  4dc082a2ba3ab<acct>5499eb559cf5ad5
+a84836e4-8f6a-4bdf-a3fc-37ee70cb14d5  Failed      2026-10-11T11:14:36.976000-05:00  bf5808b8f00faa848d06136c46f501e91db7205b
+1194c176-7068-4698-888e-1de400a5bfa5  Superseded  2026-10-11T11:13:25.657000-05:00  4ac93ade004d9f54c2bd5e20960cced8c5ccc40e
+-- execution for 137eb0f: none
+
+-- 2. Lambda deployment times and code hashes (leadpulse-dev-*)
+ai               2026-10-11T19:01:02.000+0000  7+Cc5bQ4OuTi  env:API_BASE_URL,APP_BASE_URL
+ingest           2026-10-11T16:16:47.000+0000  Gqou9Jbo6Vi2  env:API_BASE_URL,APP_BASE_URL
+routing          2026-10-11T16:16:22.000+0000  JeSC1do9n5b6  env:API_BASE_URL,APP_BASE_URL
+escalation       2026-10-11T16:19:34.000+0000  WCoryMS03fhr  env:API_BASE_URL,APP_BASE_URL
+dashboard        2026-10-11T16:14:21.000+0000  jy1ZR5Br+DoX  env:API_BASE_URL,APP_BASE_URL
+stripe_webhook   2026-10-11T19:01:09.000+0000  e+lVDZF5ErXR  env:API_BASE_URL,APP_BASE_URL
+fub_lead_worker  2026-10-11T16:14:14.000+0000  xhsj6Deu5RhA  env:API_BASE_URL,APP_BASE_URL
+outbox_flush     2026-10-11T16:16:28.000+0000  zIUTHYnULd7H  env:API_BASE_URL,APP_BASE_URL
+
+-- 3. API routes of interest (authorization must be NONE on the three public ones)
+api id: abe2prff98
+POST /v1/webhook/stripe         NONE
+POST /v1/webhook/twilio/status  NONE
+POST /v1/leads/claim            CUSTOM
+POST /v1/leads/claim/token      NONE
+POST /v1/webhook/fub/{teamId}   NONE
+
+-- 4. delivery-failure alarm and who is notified
+state=OK	actions=1	updated=2026-10-11T11:11:48.898000-05:00
+topic: arn:aws:sns:us-east-1:<acct>:leadpulse-dev-alerts
+email	PendingConfirmation
+(a 'PendingConfirmation' ARN means the e-mail confirmation link was not clicked yet)
+
+-- 5. delivery-status callbacks recorded in the last 7 days (ingest log)
+SMS_DELIVERY_STATUS: 0
+SMS_DELIVERY_FAILED: 0
+SMS_DELIVERY_STATUS_STALE: 0
+TWILIO_SIG_FAIL: 0
+
+-- 6. Twilio secret: which KEYS exist (values never printed)
+accountSid, apiKeySecret, apiKeySid, authToken, messaging_service_sid, platform_number
+needed for registration: primary_profile_sid ; needed for checkout attach: messaging_service_sid
+
+-- 7. SQS: lead queue + DLQ depth
+lead-queue	visible=0	in-flight=0
+lead-dlq	visible=0	in-flight=0
+
+== done (read-only)
