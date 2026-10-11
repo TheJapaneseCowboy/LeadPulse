@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   isSimulatedTeam, isFictionalNumber, simSmsPK, simSmsItem, smsRoute, makeSmsSender, SIM_SMS_TTL_S,
+  ALLOWED_SUBSCRIPTION_STATES, isSendingPaused, isSubscriptionLive, pauseReason,
 } from "../lambda_src/ai/sms_provider.mjs";
 import {
   simPK, simResourceKey, simPersonItem, simTextItem, simTimelineItem, simFubResponse, timelineKindFromUrl, SIM_KINDS,
@@ -49,7 +50,121 @@ test("smsRoute: tenant flag first, fictional destination second, real otherwise"
   assert.equal(smsRoute({ team: { simulated: true }, to: "+15125550100" }), "simulated");
   assert.equal(smsRoute({ team: {}, to: "+15005550100" }), "simulated_fictional");
   assert.equal(smsRoute({ team: undefined, to: "+15005550100" }), "simulated_fictional");
-  assert.equal(smsRoute({ team: {}, to: "+15125550100" }), "real");
+  assert.equal(smsRoute({ team: { subscription_status: "active" }, to: "+15125550100" }), "real");
+});
+
+// ── Send-time tenant state (emergency stop) ───────────────────────────────────
+const ACTIVE = { team_id: "T1", subscription_status: "active" };
+const REAL_TO = "+15125550100";
+test("ALLOWED_SUBSCRIPTION_STATES: exactly the one live state the product writes, frozen", () => {
+  assert.deepEqual([...ALLOWED_SUBSCRIPTION_STATES], ["active"]);
+  assert.ok(Object.isFrozen(ALLOWED_SUBSCRIPTION_STATES));
+  assert.throws(() => { ALLOWED_SUBSCRIPTION_STATES.push("trialing"); });
+});
+test("isSendingPaused: only the literal boolean flag counts", () => {
+  assert.equal(isSendingPaused({ sending_paused: true }), true);
+  assert.equal(isSendingPaused({ sending_paused: "true" }), false);
+  assert.equal(isSendingPaused({ sending_paused: 1 }), false);
+  assert.equal(isSendingPaused({ sending_paused: false }), false);
+  assert.equal(isSendingPaused({}), false);
+  assert.equal(isSendingPaused(null), false);
+  assert.equal(isSendingPaused(undefined), false);
+});
+test("isSubscriptionLive: only a string in the allowed set passes; everything else fails closed", () => {
+  assert.equal(isSubscriptionLive({ subscription_status: "active" }), true);
+  for (const team of [
+    undefined, null, {}, { subscription_status: null }, { subscription_status: "" },
+    { subscription_status: "canceled" }, { subscription_status: "cancelled" }, { subscription_status: "past_due" },
+    { subscription_status: "trialing" }, { subscription_status: "ACTIVE" }, { subscription_status: " active" },
+    { subscription_status: 1 }, { subscription_status: true }, { subscription_status: ["active"] },
+  ]) assert.equal(isSubscriptionLive(team), false, JSON.stringify(team));
+  assert.equal(isSubscriptionLive({ subscription_status: "trialing" }, ["active", "trialing"]), true);
+});
+test("pauseReason: operator flag wins, then inactive subscription, null when live", () => {
+  assert.equal(pauseReason({ subscription_status: "active", sending_paused: true }), "sending_paused");
+  assert.equal(pauseReason({ subscription_status: "canceled", sending_paused: true }), "sending_paused");
+  assert.equal(pauseReason({ subscription_status: "canceled" }), "subscription_inactive");
+  assert.equal(pauseReason({ subscription_status: "active", sending_paused: false }), null);
+  assert.equal(pauseReason(ACTIVE), null);
+  assert.equal(pauseReason(null), "subscription_inactive");
+});
+test("smsRoute: paused by the operator flag, even on an active subscription", () => {
+  assert.equal(smsRoute({ team: { ...ACTIVE, sending_paused: true }, to: REAL_TO }), "paused");
+  assert.equal(smsRoute({ team: { ...ACTIVE, sending_paused: false }, to: REAL_TO }), "real");
+  assert.equal(smsRoute({ team: { ...ACTIVE, sending_paused: "true" }, to: REAL_TO }), "real"); // string is not the flag
+});
+test("smsRoute: paused by inactive status — missing, null, empty, cancelled, past_due, null/undefined team", () => {
+  for (const team of [
+    { team_id: "T1" }, { subscription_status: null }, { subscription_status: undefined }, { subscription_status: "" },
+    { subscription_status: "canceled" }, { subscription_status: "cancelled" }, { subscription_status: "past_due" },
+    { subscription_status: "trialing" }, { subscription_status: "ACTIVE" }, null, undefined,
+  ]) assert.equal(smsRoute({ team, to: REAL_TO }), "paused", JSON.stringify(team));
+  assert.equal(smsRoute({ to: REAL_TO }), "paused");
+  assert.equal(smsRoute(), "paused");
+});
+test("smsRoute: active subscription + real number → real", () => {
+  assert.equal(smsRoute({ team: ACTIVE, to: REAL_TO }), "real");
+  assert.equal(smsRoute({ team: { subscription_status: "active", sending_paused: false }, to: "+447700900123" }), "real");
+});
+test("smsRoute: simulated tenant stays simulated whatever its state (mock view keeps working)", () => {
+  assert.equal(smsRoute({ team: { simulated: true, subscription_status: "canceled" }, to: REAL_TO }), "simulated");
+  assert.equal(smsRoute({ team: { simulated: true }, to: REAL_TO }), "simulated");
+  assert.equal(smsRoute({ team: { simulated: true, sending_paused: true, subscription_status: "active" }, to: REAL_TO }), "simulated");
+  assert.equal(smsRoute({ team: { simulated: true, sending_paused: true, subscription_status: "past_due" }, to: REAL_TO }), "simulated");
+});
+test("smsRoute: fictional destination with inactive status or pause flag → simulated_fictional, never paused", () => {
+  assert.equal(smsRoute({ team: { subscription_status: "canceled" }, to: "+15005550100" }), "simulated_fictional");
+  assert.equal(smsRoute({ team: { ...ACTIVE, sending_paused: true }, to: "+15005550100" }), "simulated_fictional");
+  assert.equal(smsRoute({ team: null, to: "(500) 555-0100" }), "simulated_fictional");
+});
+test("sendSms on the paused route: paused result, sendReal and putSim NOT called, SEND_PAUSED logged with reason sending_paused", async () => {
+  const real = [], sim = [], logs = [];
+  const send = makeSmsSender({ sendReal: async (m) => { real.push(m); return { sid: "SM1" }; }, putSim: async (i) => sim.push(i), log: (o) => logs.push(o) });
+  const r = await send({ team: { ...ACTIVE, sending_paused: true }, teamId: "T1", to: REAL_TO, from: "+15550001111", body: "hello", purpose: "lead" });
+  assert.deepEqual(r, { sid: null, paused: true, status: "paused", reason: "sending_paused" });
+  assert.equal(real.length, 0);
+  assert.equal(sim.length, 0);
+  const l = logs.find((x) => x.event === "SEND_PAUSED");
+  assert.ok(l, "SEND_PAUSED not logged");
+  assert.equal(l.level, "WARN");
+  assert.equal(l.teamId, "T1");
+  assert.equal(l.route, "paused");
+  assert.equal(l.reason, "sending_paused");
+  assert.equal(l.subscription_status, "active");
+  assert.equal(l.to_suffix, "0100");
+  assert.equal(typeof l.ts, "number");
+  assert.equal(logs.some((x) => x.event === "SIM_SMS_CAPTURED"), false);
+});
+test("sendSms on the paused route: inactive subscription → reason subscription_inactive, status echoed (null when missing)", async () => {
+  const real = [], logs = [];
+  const send = makeSmsSender({ sendReal: async (m) => real.push(m), log: (o) => logs.push(o) });
+  const r1 = await send({ team: { team_id: "T1", subscription_status: "past_due" }, to: REAL_TO, from: "+1", body: "x" });
+  assert.deepEqual(r1, { sid: null, paused: true, status: "paused", reason: "subscription_inactive" });
+  assert.equal(logs.at(-1).subscription_status, "past_due");
+  assert.equal(logs.at(-1).teamId, "T1"); // teamId falls back to team.team_id
+  const r2 = await send({ team: null, teamId: "T2", to: REAL_TO, from: "+1", body: "x" });
+  assert.equal(r2.reason, "subscription_inactive");
+  assert.equal(logs.at(-1).subscription_status, null);
+  assert.equal(logs.at(-1).teamId, "T2");
+  const r3 = await send({ to: REAL_TO, from: "+1", body: "x" });            // no team at all, real number
+  assert.equal(r3.paused, true);
+  assert.equal(logs.at(-1).teamId, "UNKNOWN");
+  assert.equal(real.length, 0);
+});
+test("sendSms: the paused route never throws and does not touch the capture sequence", async () => {
+  const sim = [];
+  const send = makeSmsSender({ sendReal: async () => { throw new Error("must not be called"); }, putSim: async (i) => sim.push(i) });
+  await assert.doesNotReject(() => send({ team: { sending_paused: true, subscription_status: "active" }, teamId: "T1", to: REAL_TO, from: "+1", body: "a" }));
+  const cap = await send({ team: { simulated: true }, teamId: "T1", to: REAL_TO, from: "+1", body: "b" });
+  assert.equal(cap.simulated, true);
+  assert.match(sim[0].sid, /000$/); // first capture still seq 0
+});
+test("sendSms: active subscription, flag false → sendReal exactly as before", async () => {
+  const real = [];
+  const send = makeSmsSender({ sendReal: async (m) => { real.push(m); return { sid: "SM2" }; } });
+  const r = await send({ team: { ...ACTIVE, sending_paused: false }, to: REAL_TO, from: "+15550001111", body: "hi" });
+  assert.equal(r.sid, "SM2");
+  assert.deepEqual(real, [{ to: REAL_TO, from: "+15550001111", body: "hi" }]);
 });
 
 // ── Captured row ──────────────────────────────────────────────────────────────
@@ -68,7 +183,7 @@ test("simSmsItem: tenant-scoped partition, time-ordered SK, TTL, body", () => {
 test("real tenant → sendReal with Twilio's {to, from, body}; nothing captured", async () => {
   const real = [], sim = [];
   const send = makeSmsSender({ sendReal: async (m) => { real.push(m); return { sid: "SM1" }; }, putSim: async (i) => sim.push(i) });
-  const r = await send({ team: { team_id: "T1" }, to: "+15125550100", from: "+15550001111", body: "hello" });
+  const r = await send({ team: { team_id: "T1", subscription_status: "active" }, to: "+15125550100", from: "+15550001111", body: "hello" });
   assert.deepEqual(real, [{ to: "+15125550100", from: "+15550001111", body: "hello" }]);
   assert.equal(sim.length, 0);
   assert.equal(r.sid, "SM1");

@@ -127,16 +127,72 @@ export function claimUrlFor(token, { steal = false, baseUrl = process.env.APP_BA
   return `${base}${CLAIM_PAGE_PATH}?token=${encodeURIComponent(token)}${steal ? "&steal=1" : ""}`;
 }
 
+// ── Qualification payload (explicit-request handoff) ────────────────────────
+// Byte-identical copy of crm_sync/writeback.mjs parseQualification — each
+// Lambda zip contains only its own dir. tests/handoff.test.mjs asserts the
+// two function sources stay in sync.
+/**
+ * Extracts and deserializes structured qualification parameters from the raw AI signal string.
+ * Expects the signal pattern: "QUALIFICATION_COMPLETE: { JSON_PAYLOAD }"
+ * Accepts both payload shapes: the 5-point one and the explicit-request one
+ * (every unknown field literally "unknown", plus an optional `next_step`).
+ * Lambdas bundle only their own dir, so routing/handoff.mjs carries a
+ * byte-identical copy; tests/handoff.test.mjs asserts they never drift.
+ */
+export function parseQualification(qualString) {
+  if (!qualString) return null;
+
+  const match = qualString.match(/QUALIFICATION_COMPLETE:\s*(\{.*\})/s);
+  if (!match) return null;
+
+  try {
+    return JSON.parse(match[1]);
+  } catch (parseError) {
+    console.log(JSON.stringify({
+      level: "WARN",
+      event: "CRM_QUAL_JSON_PARSE_FAILED",
+      error: parseError.message,
+      ts: Date.now(),
+    }));
+    return null;
+  }
+}
+
+/** The lead's requested next step out of the raw AI turn, or null. Pure. */
+export function nextStepFrom(aiText) {
+  const q = typeof aiText === "string" ? parseQualification(aiText) : null;
+  return typeof q?.next_step === "string" ? q.next_step : null;
+}
+
+/** Hard cap on the next-step sentence in the claim SMS (no runaway model text). */
+export const CLAIM_SMS_NEXT_STEP_MAX = 120;
+
+// One clean sentence or nothing: non-strings, blanks and the literal
+// "unknown" yield null; whitespace/newlines collapse; trailing periods go
+// (the builder adds its own); over-long text is cut at the cap with an ellipsis.
+function normalizeNextStep(nextStep) {
+  if (typeof nextStep !== "string") return null;
+  let s = nextStep.replace(/\s+/g, " ").trim().replace(/[.\s]+$/, "");
+  if (!s || s.toLowerCase() === "unknown") return null;
+  if (s.length > CLAIM_SMS_NEXT_STEP_MAX) s = s.slice(0, CLAIM_SMS_NEXT_STEP_MAX - 1).trimEnd() + "…";
+  return s;
+}
+
 /**
  * Claim-notification SMS body (AC 3: lead details + takeover/claim path).
  * Byte-identical to the historical inline body for roster agents; the solo
- * broker gets the same contract.
+ * broker gets the same contract. When the lead explicitly asked for
+ * something (`nextStep`, from the QUALIFICATION_COMPLETE payload), one
+ * "Asked for: …" sentence sits between the property and the claim link;
+ * without one the body is unchanged byte for byte.
  */
-export function buildClaimSms(lead, claimUrl) {
+export function buildClaimSms(lead, claimUrl, { nextStep } = {}) {
   const leadName = lead?.name ?? "New lead";
   const property = lead?.property_address ?? "a property";
+  const step = normalizeNextStep(nextStep);
   return [
     `🔔 Hot lead: ${leadName} is interested in ${property}.`,
+    ...(step ? [`Asked for: ${step}.`] : []),
     `Tap to claim (3 min window): ${claimUrl}`,
   ].join(" ");
 }

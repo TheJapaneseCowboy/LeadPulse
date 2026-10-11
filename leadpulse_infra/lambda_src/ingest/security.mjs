@@ -8,6 +8,7 @@
  *   - nonce / lead-dedup key derivation
  *   - TCPA consent gate
  *   - inbound-reply opt-out decision (STOP / START / drop / enqueue)
+ *   - resubscribe evidence row (START-family keyword clearing a suppression)
  *
  * NOTE on verifyWebhookSignature: the previous inline version passed a
  * non-hex signature of the right string length into timingSafeEqual, which
@@ -15,7 +16,8 @@
  * fail-closed behavior for a malformed signature.
  */
 import crypto from "node:crypto";
-import { isOptOut, isOptIn } from "./optout.mjs";
+import { isOptOut, isOptIn, firstKeyword } from "./optout.mjs";
+import { buildConsentRecord } from "./consent.mjs";
 
 export const FRESHNESS_WINDOW_MS = 300_000; // 5-minute replay window
 
@@ -68,6 +70,30 @@ export function replyAction(body, wasOptedOut) {
 /** Suppression marker the AI + outbox flush both honor. */
 export function suppressionItem(teamId, phone, nowIso = new Date().toISOString()) {
   return { PK: `TEAM#${teamId}#OPTOUT`, SK: phone, opted_out_at: nowIso, channel: "sms" };
+}
+
+/**
+ * Evidence that a previously opted-out lead re-subscribed by keyword — a row for
+ * the consent table in the same shape as every other consent record, so the
+ * per-lead export shows the full lifecycle (opt-in → STOP → START). The proof is
+ * the lead's own message: verbatim_consent = the text they sent, keyword = the
+ * normalized START-family word, inbound_event_ref = the Twilio MessageSid when
+ * Twilio supplied one. Throws on a missing team, phone or keyword — a row that
+ * cannot be tied to a lead or to an opt-in word is not evidence of anything.
+ * agent_attested is false: the consumer, not the agent, gave this consent.
+ */
+export function resubscribeEvidenceItem({ teamId, phone, body, sid = null, nowMs = Date.now() }) {
+  if (!teamId || typeof teamId !== "string") throw new Error("resubscribe evidence: teamId required");
+  if (!phone || typeof phone !== "string") throw new Error("resubscribe evidence: phone required");
+  const keyword = firstKeyword(body);
+  if (!isOptIn(keyword)) throw new Error("resubscribe evidence: message does not start with an opt-in keyword");
+  const item = buildConsentRecord({
+    teamId, leadId: `LEAD#${phone}`, phone, source: "sms_keyword", channel: "sms",
+    basis: "sms_resubscribe", eventRef: sid || null, verbatim: String(body).trim(),
+    agentAttested: false, nowMs,
+  });
+  item.keyword = keyword;
+  return item;
 }
 
 /**

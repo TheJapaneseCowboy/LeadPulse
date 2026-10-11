@@ -3,8 +3,8 @@
  * and bundled with index.mjs. Byte-identical copy in missed_call/comms.mjs
  * (per-directory zips); tests/missed_call.test.mjs drift-guards the pair.
  *
- * TCPA quiet-hours gate: we send NO outbound SMS before 8am or at/after 9pm
- * local. Messages produced during quiet hours are deferred and flushed at
+ * TCPA quiet-hours gate: we send NO outbound SMS before 8am or at/after 8pm
+ * local (FL, OK and MD forbid texting after 8pm local; one constant for all). Messages produced during quiet hours are deferred and flushed at
  * ~08:05 local.
  *
  * Time zone is resolved from the NANP area code via area_tz.mjs (IANA zones,
@@ -18,7 +18,7 @@
 import { AREA_TZ } from "./area_tz.mjs";
 
 export const DEFAULT_ZONES = Object.freeze(["America/New_York"]);
-export const QUIET_START_HOUR = 21;  // at/after 9pm local → quiet
+export const QUIET_START_HOUR = 20;  // at/after 8pm local → quiet
 export const QUIET_END_HOUR   = 8;   // before 8am local → quiet
 const FLUSH_HOUR = 8, FLUSH_MINUTE = 5; // 08:05 local
 
@@ -76,7 +76,7 @@ export function localHour(phone, nowMs = Date.now()) {
   return wallClockIn(zonesForPhone(phone)[0], nowMs).hour;
 }
 
-/** TCPA quiet hours: true if before 8am or at/after 9pm in ANY candidate zone. */
+/** TCPA quiet hours: true if before 8am or at/after 8pm in ANY candidate zone. */
 export function isQuietHours(phone, nowMs = Date.now()) {
   return zonesForPhone(phone).some((tz) => {
     const h = wallClockIn(tz, nowMs).hour;
@@ -86,7 +86,7 @@ export function isQuietHours(phone, nowMs = Date.now()) {
 
 /**
  * The next 08:05 local time as a UTC ISO string — when a quiet-hours message
- * should be flushed. Pre-dawn (e.g. 2am) → today 08:05; evening (>=9pm) →
+ * should be flushed. Pre-dawn (e.g. 2am) → today 08:05; evening (>=8pm) →
  * tomorrow 08:05. With several candidate zones the LATEST 08:05 wins.
  */
 export function nextFlushAtISO(phone, nowMs = Date.now()) {

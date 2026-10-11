@@ -33,8 +33,21 @@ export function normalizeBooleanIndicator(value) {
 }
 
 /**
+ * "unknown" is what the model writes for a field it never got to — the
+ * explicit-request handoff fires before all 5 data points are gathered. For
+ * any yes/no decision (pre-approval, hotness) an unknown is a missing value.
+ */
+export function isUnknown(value) {
+  return typeof value === "string" && value.trim().toLowerCase() === "unknown";
+}
+
+/**
  * Extracts and deserializes structured qualification parameters from the raw AI signal string.
  * Expects the signal pattern: "QUALIFICATION_COMPLETE: { JSON_PAYLOAD }"
+ * Accepts both payload shapes: the 5-point one and the explicit-request one
+ * (every unknown field literally "unknown", plus an optional `next_step`).
+ * Lambdas bundle only their own dir, so routing/handoff.mjs carries a
+ * byte-identical copy; tests/handoff.test.mjs asserts they never drift.
  */
 export function parseQualification(qualString) {
   if (!qualString) return null;
@@ -73,13 +86,18 @@ export function formatConversationNote(qual, lead) {
     return [...headerSection, "Qualification data not available."].join("\n");
   }
 
+  // "unknown" prints as the literal "unknown" (never "No" / undefined); the
+  // Next step line appears only when the payload carries one.
+  const yesNo = (v) => (isUnknown(v) ? "unknown" : normalizeBooleanIndicator(v));
+  const nextStep = typeof q.next_step === "string" ? q.next_step.trim() : "";
   const parameterMetrics = [
     `⏱ Timeline:          ${q.timeline ?? "not provided"}`,
     `💰 Price range:      ${q.price_range ?? "not provided"}`,
-    `✅ Pre-approved:     ${normalizeBooleanIndicator(q.pre_approved)}`,
+    `✅ Pre-approved:     ${yesNo(q.pre_approved)}`,
     `🏠 Living situation: ${q.living_situation ?? "not provided"}`,
     `🎯 Motivation:       ${q.motivation ?? "not provided"}`,
-    `🔥 Hot lead:         ${normalizeBooleanIndicator(q.is_hot)}`,
+    `🔥 Hot lead:         ${yesNo(q.is_hot)}`,
+    ...(nextStep ? [`➡️ Next step:        ${nextStep}`] : []),
   ];
 
   return [...headerSection, ...parameterMetrics].join("\n");
@@ -201,7 +219,7 @@ export function buildFubEventBody({ lead = {}, qualification, note } = {}) {
     type:     "Property Inquiry",
     person,
     note,
-    tags:     ["LeadPulse AI", lead.source ?? "unknown", qObj?.is_hot ? "hot" : "nurture"],
+    tags:     ["LeadPulse AI", lead.source ?? "unknown", !isUnknown(qObj?.is_hot) && qObj?.is_hot ? "hot" : "nurture"],
     property: lead.property_address ? { address: lead.property_address } : undefined,
   };
 }

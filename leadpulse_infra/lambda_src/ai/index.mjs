@@ -29,6 +29,7 @@ import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Twilio statusCallback + SID#<sid> lookup for delivery status (pure, tested)
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
+import { callModel, capHistory } from "./model_call.mjs";   // bounded model call: timeout + status-aware retries + history cap (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
 import { generateCandidateSlots, DURATIONS_MIN } from "./slots.mjs";   // local copy of calendar/availability/slots.mjs (per-dir zip; drift-guarded in tests)
 import {                                        // KAN-33 time negotiation (pure, tested)
@@ -94,7 +95,13 @@ function buildSystemPrompt(team, lead, schedulingSection = "") {
     `(4) current living situation, (5) motivation for moving. `,
     `When you have all 5 OR the lead is clearly not ready, output on a new line: `,
     `QUALIFICATION_COMPLETE: {"timeline":"...","price_range":"...","pre_approved":true/false,`,
-    `"living_situation":"...","motivation":"...","is_hot":true/false}. `,
+    `"living_situation":"...","motivation":"...","is_hot":true/false,"next_step":"..."}. `,
+    `next_step is one short sentence saying what the lead wants to happen next, or "unknown". `,
+    `If the lead explicitly asks to speak to someone, to see or tour the property, or to book a time `,
+    `(e.g. "call me", "can I see it", "when can I view", "book", "schedule"), output QUALIFICATION_COMPLETE `,
+    `immediately on that same turn even if you lack some of the 5 data points: write "unknown" for every `,
+    `field you do not know, set "is_hot":true, and put what they asked for in next_step (e.g. "wants a showing today"). `,
+    `Keep the whole QUALIFICATION_COMPLETE line on one single line. `,
     `Keep replies under 3 sentences. Sound warm and human.`,
     schedulingSection ? ` ${schedulingSection}` : "",
   ].join("");
@@ -140,7 +147,7 @@ async function invokeCrmTextLog(teamId, lead, leadId, entries) {
   }
 }
 
-// Quiet-hours-safe send (KAN-15). Outside the lead's 8am–9pm local window we send
+// Quiet-hours-safe send (KAN-15). Outside the lead's 8am–8pm local window we send
 // NO text — the message is stored in the outbox (SYS#OUTBOX) and the outbox_flush
 // sweep delivers it at ~08:05 local. Inside the window we send immediately.
 // Returns the send result ({ sid, ... } from Twilio, or the simulated stub) when
@@ -425,24 +432,18 @@ export const handler = async (event) => {
         ? process.env.ANTHROPIC_MODEL_COMPLEX
         : process.env.ANTHROPIC_MODEL_QUALIFY;
 
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {
-          "content-type":      "application/json",
-          "x-api-key":         secrets.anthropic.api_key,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 512,
-          system:     buildSystemPrompt(teamRes.Item, lead, buildSchedulingSection(slots, schedTz)),
-          messages:   history,
-        }),
+      // Bounded call: 30 s per attempt, 429/529/5xx/network/timeout retried
+      // twice (worst case ≈ 93 s, inside the 240 s Lambda timeout); any other
+      // failure still throws into the catch below → batchItemFailures.
+      // Only the newest 40 turns (inbound included) go to the model.
+      const { text: aiRaw } = await callModel({
+        apiKey:    secrets.anthropic.api_key,
+        model,
+        maxTokens: 512,
+        system:    buildSystemPrompt(teamRes.Item, lead, buildSchedulingSection(slots, schedTz)),
+        messages:  capHistory(history),
+        log:       (entry) => console.log(JSON.stringify({ ...entry, teamId, ts: Date.now() })),
       });
-
-      if (!resp.ok) throw new Error(`Anthropic API ${resp.status}`);
-      const data  = await resp.json();
-      const aiRaw = (data.content ?? []).map(b => b.type === "text" ? b.text : "").join("");
 
       // KAN-33: detect the slot-confirmation marker, then drop its line so the
       // internal contract can never reach the lead. Marker-free text passes
