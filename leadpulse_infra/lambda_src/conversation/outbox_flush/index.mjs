@@ -16,6 +16,7 @@ import { DynamoDBDocumentClient, QueryCommand, DeleteCommand, GetCommand, PutCom
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Twilio statusCallback + SID#<sid> lookup for delivery status (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -48,7 +49,7 @@ export const handler = async () => {
   const tw     = await getTwilio();
   const client = twilio(tw.apiKeySid, tw.apiKeySecret, { accountSid: tw.accountSid });
   const sendSms = makeSmsSender({
-    sendReal: (m) => client.messages.create(m),
+    sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
@@ -90,7 +91,13 @@ export const handler = async () => {
         continue;
       }
 
-      await sendSms({ team: await teamFor(it.team_id), teamId: it.team_id, body: it.body, from: it.twilio_number, to: it.phone, purpose: "lead" });
+      const sent = await sendSms({ team: await teamFor(it.team_id), teamId: it.team_id, body: it.body, from: it.twilio_number, to: it.phone, purpose: "lead" });
+      // SID#<sid> lookup for the delivery-status webhook (7-day TTL). The CONV row
+      // was written at defer time under a different timestamp, so the status is
+      // recorded on the lookup item itself. Best-effort, never blocks the flush.
+      const lookup = deliveryLookupItem({ sid: sent?.sid, simulated: sent?.simulated, teamId: it.team_id, phone: it.phone, nowMs: Date.now() });
+      if (lookup) await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: lookup }))
+        .catch((e) => console.log(JSON.stringify({ level: "WARN", event: "DELIVERY_LOOKUP_WRITE_FAIL", teamId: it.team_id, error: e.message, ts: Date.now() })));
       await ddb.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: it.PK, SK: it.SK } }));
       sent++;
       console.log(JSON.stringify({ level: "INFO", event: "AI_SMS_FLUSHED", teamId: it.team_id, ts: Date.now() }));

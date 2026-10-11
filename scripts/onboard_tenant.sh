@@ -8,14 +8,28 @@
 #   4. Creates broker Cognito account with permanent password
 #   5. Prints webhook URL + credentials summary
 #
-# Usage: ./onboard_tenant.sh
+# Usage: ./onboard_tenant.sh <dev|prod>
+#   The first argument selects the environment; resources are looked up under
+#   the leadpulse-<env> prefix (Terraform var.environment).
 # Requires: aws CLI configured, openssl, jq
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# ── Environment (required first argument) ────────────────────────────────────
+ENV="${1:-}"
+case "$ENV" in
+  dev|prod) ;;
+  *)
+    echo "Usage: $0 <dev|prod>" >&2
+    echo "  dev  → leadpulse-dev-* resources (dev.appointmentturn.com)" >&2
+    echo "  prod → leadpulse-prod-* resources (appointmentturn.com)" >&2
+    exit 2
+    ;;
+esac
+
 # ── Static config — edit these to match your deployment ──────────────────────
 REGION="us-east-1"
-PREFIX="leadpulse-dev"          # must match your Terraform var.environment
+PREFIX="leadpulse-${ENV}"       # must match your Terraform var.environment
 
 # ── Resolve AWS resource names from the prefix (no terraform needed) ──────────
 echo "→ Looking up AWS resources for prefix '${PREFIX}'..."
