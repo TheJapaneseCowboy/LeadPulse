@@ -4,7 +4,7 @@ import {
   buildAppointmentItem,
   SLOT_LOCK_CONDITION, slotLockKey, buildSlotLockItem,
   findReschedulableAppointments, buildCalendarEventBody,
-  buildAgentBookingSms, buildAgentBookingEmail,
+  buildAgentBookingSms, buildAgentBookingEmail, bookingAgentPhone, bookingAgentEmail,
 } from "../lambda_src/ai/appointment.mjs";
 import {
   buildGoogleEventsUrl, buildGoogleEventUrl, buildSlotTakenText, buildSchedulingSection, formatSlotLabel,
@@ -146,4 +146,52 @@ test("buildSlotTakenText: apologizes and re-offers up to two alternatives", () =
 test("buildSchedulingSection: instructs reschedule via SLOT_CONFIRMED for the new time", () => {
   const s = buildSchedulingSection([{ startMs: Date.UTC(2026, 6, 8, 15, 0), startISO: START, endISO: "2026-07-08T15:30:00.000Z" }], TZ);
   assert.match(s, /reschedule/i);
+});
+
+// ── AC3: which number/address gets the booking notification ─────────────────
+// Roster rows (dashboard/roster.mjs) store `phone_number`, not `phone`; the
+// old call site read `schedAgent.phone`, so every roster agent's booking SMS
+// silently fell through to the broker.
+const TEAM = { team_id: "t1", broker_phone: "+15550001111", broker_email: "broker@example.com" };
+
+test("bookingAgentPhone: roster phone_number wins over phone and broker_phone", () => {
+  assert.equal(bookingAgentPhone({ phone_number: "+15552223333", phone: "+15554445555" }, TEAM), "+15552223333");
+  assert.equal(bookingAgentPhone({ phone_number: "+15552223333" }, TEAM), "+15552223333");
+});
+
+test("bookingAgentPhone: only legacy phone present → that phone", () => {
+  assert.equal(bookingAgentPhone({ phone: "+15554445555" }, TEAM), "+15554445555");
+});
+
+test("bookingAgentPhone: neither on the agent → team broker_phone (incl. no agent at all)", () => {
+  assert.equal(bookingAgentPhone({ name: "No Phone" }, TEAM), "+15550001111");
+  assert.equal(bookingAgentPhone(null, TEAM), "+15550001111");
+  assert.equal(bookingAgentPhone(undefined, TEAM), "+15550001111");
+});
+
+test("bookingAgentPhone: empty-string roster fields (roster writes \"\" for unset) fall through", () => {
+  assert.equal(bookingAgentPhone({ phone_number: "", phone: "" }, TEAM), "+15550001111");
+  assert.equal(bookingAgentPhone({ phone_number: "   " }, TEAM), "+15550001111");
+  assert.equal(bookingAgentPhone({ phone_number: "", phone: "+15554445555" }, TEAM), "+15554445555");
+});
+
+test("bookingAgentPhone: all missing → null (notify path skips SMS, never throws)", () => {
+  assert.equal(bookingAgentPhone({}, {}), null);
+  assert.equal(bookingAgentPhone(null, null), null);
+  assert.equal(bookingAgentPhone(undefined, undefined), null);
+  assert.equal(bookingAgentPhone({ phone_number: "" }, { broker_phone: "" }), null);
+  assert.equal(bookingAgentPhone({ phone_number: 5552223333 }, {}), null, "non-string phone is not dialable");
+});
+
+test("bookingAgentPhone: trims surrounding whitespace", () => {
+  assert.equal(bookingAgentPhone({ phone_number: " +15552223333 " }, TEAM), "+15552223333");
+});
+
+test("bookingAgentEmail: roster email → broker_email → null, empty strings fall through", () => {
+  assert.equal(bookingAgentEmail({ email: "agent@example.com" }, TEAM), "agent@example.com");
+  assert.equal(bookingAgentEmail({ email: "" }, TEAM), "broker@example.com");
+  assert.equal(bookingAgentEmail(null, TEAM), "broker@example.com");
+  assert.equal(bookingAgentEmail({}, {}), null);
+  assert.equal(bookingAgentEmail(undefined, undefined), null);
+  assert.equal(bookingAgentEmail({ email: "" }, { broker_email: "" }), null);
 });

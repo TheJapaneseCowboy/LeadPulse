@@ -9,6 +9,10 @@ import {
   buildSoloRenotifySms,
 } from "../lambda_src/escalation/solo.mjs";
 import { SOLO_BROKER_AGENT_ID as ROUTING_MARKER } from "../lambda_src/routing/handoff.mjs";
+import { claimOutcome, GHOST_WINDOW_MS } from "../lambda_src/escalation/claim_outcome.mjs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
 const SOLO_META = {
   PK: "TEAM#t1", SK: "METADATA", team_id: "t1", plan: "solo",
@@ -84,4 +88,108 @@ test("buildSoloRenotifySms: falls back gracefully for missing lead fields", () =
   assert.ok(body.includes("A lead"));
   assert.ok(body.includes("a property"));
   assert.ok(body.includes("https://x/claim?token=t"));
+});
+
+// ── CLAIMED resolution: ghost-call penalty only where a call log can exist ───
+// `call_logged_at` is written solely by the dev simulator. A real tenant has no
+// call-logging source, so "no log" must not score −3 (it sank every real agent
+// below the 4.0 routing floor after one claim).
+const CLAIMED_AT = Date.UTC(2026, 9, 1, 12, 0, 0);
+const IN_WINDOW  = CLAIMED_AT + 3 * 60 * 1000;
+const LATE       = CLAIMED_AT + GHOST_WINDOW_MS + 1;
+
+test("GHOST_WINDOW_MS is the pre-existing five-minute window", () => {
+  assert.equal(GHOST_WINDOW_MS, 5 * 60 * 1000);
+});
+
+test("claimOutcome: call logged inside the window → +1 CLAIM_SUCCESS for any tenant", () => {
+  for (const simulated of [true, false, undefined]) {
+    const o = claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: IN_WINDOW, simulated });
+    assert.equal(o.event, "CLAIM_SUCCESS", `simulated=${simulated}`);
+    assert.equal(o.delta, 1);
+    assert.equal(o.level, "INFO");
+  }
+});
+
+test("claimOutcome: call logged exactly at the window edge still counts; one ms later does not", () => {
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: CLAIMED_AT + GHOST_WINDOW_MS, simulated: true }).delta, 1);
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: LATE, simulated: true }).delta, -3);
+});
+
+test("claimOutcome: simulated tenant, call logged late → −3 GHOST_SNATCH (unchanged)", () => {
+  const o = claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: LATE, simulated: true });
+  assert.deepEqual(o, { event: "GHOST_SNATCH", delta: -3, level: "WARN" });
+});
+
+test("claimOutcome: simulated tenant, no call log → −3 GHOST_SNATCH (unchanged)", () => {
+  for (const callLoggedAt of [undefined, null, 0, "", NaN]) {
+    const o = claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt, simulated: true });
+    assert.equal(o.event, "GHOST_SNATCH", `callLoggedAt=${String(callLoggedAt)}`);
+    assert.equal(o.delta, -3);
+  }
+});
+
+test("claimOutcome: real tenant, no call log → CLAIM_UNVERIFIED, delta 0 (score untouched)", () => {
+  for (const callLoggedAt of [undefined, null, 0]) {
+    const o = claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt, simulated: false });
+    assert.deepEqual(o, { event: "CLAIM_UNVERIFIED", delta: 0, level: "INFO" }, `callLoggedAt=${String(callLoggedAt)}`);
+  }
+});
+
+test("claimOutcome: real tenant, late call log → CLAIM_UNVERIFIED, never a penalty", () => {
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: LATE, simulated: false }).delta, 0);
+});
+
+test("claimOutcome: only a literal `true` counts as simulated (negative cases)", () => {
+  for (const simulated of [undefined, null, false, "true", 1, "yes"]) {
+    const o = claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: undefined, simulated });
+    assert.equal(o.event, "CLAIM_UNVERIFIED", `simulated=${String(simulated)}`);
+    assert.equal(o.delta, 0);
+  }
+});
+
+test("claimOutcome: missing claimedAt — real tenant unverified; simulated keeps the old ghost result", () => {
+  // Real: nothing to compare against → no penalty, no bonus.
+  assert.equal(claimOutcome({ claimedAt: undefined, callLoggedAt: IN_WINDOW, simulated: false }).delta, 0);
+  assert.equal(claimOutcome({ claimedAt: undefined, callLoggedAt: undefined, simulated: false }).delta, 0);
+  // Simulated: the old handler defaulted claimed_at to 0 → any real timestamp is "late".
+  assert.equal(claimOutcome({ claimedAt: undefined, callLoggedAt: IN_WINDOW, simulated: true }).delta, -3);
+  assert.equal(claimOutcome({ claimedAt: null, callLoggedAt: undefined, simulated: true }).delta, -3);
+});
+
+test("claimOutcome: undefined / empty input never throws and never writes", () => {
+  assert.equal(claimOutcome().delta, 0);
+  assert.equal(claimOutcome(undefined).event, "CLAIM_UNVERIFIED");
+  assert.equal(claimOutcome({}).event, "CLAIM_UNVERIFIED");
+  assert.equal(claimOutcome({ claimedAt: null, callLoggedAt: null, simulated: null }).delta, 0);
+});
+
+test("claimOutcome: numeric strings are accepted; garbage timestamps read as missing", () => {
+  assert.equal(claimOutcome({ claimedAt: String(CLAIMED_AT), callLoggedAt: String(IN_WINDOW), simulated: false }).delta, 1);
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: "soon", simulated: false }).delta, 0);
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: "soon", simulated: true }).delta, -3);
+  assert.equal(claimOutcome({ claimedAt: CLAIMED_AT, callLoggedAt: -5, simulated: true }).delta, -3);
+});
+
+test("claimOutcome: delta is always one of {+1, −3, 0} and each event maps to one delta", () => {
+  const seen = new Map();
+  for (const simulated of [true, false])
+    for (const callLoggedAt of [undefined, IN_WINDOW, LATE])
+      for (const claimedAt of [undefined, CLAIMED_AT]) {
+        const o = claimOutcome({ claimedAt, callLoggedAt, simulated });
+        assert.ok([1, -3, 0].includes(o.delta));
+        if (seen.has(o.event)) assert.equal(seen.get(o.event), o.delta, o.event);
+        seen.set(o.event, o.delta);
+      }
+  assert.deepEqual([...seen.entries()].sort(), [["CLAIM_SUCCESS", 1], ["CLAIM_UNVERIFIED", 0], ["GHOST_SNATCH", -3]]);
+});
+
+// ── wiring contract: the handler uses the pure decision and only writes LPP on a non-zero delta ──
+test("escalation/index.mjs: CLAIMED branch reads METADATA.simulated and gates the LPP write on delta", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(join(here, "../lambda_src/escalation/index.mjs"), "utf8");
+  assert.ok(src.includes('from "./claim_outcome.mjs"'), "claim_outcome not imported");
+  assert.ok(src.includes("simulated:    isSimulatedTeam(teamRes.Item)"), "simulated flag not read from METADATA");
+  assert.ok(src.includes("if (outcome.delta !== 0) await writeLPPEvent(teamId, agentId, outcome.delta, outcome.event, leadId);"), "LPP write not gated on delta");
+  assert.equal(src.includes('"GHOST_SNATCH", leadId'), false, "inline GHOST_SNATCH write still present");
 });
