@@ -17,7 +17,13 @@ async function resendKey() {
 const DASHBOARD_URL = 'https://app.appointmentturn.com/dashboard/integrations/fub';
 
 export const handler = async (event) => {
-  const { team_id, user_email, user_name } = event;
+  const { team_id, user_email, user_name } = event || {};
+  if (!team_id || !user_email) {
+    // Bad input is permanent: answer 400 instead of letting buildMailPayload
+    // throw, so an async invoke is not retried and the cold-start sweep passes.
+    console.error('[FUB Setup] Missing team_id or user_email', { team_id, has_email: !!user_email });
+    return { statusCode: 400, body: JSON.stringify({ error: 'team_id and user_email are required' }) };
+  }
 
   console.log(`[FUB Setup] team_id=${team_id}, email=${user_email}`);
 

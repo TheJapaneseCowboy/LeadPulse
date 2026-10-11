@@ -102,8 +102,10 @@ async function startHandler(event) {
 async function emailHandler(event) {
   const { team_id, user_email, user_name } = event || {};
   if (!team_id || !user_email) {
+    // Bad input is permanent: answer 400 instead of throwing so an async
+    // (Event) invoke is not retried and the cold-start sweep sees a clean exit.
     console.error("[FUB OAuth Init] Missing team_id or user_email", { team_id, has_email: !!user_email });
-    throw new Error("team_id and user_email are required");
+    return { statusCode: 400, body: JSON.stringify({ error: "team_id and user_email are required" }) };
   }
 
   console.log(`[FUB OAuth Init] team_id=${team_id} email=${user_email}`);
