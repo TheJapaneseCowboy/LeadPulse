@@ -230,7 +230,32 @@ function doQuery(input) {
   return { Items: items.map(clone), Count: items.length };
 }
 
-export class DynamoDBClient { constructor() {} }
+/** Low-level client (fub_oauth_init writes STATE# with PutItemCommand): the
+ *  Item arrives as an AttributeValue map ({S}/{N}/{BOOL}/{NULL}/{L}/{M}); we
+ *  unmarshal it into the same per-table store the document client uses. */
+export class PutItemCommand extends Cmd {}
+function unmarshalAv(av) {
+  if (av == null || typeof av !== "object") return av;
+  if ("S" in av) return av.S;
+  if ("N" in av) return Number(av.N);
+  if ("BOOL" in av) return av.BOOL;
+  if ("NULL" in av) return null;
+  if ("L" in av) return av.L.map(unmarshalAv);
+  if ("M" in av) return Object.fromEntries(Object.entries(av.M).map(([k2, v]) => [k2, unmarshalAv(v)]));
+  if ("SS" in av) return new Set(av.SS);
+  return av;
+}
+export class DynamoDBClient {
+  constructor() {}
+  async send(cmd) {
+    maybeFail(cmd);
+    if (cmd instanceof PutItemCommand) {
+      const input = { ...cmd.input, Item: Object.fromEntries(Object.entries(cmd.input.Item).map(([k2, v]) => [k2, unmarshalAv(v)])) };
+      return doPut(input);
+    }
+    throw new Error(`fake ddb (low-level client): unsupported command ${cmd.constructor.name}`);
+  }
+}
 export class DynamoDBDocumentClient {
   static from() { return new DynamoDBDocumentClient(); }
   async send(cmd) {

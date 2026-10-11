@@ -1,0 +1,255 @@
+Release evidence — env=prod — captured 2026-10-11 ~18:40Z (read-only, from the AWS account)
+Repo: main @ 132963d (PR #42 merged). Account id, SNS ARNs and e-mail endpoints redacted.
+Source: tooling_test_scripts/release_evidence.sh prod 132963d (with the list-pipeline-executions
+flag fixed from --name to --pipeline-name; the committed script on main 132963d errors at step 1b).
+
+=====================================================================
+A. release_evidence.sh output
+=====================================================================
+== release evidence: env=prod region=us-east-1 at 2026-10-11T18:42:33Z
+== expected commit: 132963d
+
+-- 1. pipeline stages (latest execution per stage, with source revision)
+Source        Succeeded   3969c050-44dc-4d7a-a9e8-286bdd41283d
+Validate      Failed      3969c050-44dc-4d7a-a9e8-286bdd41283d
+Deploy-Dev    Succeeded   429d553e-277e-409a-92ab-a1b5b96cebe2
+Gate-Dev      Succeeded   429d553e-277e-409a-92ab-a1b5b96cebe2
+Plan-Prod     Succeeded   429d553e-277e-409a-92ab-a1b5b96cebe2
+Approve-Prod  InProgress  afe8e5d0-1fbb-4557-8a54-b333097c9d5c
+Apply-Prod    Succeeded   f8f7466a-984c-4915-bb36-0a9dda9b8cdb
+Gate-Prod     Succeeded   f8f7466a-984c-4915-bb36-0a9dda9b8cdb
+-- 1b. last 5 pipeline executions (id, status, started, commit)
+3969c050-44dc-4d7a-a9e8-286bdd41283d  Failed      2026-10-11T13:37:08.483000-05:00  132963d5f4f89cf39ac185a20dae21640618131c
+429d553e-277e-409a-92ab-a1b5b96cebe2  InProgress  2026-10-11T11:17:39.725000-05:00  4dc082a2ba3ab<acct>5499eb559cf5ad5
+a84836e4-8f6a-4bdf-a3fc-37ee70cb14d5  Failed      2026-10-11T11:14:36.976000-05:00  bf5808b8f00faa848d06136c46f501e91db7205b
+1194c176-7068-4698-888e-1de400a5bfa5  Superseded  2026-10-11T11:13:25.657000-05:00  4ac93ade004d9f54c2bd5e20960cced8c5ccc40e
+3d9afd0f-eae6-4115-a710-0e4ea662a981  Superseded  2026-10-11T11:13:00.326000-05:00  5cbadb9e4c1dc64b8e9199a5f88648d7aea7839e
+-- execution for 132963d: none
+
+-- 2. Lambda deployment times and code hashes (leadpulse-prod-*)
+ai               2026-10-05T16:03:50.000+0000  54NAWV+sixCk  env:
+ingest           2026-09-28T14:38:09.000+0000  DfUypG9w6O8S  env:
+routing          2026-10-05T16:03:38.000+0000  E5CdHFXVLcvQ  env:
+escalation       2026-10-05T16:03:56.000+0000  uYQmP5XQJPPj  env:
+dashboard        2026-10-06T20:18:13.000+0000  osikTL5RdRV5  env:
+stripe_webhook   2026-09-28T14:38:16.000+0000  FOnjpGaNqNJz  env:
+fub_lead_worker  2026-10-05T16:04:23.000+0000  v4TPjrZefdAY  env:
+outbox_flush     2026-10-05T16:03:31.000+0000  RlJqJLRWEUaV  env:
+
+-- 3. API routes of interest (authorization must be NONE on the three public ones)
+api id: xo344f8333
+POST /v1/webhook/fub/{teamId}  NONE
+POST /v1/webhook/stripe        NONE
+POST /v1/leads/claim           CUSTOM
+
+-- 4. delivery-failure alarm and who is notified
+topic: arn:aws:sns:us-east-1:<acct>:leadpulse-prod-alerts
+email	leadpulse-prod-alerts:869e24b5-9856-4334-8758-eb5deee11e93
+email	leadpulse-prod-alerts:55374ceb-2fd6-468c-a7bb-ef3838c47aed
+(a 'PendingConfirmation' ARN means the e-mail confirmation link was not clicked yet)
+
+-- 5. delivery-status callbacks recorded in the last 7 days (ingest log)
+SMS_DELIVERY_STATUS: 0
+SMS_DELIVERY_FAILED: 0
+SMS_DELIVERY_STATUS_STALE: 0
+TWILIO_SIG_FAIL: 0
+
+-- 6. Twilio secret: which KEYS exist (values never printed)
+accountSid, apiKeySecret, apiKeySid, authToken, messaging_service_sid
+needed for registration: primary_profile_sid ; needed for checkout attach: messaging_service_sid
+
+-- 7. SQS: lead queue + DLQ depth
+lead-queue	visible=0	in-flight=0
+lead-dlq	visible=0	in-flight=0
+
+== done (read-only)
+
+=====================================================================
+B. Pipeline leadpulse-cicd-pipeline: stage -> execution -> commit
+=====================================================================
+stage         stage-state  execution  commit (source revision)                   execution-state
+Source        Succeeded    3969c050   132963d5  Merge PR #42 (main head)         Failed
+Validate      Failed       3969c050   132963d5  Merge PR #42 (main head)         Failed
+Deploy-Dev    Succeeded    429d553e   4dc082a2  Merge PR #33                     InProgress
+Gate-Dev      Succeeded    429d553e   4dc082a2  Merge PR #33                     InProgress
+Plan-Prod     Succeeded    429d553e   4dc082a2  Merge PR #33                     InProgress
+Approve-Prod  InProgress   afe8e5d0   055e33e6  Merge PR #31 (2026-10-09)        InProgress (waiting on manual approval)
+Apply-Prod    Succeeded    f8f7466a   b9eb80de  Merge PR #25 (2026-10-06)        Succeeded (applied 2026-10-09 09:19 CDT)
+Gate-Prod     Succeeded    f8f7466a   b9eb80de  Merge PR #25                     Succeeded (ProdSmoke 2026-10-09 09:20 CDT)
+
+Last 5 executions (id, status, started CDT, commit):
+  3969c050  Failed      2026-10-11 13:37  132963d5  (Validate: node --test, 27 failures)
+  429d553e  InProgress  2026-10-11 11:17  4dc082a2  (dev deployed; Plan-Prod done; awaiting Approve-Prod)
+  a84836e4  Failed      2026-10-11 11:14  bf5808b8
+  1194c176  Superseded  2026-10-11 11:13  4ac93ade
+  3d9afd0f  Superseded  2026-10-11 11:13  5cbadb9e
+Execution for 132963d: Failed at Validate. No execution has deployed 132963d to dev or prod.
+Prod is 42 commits behind main (b9eb80de..132963d), including PRs #31-#42.
+
+Validate failure (build leadpulse-cicd-validate:e8b9cd2d, commit 132963d):
+  tests 942 / pass 915 / fail 27. All 27 fail with the same error:
+    TypeError [ERR_INVALID_ARG_TYPE]: The "timers" argument must be an instance of Array. Received an instance of Object
+    at MockTimers.enable — mock.timers.enable({ apis: [...] , now })
+  Files: leadpulse_infra/tests/ai_handler_isolation.test.mjs (tests 67-80, 14 cases)
+         leadpulse_infra/tests/pilot_path.test.mjs            (tests 742-754, 13 cases)
+  CodeBuild image aws/codebuild/standard:7.0 runs `node --version` = v18.20.8.
+  The Lambda runtime is nodejs20.x; the object form of mock.timers.enable needs Node >= 20.
+  Locally on Node 25.9.0 both files pass: pilot_path 15/15, ai_handler_isolation 14/14.
+  => CI failure is a Node-18-in-CodeBuild mismatch, not a product regression.
+
+=====================================================================
+C. Lambda deployments (LastModified UTC, CodeSha256, runtime)
+=====================================================================
+function         LastModified                  CodeSha256                                    runtime
+ai               2026-10-05T16:03:50.000+0000  54NAWV+sixCkO6NmijbpTl9/MjS9Pqoe+hwS3xucbWk=  nodejs20.x
+ingest           2026-09-28T14:38:09.000+0000  DfUypG9w6O8SQDX4hM1VBZ1Ap5HMDiEcwh4wE6A0nUs=  nodejs20.x
+routing          2026-10-05T16:03:38.000+0000  E5CdHFXVLcvQ3cBOkghuWBow6JXoAKWgphyzFaO1m2I=  nodejs20.x
+escalation       2026-10-05T16:03:56.000+0000  uYQmP5XQJPPjPmTJ48TT07huYHI0v03lPjxjDdARVkw=  nodejs20.x
+dashboard        2026-10-06T20:18:13.000+0000  osikTL5RdRV5G4Ok3YG8gbd7tsxsg0BuScUAQILRm9w=  nodejs20.x
+stripe_webhook   2026-09-28T14:38:16.000+0000  FOnjpGaNqNJz6AT/iTfriyT4jClX7Lz1BWt0KhDdY7U=  nodejs20.x
+fub_lead_worker  2026-10-05T16:04:23.000+0000  v4TPjrZefdAYKkqRTERYt+H/E/aZI8+kJtWAVLXiAcc=  nodejs20.x
+outbox_flush     2026-10-05T16:03:31.000+0000  RlJqJLRWEUaVznGHSdWJY4vugROYBZ14i+GRcRw/fUs=  nodejs20.x
+authorizer       2026-08-12T03:06:58.000+0000  a71X8WF702AHuzHHzaw1oDZ9IiV4cB1p+CqUXj3RO5A=  nodejs20.x
+checkout         2026-09-29T16:25:58.000+0000  pgB5qF3VOwZm2Q3DU9RTELfuPev+QjvQ+aifm+lQZ4s=  nodejs20.x
+
+=====================================================================
+D. API routes and authorizers
+=====================================================================
+prod API (xo344f8333), authorizer yjkpfq = leadpulse-prod-jwt-authorizer (REQUEST, payload 2.0, ttl 0, fn leadpulse-prod-authorizer)
+  POST /v1/webhook/twilio/status   ABSENT  (delivery-status route not deployed to prod)
+  POST /v1/leads/claim             CUSTOM  (JWT authorizer)
+  POST /v1/leads/claim/token       ABSENT  (one-tap token claim not deployed to prod)
+  POST /v1/webhook/stripe          NONE
+  POST /v1/webhook/fub/{teamId}    NONE
+  GET/POST /v1/team/registration   ABSENT
+  40 routes total; every non-webhook/non-session route is CUSTOM on yjkpfq.
+
+=====================================================================
+E. Delivery alarm and SNS subscribers
+=====================================================================
+leadpulse-prod-sms-delivery-failed: DOES NOT EXIST in prod (describe-alarms returns nothing; Plan-Prod shows it "will be created").
+leadpulse-prod-alerts topic: 2 e-mail subscriptions, both confirmed (not PendingConfirmation):
+  email  m***@gmail.com            confirmed
+  email  s***@appointmentturn.com  confirmed
+All 38 existing leadpulse-prod-* alarms are in state OK with 1 action each.
+
+=====================================================================
+F. Queue depths (visible / in-flight / delayed) — all leadpulse-prod-*
+=====================================================================
+leadpulse-prod-archiver-dlq         0  0  0
+leadpulse-prod-billing-cleanup      0  0  0
+leadpulse-prod-billing-cleanup-dlq  0  0  0
+leadpulse-prod-escalation-dlq       0  0  0
+leadpulse-prod-escalation-queue     0  0  0
+leadpulse-prod-fub-events-dlq       0  0  0
+leadpulse-prod-fub-events-queue     0  0  0
+leadpulse-prod-lead-dlq             0  0  0
+leadpulse-prod-lead-queue           0  0  0
+
+=====================================================================
+G. Twilio secret key names (values never read into this file)
+=====================================================================
+leadpulse/twilio/main: accountSid, apiKeySecret, apiKeySid, authToken, messaging_service_sid
+missing: primary_profile_sid (needed for A2P registration), platform_number (present in dev)
+
+=====================================================================
+H. Terraform plan for prod (plan only; nothing applied)
+=====================================================================
+Authoritative plan = pipeline stage Plan-Prod, build leadpulse-cicd-plan_prod:8d4bd5d5,
+run 2026-10-11 11:21 CDT at commit 4dc082a2 (PR #33), Terraform v1.10.5, SUCCEEDED:
+  Plan: 36 to add, 29 to change, 27 to destroy.
+  adds   : route POST /v1/webhook/twilio/status; route POST /v1/leads/claim/token;
+           routes GET+POST /v1/team/registration; eventbridge rule+target+lambda permission
+           registration_poll (rate 15 min); log metric filter + alarm sms_delivery_failed;
+           27x null_resource.install_dependencies (replace = destroy+create, per Lambda; not a cloud resource)
+  changes: 27x aws_lambda_function.fn[*] updated in-place (new code for every Lambda);
+           aws_iam_role_policy.dashboard in-place; aws_cognito_identity_provider.google in-place
+  destroy: only the 27 null_resource replacements above; no cloud resource is destroyed
+  plan_gate verdict: {"green":true,"verdict":"escalate","reasons":["in-place update of stateful
+           aws_cognito_identity_provider.google — review"]}  -> routed to a human (Approve-Prod).
+  NOTE: this plan predates 132963d (it is for 4dc082a2); 132963d adds tests + the evidence script only
+        (commits 587105d, 281d00c touch lambda handlers/tests, so Lambda hashes would differ again).
+
+Local plan from this machine (terraform plan -lock=false -var-file=prod.tfvars, isolated TF_DATA_DIR,
+backend env/prod/terraform.tfstate, Terraform v1.15.5, at 132963d) was PARTIAL:
+  it planned 2 creates (registration_poll rule, sms_delivery_failed alarm) and then aborted with 28x
+  AccessDenied iam:GetRole on leadpulse-prod-* roles for the local IAM user. Treat the CodeBuild plan
+  above as the plan of record; the local user lacks iam:GetRole on prod roles.
+
+=====================================================================
+I. POST-RELEASE ADDENDUM — captured 2026-10-11T19:36:03Z after PR #43 merge (main 137eb0f) shipped
+=====================================================================
+Pipeline execution 2549a5ac (commit 137eb0f): Source, Validate, Deploy-Dev, Gate-Dev, Plan-Prod,
+Approve-Prod, Apply-Prod, Gate-Prod all Succeeded. The stale PR #31 approval (afe8e5d0) was rejected
+by the owner first; execution 429d553e (PR #33) was superseded.
+  Validate  build a7d31fff: node v20.20.2; tests 942 / pass 942 / fail 0 (buildspec now pins nodejs 20)
+  Deploy-Dev build 3d4557bc: Apply complete! Resources: 30 added, 3 changed, 27 destroyed
+  Plan-Prod  build baaf06cc: Plan: 40 to add, 29 to change, 27 to destroy; plan_gate verdict escalate
+             (budgets x3 + sns subscription unknown-type fail-closed; cognito google IdP in-place)
+  Apply-Prod build e37566d8 (14:27:53-14:31:06 CDT): Apply complete! Resources: 40 added, 14 changed, 27 destroyed
+  Gate-Prod  build c296373a: prod_smoke green=true failures=[]; sweep_prod green=false (non-blocking),
+             2/17 functions throw on an empty invoke (fub_api_setup, fub_oauth_init) — identical to the
+             previous release b9eb80de and to today's dev sweep, so pre-existing, not a regression.
+Prod tenant rows at approval time: 1 (subscription_status=canceled, no twilio_number, no messaging_service_sid).
+
+-- release_evidence.sh prod 137eb0f, after the release:
+== release evidence: env=prod region=us-east-1 at 2026-10-11T19:35:14Z
+== expected commit: 137eb0f
+
+-- 1. pipeline stages (latest execution per stage, with source revision)
+Source        Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Validate      Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Deploy-Dev    Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Gate-Dev      Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Plan-Prod     Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Approve-Prod  Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Apply-Prod    Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+Gate-Prod     Succeeded  2549a5ac-1daa-4179-99ff-122cfb91c4d8
+-- 1b. last 5 pipeline executions (id, status, started, commit)
+2549a5ac-1daa-4179-99ff-122cfb91c4d8  Succeeded   2026-10-11T13:57:51.476000-05:00  137eb0f39c92450fb855b7d22d4ea5c713c38647
+3969c050-44dc-4d7a-a9e8-286bdd41283d  Failed      2026-10-11T13:37:08.483000-05:00  132963d5f4f89cf39ac185a20dae21640618131c
+429d553e-277e-409a-92ab-a1b5b96cebe2  Superseded  2026-10-11T11:17:39.725000-05:00  4dc082a2ba3ab<acct>5499eb559cf5ad5
+a84836e4-8f6a-4bdf-a3fc-37ee70cb14d5  Failed      2026-10-11T11:14:36.976000-05:00  bf5808b8f00faa848d06136c46f501e91db7205b
+1194c176-7068-4698-888e-1de400a5bfa5  Superseded  2026-10-11T11:13:25.657000-05:00  4ac93ade004d9f54c2bd5e20960cced8c5ccc40e
+-- execution for 137eb0f: none
+
+-- 2. Lambda deployment times and code hashes (leadpulse-prod-*)
+ai               2026-10-11T19:30:20.000+0000  7+Cc5bQ4OuTi  env:
+ingest           2026-10-11T19:30:40.000+0000  Gqou9Jbo6Vi2  env:
+routing          2026-10-11T19:29:47.000+0000  JeSC1do9n5b6  env:
+escalation       2026-10-11T19:29:35.000+0000  WCoryMS03fhr  env:
+dashboard        2026-10-11T19:30:27.000+0000  jy1ZR5Br+DoX  env:
+stripe_webhook   2026-10-11T19:30:13.000+0000  e+lVDZF5ErXR  env:
+fub_lead_worker  2026-10-11T19:29:41.000+0000  xhsj6Deu5RhA  env:
+outbox_flush     2026-10-11T19:30:34.000+0000  zIUTHYnULd7H  env:
+
+-- 3. API routes of interest (authorization must be NONE on the three public ones)
+api id: xo344f8333
+POST /v1/webhook/fub/{teamId}   NONE
+POST /v1/webhook/stripe         NONE
+POST /v1/leads/claim/token      NONE
+POST /v1/webhook/twilio/status  NONE
+POST /v1/leads/claim            CUSTOM
+
+-- 4. delivery-failure alarm and who is notified
+state=OK	actions=1	updated=2026-10-11T14:30:07.424000-05:00
+topic: arn:aws:sns:us-east-1:<acct>:leadpulse-prod-alerts
+email	leadpulse-prod-alerts:869e24b5-9856-4334-8758-eb5deee11e93
+email	leadpulse-prod-alerts:55374ceb-2fd6-468c-a7bb-ef3838c47aed
+(a 'PendingConfirmation' ARN means the e-mail confirmation link was not clicked yet)
+
+-- 5. delivery-status callbacks recorded in the last 7 days (ingest log)
+SMS_DELIVERY_STATUS: 0
+SMS_DELIVERY_FAILED: 0
+SMS_DELIVERY_STATUS_STALE: 0
+TWILIO_SIG_FAIL: 0
+
+-- 6. Twilio secret: which KEYS exist (values never printed)
+accountSid, apiKeySecret, apiKeySid, authToken, messaging_service_sid
+needed for registration: primary_profile_sid ; needed for checkout attach: messaging_service_sid
+
+-- 7. SQS: lead queue + DLQ depth
+lead-queue	visible=0	in-flight=0
+lead-dlq	visible=0	in-flight=0
+
+== done (read-only)
