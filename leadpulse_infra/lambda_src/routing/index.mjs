@@ -33,6 +33,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
 import { makeSmsSender } from "./sms_provider.mjs";        // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
 import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
@@ -273,7 +274,7 @@ function smsSenderFor(secrets) {
     { accountSid: secrets.twilio.accountSid },
   );
   return makeSmsSender({
-    sendReal: (m) => client.messages.create(m),
+    sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
