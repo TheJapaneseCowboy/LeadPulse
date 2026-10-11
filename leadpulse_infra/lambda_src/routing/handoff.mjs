@@ -110,9 +110,21 @@ export function selectHandoff({ agents, teamMeta, pointer, pinnedAgentId = null 
   return { mode: "UNROUTABLE", reason: "EMPTY_ROSTER_NO_BROKER_CONTACT" };
 }
 
-/** Claim/steal URL builder — byte-identical to the historical inline strings. */
-export function claimUrlFor(token, { steal = false } = {}) {
-  return `https://app.appointmentturn.com/claim?token=${encodeURIComponent(token)}${steal ? "&steal=1" : ""}`;
+// The one-tap claim page (code/dashboard/claim.html) is synced to the app bucket
+// under the /dashboard/ prefix (tooling_test_scripts/deploy_frontend.sh), so the
+// SMS link must carry the full static path. Escalation keeps its own copy of
+// this helper (escalation/solo.mjs — each zip holds only its own dir);
+// tests/escalation_solo.test.mjs asserts the two stay byte-identical.
+export const CLAIM_PAGE_PATH = "/dashboard/claim.html";
+
+/**
+ * Claim/steal URL builder. The base follows the environment: APP_BASE_URL is
+ * set in the Lambda env for non-prod only (lambda.tf), so prod defaults to
+ * the prod host — product code is identical in every environment.
+ */
+export function claimUrlFor(token, { steal = false, baseUrl = process.env.APP_BASE_URL ?? "https://app.appointmentturn.com" } = {}) {
+  const base = String(baseUrl).replace(/\/+$/, "");
+  return `${base}${CLAIM_PAGE_PATH}?token=${encodeURIComponent(token)}${steal ? "&steal=1" : ""}`;
 }
 
 // ── Qualification payload (explicit-request handoff) ────────────────────────

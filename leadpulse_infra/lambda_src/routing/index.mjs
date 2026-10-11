@@ -33,6 +33,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                               // FIX 1 — import Twilio
 import { makeSmsSender } from "./sms_provider.mjs";        // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
 import { selectHandoff, buildClaimSms, claimUrlFor, nextStepFrom, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
@@ -278,7 +279,7 @@ function smsSenderFor(secrets) {
     { accountSid: secrets.twilio.accountSid },
   );
   return makeSmsSender({
-    sendReal: (m) => client.messages.create(m),
+    sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
@@ -294,7 +295,7 @@ async function blastAllAgents(agents, teamId, lead, team, leadId) {
     { lead_id: leadId, team_id: teamId, agent_id: agentId, exp: Math.floor(Date.now() / 1000) + 180 },
     secrets.jwt.private_key,
   );
-  const stealUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(stealToken)}&steal=1`;
+  const stealUrl = claimUrlFor(stealToken, { steal: true });
 
   // Concurrent send (Promise.all) — fire all SMS simultaneously instead of
   // awaiting each in series. Per-promise .catch isolates failures so one

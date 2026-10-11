@@ -99,6 +99,38 @@ resource "aws_cloudwatch_metric_alarm" "security_event" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
+# ── SMS_DELIVERY_FAILED log filter — carrier did not deliver a text ───────────
+# The ingest Lambda's delivery-status webhook (POST /v1/webhook/twilio/status)
+# logs event=SMS_DELIVERY_FAILED for every failed/undelivered Twilio callback
+# (e.g. 30034 carrier filtering). Any failure in 5 minutes alerts.
+resource "aws_cloudwatch_log_metric_filter" "sms_delivery_failed" {
+  name           = "${local.prefix}-sms-delivery-failed"
+  pattern        = "{ $.event = \"SMS_DELIVERY_FAILED\" }"
+  log_group_name = "/aws/lambda/${local.prefix}-ingest"
+  depends_on     = [aws_cloudwatch_log_group.fn]
+
+  metric_transformation {
+    name          = "SmsDeliveryFailedCount"
+    namespace     = "${local.prefix}/Messaging"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "sms_delivery_failed" {
+  alarm_name          = "${local.prefix}-sms-delivery-failed"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "SmsDeliveryFailedCount"
+  namespace           = "${local.prefix}/Messaging"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 1
+  alarm_description   = "A Twilio text was not delivered (failed/undelivered status callback). Check the ingest log for SMS_DELIVERY_FAILED (sid, errorCode)."
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
 # ── TenantViolationError filter ────────────────────────────────────────────────
 # Security Spec §12 Incident Response: CloudWatch alarm on TenantViolationError.
 resource "aws_cloudwatch_log_metric_filter" "tenant_violation" {
