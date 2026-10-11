@@ -130,6 +130,15 @@ resource "aws_apigatewayv2_route" "ingest_twilio" {
   target    = "integrations/${aws_apigatewayv2_integration.ingest.id}"
 }
 
+# Twilio per-message delivery-status callback (statusCallback on every real
+# send). Public route; Twilio signature is validated in-handler. Same ingest
+# integration + invoke permission (apigw_invoke covers every route).
+resource "aws_apigatewayv2_route" "ingest_twilio_status" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/webhook/twilio/status"
+  target    = "integrations/${aws_apigatewayv2_integration.ingest.id}"
+}
+
 # KAN-59/60/61: Twilio voice webhook → missed-call text-back. Public route;
 # Twilio signature is validated in-handler (same pattern as the SMS webhook).
 resource "aws_apigatewayv2_integration" "missed_call" {
@@ -228,6 +237,19 @@ resource "aws_apigatewayv2_route" "dashboard" {
   target             = "integrations/${aws_apigatewayv2_integration.dashboard.id}"
   authorization_type = "CUSTOM"
   authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+}
+
+# ── One-tap claim from the SMS link (public, POST only) ──────────────────────
+# Roster agents have no Cognito session, so the signed 180 s claim token in the
+# link is the credential; the dashboard Lambda verifies it in-handler
+# (lambda_src/dashboard/claim.mjs) and the page is code/dashboard/claim.html.
+# Same integration as the dashboard routes → aws_lambda_permission.apigw_invoke
+# ["dashboard"] already covers it (source_arn is /*/*). A GET never claims.
+resource "aws_apigatewayv2_route" "leads_claim_token" {
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "POST /v1/leads/claim/token"
+  target             = "integrations/${aws_apigatewayv2_integration.dashboard.id}"
+  authorization_type = "NONE"
 }
 
 # ── Lambda Permissions (Allows API Gateway to invoke functions) ──────────────

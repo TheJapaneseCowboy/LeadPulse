@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   SOLO_BROKER_AGENT_ID,
   eligibleAgents,
   toE164,
   brokerAsImplicitAgent,
   selectHandoff,
+  CLAIM_PAGE_PATH,
   claimUrlFor,
   buildClaimSms,
   DISPATCH_GUARD_CONDITION, dispatchGuardParams, dispatchGuardReleaseParams,
@@ -128,12 +130,62 @@ test("selectHandoff: empty roster + no broker contact → UNROUTABLE (fail loud)
 });
 
 // ── claim URL + SMS body (AC 3: lead details + takeover/claim path) ─────────
-test("claimUrlFor: encodes the token; steal flag appends &steal=1", () => {
-  assert.equal(claimUrlFor("a b+c"), "https://app.appointmentturn.com/claim?token=a%20b%2Bc");
-  assert.equal(
-    claimUrlFor("tok", { steal: true }),
-    "https://app.appointmentturn.com/claim?token=tok&steal=1",
-  );
+// The link opens the one-tap claim page (code/dashboard/claim.html), served
+// under the /dashboard/ prefix; the host follows APP_BASE_URL (non-prod only).
+function withAppBase(value, fn) {
+  const prev = process.env.APP_BASE_URL;
+  if (value === undefined) delete process.env.APP_BASE_URL; else process.env.APP_BASE_URL = value;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.APP_BASE_URL; else process.env.APP_BASE_URL = prev;
+  }
+}
+
+test("claimUrlFor: without APP_BASE_URL (prod) the link is on the prod app host, under /dashboard/claim.html", () => {
+  withAppBase(undefined, () => {
+    assert.equal(CLAIM_PAGE_PATH, "/dashboard/claim.html");
+    assert.equal(claimUrlFor("tok"), "https://app.appointmentturn.com/dashboard/claim.html?token=tok");
+  });
+});
+
+test("claimUrlFor: with APP_BASE_URL (dev) the link follows the environment", () => {
+  withAppBase("https://app.dev.appointmentturn.com", () => {
+    assert.equal(claimUrlFor("tok"), "https://app.dev.appointmentturn.com/dashboard/claim.html?token=tok");
+  });
+  withAppBase("https://app.dev.appointmentturn.com/", () => {
+    assert.equal(claimUrlFor("tok"), "https://app.dev.appointmentturn.com/dashboard/claim.html?token=tok", "trailing slash does not double up");
+  });
+  withAppBase("", () => {
+    // Empty env is NOT "unset": `??` only defaults on null/undefined. Terraform
+    // never sets it empty; the test pins the contract so a change is deliberate.
+    assert.equal(claimUrlFor("tok"), "/dashboard/claim.html?token=tok");
+  });
+});
+
+test("claimUrlFor: explicit baseUrl wins over the env; steal flag appends &steal=1", () => {
+  withAppBase("https://app.dev.appointmentturn.com", () => {
+    assert.equal(claimUrlFor("tok", { baseUrl: "https://x" }), "https://x/dashboard/claim.html?token=tok");
+    assert.equal(claimUrlFor("tok", { steal: true }), "https://app.dev.appointmentturn.com/dashboard/claim.html?token=tok&steal=1");
+    assert.equal(claimUrlFor("tok", { steal: false }), "https://app.dev.appointmentturn.com/dashboard/claim.html?token=tok");
+  });
+});
+
+test("claimUrlFor: the token is URL-encoded (JWT base64url is safe; anything else is escaped)", () => {
+  withAppBase(undefined, () => {
+    assert.equal(claimUrlFor("a b+c&d=e"), "https://app.appointmentturn.com/dashboard/claim.html?token=a%20b%2Bc%26d%3De");
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJsZWFkX2lkIjoiTEVBRCMrMSJ9.abc-_123";
+    assert.equal(claimUrlFor(jwt), `https://app.appointmentturn.com/dashboard/claim.html?token=${jwt}`);
+    const u = new URL(claimUrlFor(jwt, { steal: true }));
+    assert.equal(u.searchParams.get("token"), jwt);
+    assert.equal(u.searchParams.get("steal"), "1");
+    assert.equal(u.pathname, CLAIM_PAGE_PATH);
+  });
+});
+
+test("claimUrlFor: no caller keeps a hardcoded claim URL (routing index uses the helper)", () => {
+  const routing = readFileSync(new URL("../lambda_src/routing/index.mjs", import.meta.url), "utf8");
+  assert.equal(routing.includes("appointmentturn.com/claim"), false, "hardcoded claim URL in routing/index.mjs");
+  assert.ok(/claimUrlFor\(stealToken, \{ steal: true \}\)/.test(routing), "red-zone blast uses claimUrlFor with steal");
+  assert.ok(/claimUrlFor\(claimToken\)/.test(routing), "dispatch uses claimUrlFor");
 });
 
 test("buildClaimSms: byte-identical to the historical inline body", () => {
