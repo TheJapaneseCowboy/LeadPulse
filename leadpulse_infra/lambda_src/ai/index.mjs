@@ -146,7 +146,7 @@ async function invokeCrmTextLog(teamId, lead, leadId, entries) {
   }
 }
 
-// Quiet-hours-safe send (KAN-15). Outside the lead's 8am–9pm local window we send
+// Quiet-hours-safe send (KAN-15). Outside the lead's 8am–8pm local window we send
 // NO text — the message is stored in the outbox (SYS#OUTBOX) and the outbox_flush
 // sweep delivers it at ~08:05 local. Inside the window we send immediately.
 // Returns the send result ({ sid, ... } from Twilio, or the simulated stub) when

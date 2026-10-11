@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import {
   isQuietHours, nextFlushAtISO, appendOptOutDisclosure,
   areaCodeOf, zonesForPhone, wallClockIn, zonedTimeToUtc, DEFAULT_ZONES,
+  QUIET_START_HOUR, QUIET_END_HOUR,
 } from "../lambda_src/ai/comms.mjs";
+import { QUIET_START_HOUR as MISSED_CALL_QUIET_START, isQuietHours as missedCallIsQuietHours } from "../lambda_src/missed_call/comms.mjs";
 import { AREA_TZ } from "../lambda_src/ai/area_tz.mjs";
 
 const EAST = "+12125550123"; // area code 212 → America/New_York
@@ -57,9 +59,30 @@ test("isQuietHours: 2am local is quiet", () => {
 test("isQuietHours: 10am local is open", () => {
   assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 15, 15, 0, 0)), false); // 10:00 ET
 });
-test("isQuietHours: 8am boundary open, 9pm boundary quiet", () => {
+test("isQuietHours: 8am boundary open, 8pm boundary quiet (FL / OK / MD forbid texts after 8pm local)", () => {
+  assert.equal(QUIET_START_HOUR, 20);
+  assert.equal(QUIET_END_HOUR, 8);
   assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 15, 13, 0, 0)), false); // 08:00 ET
-  assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 16, 2, 0, 0)), true);   // 21:00 ET
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 16, 0, 59, 0)), false); // 19:59 ET → still open
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 16, 1, 0, 0)), true);   // 20:00 ET → quiet
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 16, 1, 30, 0)), true);  // 20:30 ET → quiet
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 0, 16, 2, 0, 0)), true);   // 21:00 ET → still quiet
+});
+test("isQuietHours: 8pm cutoff holds under DST and in a split-zone code", () => {
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 6, 15, 23, 59, 0)), false); // 19:59 EDT
+  assert.equal(isQuietHours(EAST, Date.UTC(2026, 6, 16, 0, 0, 0)), true);    // 20:00 EDT
+  const IDAHO = "+12085550123"; // Boise (MDT) + north Idaho (PDT)
+  assert.equal(isQuietHours(IDAHO, Date.UTC(2026, 6, 16, 2, 0)), true);     // 20:00 MDT / 19:00 PDT → quiet in one zone
+  assert.equal(isQuietHours(IDAHO, Date.UTC(2026, 6, 16, 1, 59)), false);   // 19:59 MDT / 18:59 PDT → open
+});
+test("nextFlushAtISO: a message deferred at 20:00 local still flushes at 08:05 next morning (flush time unchanged)", () => {
+  // 20:00 ET on Jan 15 (= Jan 16 01:00 UTC) → flush Jan 16 08:05 ET = 13:05 UTC
+  assert.equal(nextFlushAtISO(EAST, Date.UTC(2026, 0, 16, 1, 0, 0)), "2026-01-16T13:05:00.000Z");
+});
+test("missed_call/comms.mjs carries the same 8pm cutoff (drift guard in missed_call.test.mjs; behaviour checked here)", () => {
+  assert.equal(MISSED_CALL_QUIET_START, 20);
+  assert.equal(missedCallIsQuietHours(EAST, Date.UTC(2026, 0, 16, 1, 0, 0)), true);   // 20:00 ET
+  assert.equal(missedCallIsQuietHours(EAST, Date.UTC(2026, 0, 16, 0, 59, 0)), false); // 19:59 ET
 });
 
 test("isQuietHours: honours DST — 12:00Z in July is 08:00 EDT (open), 11:59Z is quiet", () => {
@@ -120,4 +143,17 @@ test("appendOptOutDisclosure: no-op when already has STOP, or empty", () => {
 test("appendOptOutDisclosure: still discloses STOP without a brokerage name", () => {
   const out = appendOptOutDisclosure("Hello", null);
   assert.match(out, /Reply STOP to opt out/i);
+});
+
+test("comms.mjs: ai and missed_call copies are byte-identical", () => {
+  const a = readFileSync(new URL("../lambda_src/ai/comms.mjs", import.meta.url), "utf8");
+  const b = readFileSync(new URL("../lambda_src/missed_call/comms.mjs", import.meta.url), "utf8");
+  assert.equal(a, b);
+});
+test("no Lambda source still hardcodes the old 9pm cutoff", () => {
+  for (const rel of ["../lambda_src/ai/comms.mjs", "../lambda_src/missed_call/comms.mjs", "../lambda_src/nurture/index.mjs", "../lambda_src/ai/index.mjs"]) {
+    const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.doesNotMatch(src, /9 ?pm/i, rel);
+    assert.doesNotMatch(src, />= ?21\b/, rel);
+  }
 });
