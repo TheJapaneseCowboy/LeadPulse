@@ -35,11 +35,11 @@ aws codepipeline get-pipeline-state --name "$PIPELINE" \
   | jq -r '.stageStates[] | "\(.stageName)\t\(.latestExecution.status // "n/a")\t\(.latestExecution.pipelineExecutionId // "n/a")"' \
   | column -t -s $'\t'
 echo "-- 1b. last 5 pipeline executions (id, status, started, commit)"
-aws codepipeline list-pipeline-executions --name "$PIPELINE" --max-items 5 \
+aws codepipeline list-pipeline-executions --pipeline-name "$PIPELINE" --max-items 5 \
   | jq -r '.pipelineExecutionSummaries[] | "\(.pipelineExecutionId)\t\(.status)\t\(.startTime)\t\(.sourceRevisions[0].revisionId // "?")"' \
   | column -t -s $'\t'
 if [[ -n "$EXPECT_SHA" ]]; then
-  LAST_OK=$(aws codepipeline list-pipeline-executions --name "$PIPELINE" --max-items 20 \
+  LAST_OK=$(aws codepipeline list-pipeline-executions --pipeline-name "$PIPELINE" --max-items 20 \
     | jq -r --arg sha "$EXPECT_SHA" '[.pipelineExecutionSummaries[] | select(.sourceRevisions[0].revisionId == $sha)] | .[0] | "\(.status // "none")"')
   echo "-- execution for ${EXPECT_SHA}: ${LAST_OK}"
 fi
