@@ -8,7 +8,7 @@ export const FILTERS = [
   { re: /[a-zA-Z0-9._%+-]+@[^\s]+\.[a-z]{2,}/gi,                 action: "BLOCK",    event: "EMAIL_LEAK" },
   { re: /^[ \t]*QUALIFICATION_COMPLETE:[^\n]*\n?/gm,             action: "STRIP",    event: "QC_STRIP" }, // whole line: marker + JSON payload never reach the lead
   { re: /^ESCALATE/m,                                            action: "ESCALATE", event: "ESCALATE" },
-  { re: /system\s+prompt|my\s+instructions|i\s+am\s+an\s+ai/gi, action: "BLOCK",    event: "INSTRUCTION_LEAK" },
+  { re: /system\s+prompt|my\s+instructions/gi,                 action: "BLOCK",    event: "INSTRUCTION_LEAK" },
 ];
 
 export function filterOutput(text, teamId) {
