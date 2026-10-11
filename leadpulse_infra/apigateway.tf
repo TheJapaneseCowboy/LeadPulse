@@ -130,6 +130,15 @@ resource "aws_apigatewayv2_route" "ingest_twilio" {
   target    = "integrations/${aws_apigatewayv2_integration.ingest.id}"
 }
 
+# Twilio per-message delivery-status callback (statusCallback on every real
+# send). Public route; Twilio signature is validated in-handler. Same ingest
+# integration + invoke permission (apigw_invoke covers every route).
+resource "aws_apigatewayv2_route" "ingest_twilio_status" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /v1/webhook/twilio/status"
+  target    = "integrations/${aws_apigatewayv2_integration.ingest.id}"
+}
+
 # KAN-59/60/61: Twilio voice webhook → missed-call text-back. Public route;
 # Twilio signature is validated in-handler (same pattern as the SMS webhook).
 resource "aws_apigatewayv2_integration" "missed_call" {

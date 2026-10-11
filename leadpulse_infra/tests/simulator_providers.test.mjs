@@ -165,9 +165,10 @@ test("every SMS-sending Lambda imports the adapter and calls Twilio only through
   for (const [name, rel] of Object.entries(SENDERS)) {
     const src = read(rel);
     assert.ok(src.includes('from "./sms_provider.mjs"'), `${name}: adapter not imported`);
-    // Every remaining Twilio send is the adapter's sendReal lambda, nothing else.
+    // Every remaining Twilio send is the adapter's sendReal lambda, nothing else
+    // (and every real send carries the delivery statusCallback — delivery.mjs).
     const sends = src.match(/client\.messages\.create\(/g) ?? [];
-    const viaAdapter = src.match(/sendReal:\s*\(m\)\s*=>\s*client\.messages\.create\(m\)/g) ?? [];
+    const viaAdapter = src.match(/sendReal:\s*\(m\)\s*=>\s*client\.messages\.create\(withStatusCallback\(m, process\.env\.API_BASE_URL\)\)/g) ?? [];
     assert.equal(sends.length, viaAdapter.length, `${name}: ${sends.length - viaAdapter.length} direct Twilio send(s) bypass the adapter`);
     assert.ok(sends.length >= 1, `${name}: no Twilio send found at all`);
   }
