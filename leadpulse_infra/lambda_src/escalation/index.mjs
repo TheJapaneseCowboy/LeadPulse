@@ -32,7 +32,7 @@ import twilio from "twilio";    // FIX 1 — import Twilio
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 import crypto from "crypto";
-import { SOLO_BROKER_AGENT_ID, isSoloBrokerAgent, timeoutDecision, buildSoloRenotifySms } from "./solo.mjs"; // KAN-19 (pure, tested)
+import { SOLO_BROKER_AGENT_ID, isSoloBrokerAgent, timeoutDecision, buildSoloRenotifySms, claimUrlFor } from "./solo.mjs"; // KAN-19 + env-aware claim link (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -147,7 +147,7 @@ async function fireFailoverBlast(teamId, leadId, lead, originalAgentId) {
         { lead_id: leadId, team_id: teamId, agent_id: agentId, steal: true, exp: Math.floor(now / 1000) + 180 },
         secrets.jwt.private_key,
       );
-      const stealUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(stealToken)}&steal=1`;
+      const stealUrl = claimUrlFor(stealToken, { steal: true });
       const smsBody = [
         `⚡ Unclaimed lead! ${lead?.name ?? "A lead"} is interested in`,
         `${lead?.property_address ?? "a property"}. First to respond wins.`,
@@ -199,7 +199,7 @@ async function renotifySoloBroker(teamId, leadId, lead) {
     { lead_id: leadId, team_id: teamId, agent_id: SOLO_BROKER_AGENT_ID, exp: Math.floor(now / 1000) + 180 },
     secrets.jwt.private_key,
   );
-  const claimUrl = `https://app.appointmentturn.com/claim?token=${encodeURIComponent(claimToken)}`;
+  const claimUrl = claimUrlFor(claimToken);
 
   const sendSms = smsSenderFor(secrets);
   await sendSms({

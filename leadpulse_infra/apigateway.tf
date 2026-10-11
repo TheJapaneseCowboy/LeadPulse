@@ -239,6 +239,19 @@ resource "aws_apigatewayv2_route" "dashboard" {
   authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
 }
 
+# ── One-tap claim from the SMS link (public, POST only) ──────────────────────
+# Roster agents have no Cognito session, so the signed 180 s claim token in the
+# link is the credential; the dashboard Lambda verifies it in-handler
+# (lambda_src/dashboard/claim.mjs) and the page is code/dashboard/claim.html.
+# Same integration as the dashboard routes → aws_lambda_permission.apigw_invoke
+# ["dashboard"] already covers it (source_arn is /*/*). A GET never claims.
+resource "aws_apigatewayv2_route" "leads_claim_token" {
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "POST /v1/leads/claim/token"
+  target             = "integrations/${aws_apigatewayv2_integration.dashboard.id}"
+  authorization_type = "NONE"
+}
+
 # ── Lambda Permissions (Allows API Gateway to invoke functions) ──────────────
 locals {
   # Map integration names to their corresponding Lambda function keys

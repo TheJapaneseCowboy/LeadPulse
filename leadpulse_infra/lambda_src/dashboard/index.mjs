@@ -36,6 +36,7 @@ import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validat
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
 import { resolveView, simConfigItem, mockStatusFields, validateMockBody, SIMCONFIG_SK, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view (pure, tested)
 import { parseLeadId, leadDetailKeys, buildLeadDetail } from "./lead_detail.mjs"; // lead detail drawer (pure, tested)
+import { verifyClaimToken, claimDecision, claimParams, isAlreadyClaimed, claimResponse } from "./claim.mjs"; // lead claim: session + public token routes (pure, tested)
 import twilio from "twilio"; // A2P 10DLC registration: Trust Hub + number purchase (dashboard/registration.mjs, trusthub.mjs)
 import { REGISTRATION_SK, PENDING_GSI_PK, STATUS as REG_STATUS, STAGE as REG_STAGE, validateRegistrationForm, draftItem, submittedItem, applyTransition, nextStep, publicRegistration, prefillFromTeam, pickPolicySids, missingSecretKeys, classifyTwilioError } from "./registration.mjs"; // pure, tested
 import { RegistrationError, fileSecondaryProfile, submitProfile, fileA2PBrand, fileCampaign, attachNumber, purchaseNumber, fetchRemote } from "./trusthub.mjs"; // Twilio side effects, injected client, tested with a fake
@@ -93,20 +94,8 @@ async function getBrokerPoolId() {
   return _poolId;
 }
 
-// FIX 1 — claim token verifier (same signing scheme as routing Lambda)
-function verifyClaimToken(token, secret) {
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-
-  const sig = crypto.createHmac("sha256", secret)
-    .update(`${parts[0]}.${parts[1]}`).digest("base64url");
-  if (sig !== parts[2]) return null;                              // signature mismatch
-
-  const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
-  if (payload.exp < Math.floor(Date.now() / 1000)) return null;  // expired
-
-  return payload;
-}
+// FIX 1 — claim token verifier: verifyClaimToken lives in ./claim.mjs (pure,
+// tested) and is shared by the session and public token claim routes.
 
 function getClaims(event) {
   const ctx = event.requestContext?.authorizer?.lambda ?? {};
@@ -335,15 +324,56 @@ function json(status, body) {
   return { statusCode: status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
 }
 
+// ── Lead claim: the ONE conditional CLAIMED write, shared by both claim routes ──
+// claimParams (claim.mjs) carries ConditionExpression routing_status = PENDING,
+// so a replayed token / second tap / losing agent gets 409, never a re-claim.
+async function performClaim(doc, { teamId, leadId, agentId, via }) {
+  const now = Date.now();
+  let res;
+  try {
+    res = await doc.send(new UpdateCommand(claimParams({ tableName: process.env.TABLE_NAME, teamId, leadId, agentId, nowMs: now })));
+  } catch (err) {
+    if (isAlreadyClaimed(err)) return json(409, { error: "lead already claimed" });
+    throw err;
+  }
+  const item = res?.Attributes ?? null;
+  if (item) assertOwnership([item], teamId); // Law 8
+  console.log(JSON.stringify({ level: "INFO", event: "LEAD_CLAIMED", teamId, leadId, agentSub: agentId, via, ts: now }));
+  return json(200, claimResponse(leadId, item));
+}
+
+// ── PUBLIC: POST /v1/leads/claim/token — one-tap claim from the SMS link ──────
+// Roster agents have no Cognito session, so the signed 180 s claim token is the
+// credential (apigateway.tf leads_claim_token, authorization NONE; the page is
+// code/dashboard/claim.html). The tenant is the token's team_id: the tenant
+// role is assumed with it, so IAM scopes the write to that partition (Law 1).
+async function claimByToken(event) {
+  let body;
+  try { body = JSON.parse(event.body ?? "{}"); } catch { return json(400, { error: "invalid_body" }); }
+  const token = body?.token;
+  if (!token || typeof token !== "string") return json(400, { error: "missing token" });
+
+  const payload  = verifyClaimToken(token, await getJwtSecret());
+  const decision = claimDecision({ payload, via: "token" });
+  if (!decision.ok) return json(decision.status, { error: decision.error });
+
+  const doc = await tenantClient(decision.teamId);
+  return performClaim(doc, { ...decision, via: "token" });
+}
+
 export const handler = async (event) => {
   // EventBridge poller (eventbridge.tf registration_poll) — no API Gateway context, no claims.
   if (event?.action === "registration_poll" && !event.requestContext) return runRegistrationPoll();
 
+  const route = event.requestContext?.routeKey ?? `${event.httpMethod} ${event.path}`;
+
+  // Public token claim is dispatched BEFORE the tenant-context check: there are
+  // no authorizer claims on this route. POST only — a GET never claims.
+  if (route === "POST /v1/leads/claim/token") return claimByToken(event);
+
   const claims = getClaims(event);
   const { role, sub, email } = claims;
   if (!claims.teamId) return json(403, { error: "no tenant context" });
-
-  const route = event.requestContext?.routeKey ?? `${event.httpMethod} ${event.path}`;
 
   // Dev real/mock switch (mock_view.mjs): `?view=mock` runs the request against
   // the sibling tenant TEAM#<id>-SIM. The tenant role is assumed with the
@@ -561,53 +591,21 @@ export const handler = async (event) => {
       const { token } = JSON.parse(event.body ?? "{}");
       if (!token)    return json(400, { error: "missing token" });
 
-      // FIX 1a — verify the JWT signed by the routing Lambda
-      const jwtSecret = await getJwtSecret();
-      const payload   = verifyClaimToken(token, jwtSecret);
-      if (!payload)  return json(400, { error: "invalid or expired claim token" });
+      // FIX 1a — verify the JWT signed by the routing Lambda (claim.mjs, shared
+      //           with the public token route).
+      const payload = verifyClaimToken(token, await getJwtSecret());
 
-      // FIX 1b — assert the claimer is the one named in the token
-      //           (prevents one agent from using another agent's claim link).
-      // SOLO_BROKER tokens are claimable only by the tenant's broker (KAN-19);
-      // brokers cannot use tokens issued to roster agents.
-      const soloClaim = payload.agent_id === "SOLO_BROKER" && role === "broker";
-      if (payload.agent_id !== sub && payload.agent_id !== "FAILOVER" && !soloClaim) {
-        return json(403, { error: "token not issued to this agent" });
-      }
-      if (role === "broker" && !soloClaim) return json(403, { error: "agents only" });
-
-      // FIX 1c — assert tenant isolation (Law 1)
-      if (payload.team_id !== teamId) {
-        console.log(JSON.stringify({ level: "ERROR", event: "CLAIM_TENANT_VIOLATION", teamId, token_team: payload.team_id, ts: Date.now() }));
-        return json(403, { error: "forbidden" });
+      // FIX 1b/1c — the claimer must be the one named in the token (or FAILOVER /
+      //           the solo broker), and the token's team must be this tenant
+      //           (Law 1). Rules live in claimDecision so both routes agree.
+      const decision = claimDecision({ payload, via: "session", teamId, role, sub });
+      if (!decision.ok) {
+        if (decision.event) console.log(JSON.stringify({ level: "ERROR", event: decision.event, teamId, token_team: payload?.team_id, ts: Date.now() }));
+        return json(decision.status, { error: decision.error });
       }
 
-      // FIX 1d — write CLAIMED to the lead record atomically
-      //           ConditionExpression prevents double-claims
-      const leadSK = payload.lead_id;
-      const now    = Date.now();
-      try {
-        await doc.send(new UpdateCommand({
-          TableName:                 process.env.TABLE_NAME,
-          Key: { PK: `TEAM#${teamId}#LEAD`, SK: leadSK },
-          UpdateExpression:          "SET routing_status = :s, assigned_agent = :a, claimed_at = :t",
-          ConditionExpression:       "routing_status = :pending",   // only claim once
-          ExpressionAttributeValues: {
-            ":s":       "CLAIMED",
-            ":a":       sub,          // the actual agent's Cognito sub
-            ":t":       now,
-            ":pending": "PENDING",
-          },
-        }));
-      } catch (err) {
-        if (err.name === "ConditionalCheckFailedException") {
-          return json(409, { error: "lead already claimed" });
-        }
-        throw err;
-      }
-
-      console.log(JSON.stringify({ level: "INFO", event: "LEAD_CLAIMED", teamId, leadId: leadSK, agentSub: sub, ts: now }));
-      return json(200, { claimed: true, lead_id: leadSK });
+      // FIX 1d — write CLAIMED atomically; assigned_agent = the caller's sub.
+      return performClaim(doc, { ...decision, via: "session" });
     }
 
 //It reads the team metadata and returns only the fields the dashboard needs    
