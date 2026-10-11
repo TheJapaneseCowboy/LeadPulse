@@ -50,8 +50,8 @@ cognito_user_pool_tier         = "ESSENTIALS"
 cognito_advanced_security_mode = "OFF"
 enable_dashboard_hosting       = true
 
-# alert_email: set to your live alerts inbox if used
-alert_email           = ""
+# alert_email: every CloudWatch alarm (via the alerts SNS topic) and every AWS Budget notification
+alert_email           = "support@appointmentturn.com"
 budget_thresholds_usd = [50, 100, 200]
 
 anthropic_model_qualify = "claude-haiku-4-5-20251001"

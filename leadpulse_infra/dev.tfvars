@@ -48,7 +48,7 @@ cognito_user_pool_tier         = "ESSENTIALS"
 cognito_advanced_security_mode = "OFF"
 enable_dashboard_hosting       = true
 
-alert_email           = ""
+alert_email           = "support@appointmentturn.com"
 budget_thresholds_usd = [25, 50]
 
 anthropic_model_qualify = "claude-haiku-4-5-20251001"

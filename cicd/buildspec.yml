@@ -8,6 +8,11 @@ version: 0.2
 
 phases:
   install:
+    # The standard:7.0 image defaults to Node 18; the Lambdas run nodejs20.x and
+    # the test suite needs Node 20 (mock.timers options object, Date mocking).
+    # Pin the runtime so Validate tests what deploys.
+    runtime-versions:
+      nodejs: 20
     commands:
       - echo "Installing Terraform ${TF_VERSION}"
       - curl -fsSL -o /tmp/tf.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
