@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   SOLO_BROKER_AGENT_ID,
   eligibleAgents,
@@ -8,9 +9,11 @@ import {
   selectHandoff,
   claimUrlFor,
   buildClaimSms,
+  parseQualification, nextStepFrom, CLAIM_SMS_NEXT_STEP_MAX,
   DISPATCH_GUARD_CONDITION, dispatchGuardParams, dispatchGuardReleaseParams,
   POINTER_CAS_CONDITION, POINTER_CAS_MAX_ATTEMPTS, pointerCasParams,
 } from "../lambda_src/routing/handoff.mjs";
+import { parseQualification as crmParseQualification } from "../lambda_src/crm_sync/writeback.mjs";
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 const agent = (sub, over = {}) => ({
@@ -149,6 +152,122 @@ test("buildClaimSms: falls back for missing lead fields, always includes claim U
   assert.ok(body.includes("New lead"));
   assert.ok(body.includes("a property"));
   assert.ok(body.includes(url));
+});
+
+// ── buildClaimSms: explicit-request next step ───────────────────────────────
+const LEAD = { name: "Jane Doe", property_address: "12 Oak St" };
+const CLAIM_URL = "https://x/claim?token=t";
+const LEGACY = "🔔 Hot lead: Jane Doe is interested in 12 Oak St. Tap to claim (3 min window): https://x/claim?token=t";
+
+test("buildClaimSms: nextStep is appended after the property sentence, before the claim link", () => {
+  assert.equal(
+    buildClaimSms(LEAD, CLAIM_URL, { nextStep: "wants a showing today" }),
+    "🔔 Hot lead: Jane Doe is interested in 12 Oak St. Asked for: wants a showing today. Tap to claim (3 min window): https://x/claim?token=t",
+  );
+});
+
+test("buildClaimSms: no options / empty options / undefined nextStep → byte-identical legacy body", () => {
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, {}), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: undefined }), LEGACY);
+});
+
+test("buildClaimSms: null, empty, whitespace-only and non-string nextStep are ignored", () => {
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: null }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: "" }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: "   \n " }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: 42 }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: { text: "x" } }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: ["x"] }), LEGACY);
+});
+
+test("buildClaimSms: the literal \"unknown\" next step is not announced to the agent", () => {
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: "unknown" }), LEGACY);
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: " Unknown. " }), LEGACY);
+});
+
+test("buildClaimSms: trailing period / whitespace / newlines in nextStep are normalized to one sentence", () => {
+  const body = buildClaimSms(LEAD, CLAIM_URL, { nextStep: "  wants a\ncall   tomorrow morning... \n" });
+  assert.ok(body.includes("Asked for: wants a call tomorrow morning. Tap to claim"), body);
+  assert.ok(!body.includes("\n"));
+  assert.ok(!body.includes(".."));
+});
+
+test("buildClaimSms: a very long nextStep is capped at CLAIM_SMS_NEXT_STEP_MAX with an ellipsis", () => {
+  assert.equal(CLAIM_SMS_NEXT_STEP_MAX, 120);
+  const long = "wants to see the house, the garage, the garden, the basement, the attic, the shed, the pool, the neighbours and the school run route before deciding anything at all";
+  assert.ok(long.length > CLAIM_SMS_NEXT_STEP_MAX);
+  const body = buildClaimSms(LEAD, CLAIM_URL, { nextStep: long });
+  const m = /Asked for: (.*)\. Tap to claim/.exec(body);
+  assert.ok(m, body);
+  assert.equal(m[1].length, CLAIM_SMS_NEXT_STEP_MAX);
+  assert.ok(m[1].endsWith("…"));
+  assert.ok(m[1].startsWith("wants to see the house"));
+  assert.ok(body.endsWith(`Tap to claim (3 min window): ${CLAIM_URL}`)); // the link is never truncated
+});
+
+test("buildClaimSms: a nextStep of exactly the cap length is kept whole", () => {
+  const exact = "y".repeat(CLAIM_SMS_NEXT_STEP_MAX);
+  const body = buildClaimSms(LEAD, CLAIM_URL, { nextStep: exact });
+  assert.ok(body.includes(`Asked for: ${exact}. Tap`));
+  assert.ok(!body.includes("…"));
+});
+
+test("buildClaimSms: nextStep combined with missing lead fields still falls back and keeps the URL", () => {
+  const body = buildClaimSms({}, CLAIM_URL, { nextStep: "call me" });
+  assert.equal(body, `🔔 Hot lead: New lead is interested in a property. Asked for: call me. Tap to claim (3 min window): ${CLAIM_URL}`);
+});
+
+// ── parseQualification (routing copy) + nextStepFrom ────────────────────────
+test("parseQualification: routing copy is byte-identical to the crm_sync copy (drift guard)", () => {
+  assert.equal(parseQualification.toString(), crmParseQualification.toString());
+});
+
+test("parseQualification: accepts the explicit-request shape (unknowns + next_step) and the legacy 5-point shape", () => {
+  const explicit = parseQualification('Sure!\nQUALIFICATION_COMPLETE: {"timeline":"unknown","price_range":"unknown","pre_approved":"unknown","living_situation":"unknown","motivation":"unknown","is_hot":true,"next_step":"wants a showing today"}');
+  assert.equal(explicit.next_step, "wants a showing today");
+  assert.equal(explicit.pre_approved, "unknown");
+  assert.equal(explicit.is_hot, true);
+  const legacy = parseQualification('QUALIFICATION_COMPLETE: {"timeline":"3 months","is_hot":false}');
+  assert.equal(legacy.timeline, "3 months");
+  assert.equal("next_step" in legacy, false);
+});
+
+test("parseQualification: null / no marker / malformed JSON → null", () => {
+  assert.equal(parseQualification(null), null);
+  assert.equal(parseQualification(undefined), null);
+  assert.equal(parseQualification(""), null);
+  assert.equal(parseQualification("just chatting"), null);
+  assert.equal(parseQualification("QUALIFICATION_COMPLETE: {not json}"), null);
+});
+
+test("nextStepFrom: returns the next_step string from a raw AI turn, null otherwise", () => {
+  assert.equal(nextStepFrom('Great.\nQUALIFICATION_COMPLETE: {"is_hot":true,"next_step":"wants a call tonight"}'), "wants a call tonight");
+  assert.equal(nextStepFrom('QUALIFICATION_COMPLETE: {"is_hot":true}'), null);          // legacy payload
+  assert.equal(nextStepFrom('QUALIFICATION_COMPLETE: {"next_step":null}'), null);        // explicit null
+  assert.equal(nextStepFrom('QUALIFICATION_COMPLETE: {"next_step":7}'), null);           // wrong type
+  assert.equal(nextStepFrom('QUALIFICATION_COMPLETE: {broken'), null);                   // malformed
+  assert.equal(nextStepFrom("no marker at all"), null);
+  assert.equal(nextStepFrom(undefined), null);                                            // routing event without aiText
+  assert.equal(nextStepFrom(null), null);
+  assert.equal(nextStepFrom({ aiText: "x" }), null);                                      // non-string
+});
+
+test("nextStepFrom + buildClaimSms: end-to-end from the raw AI turn into the agent SMS", () => {
+  const aiText = 'On it!\nQUALIFICATION_COMPLETE: {"timeline":"unknown","price_range":"unknown","pre_approved":"unknown","living_situation":"unknown","motivation":"unknown","is_hot":true,"next_step":"wants a showing today"}';
+  assert.equal(
+    buildClaimSms(LEAD, CLAIM_URL, { nextStep: nextStepFrom(aiText) }),
+    "🔔 Hot lead: Jane Doe is interested in 12 Oak St. Asked for: wants a showing today. Tap to claim (3 min window): https://x/claim?token=t",
+  );
+  // "unknown" next step (5-point completion with nothing requested) → legacy body
+  assert.equal(buildClaimSms(LEAD, CLAIM_URL, { nextStep: nextStepFrom('QUALIFICATION_COMPLETE: {"is_hot":true,"next_step":"unknown"}') }), LEGACY);
+});
+
+test("routing/index.mjs threads aiText → nextStepFrom → buildClaimSms (source contract)", () => {
+  const src = readFileSync(new URL("../lambda_src/routing/index.mjs", import.meta.url), "utf8");
+  assert.match(src, /const \{ teamId, lead, lead_id, aiText \} = event;/);
+  assert.match(src, /const nextStep = nextStepFrom\(aiText\);/);
+  assert.match(src, /buildClaimSms\(lead, claimUrlFor\(claimToken\), \{ nextStep \}\)/);
 });
 
 // ── Dispatch guard: exactly one dispatch per lead ───────────────────────────

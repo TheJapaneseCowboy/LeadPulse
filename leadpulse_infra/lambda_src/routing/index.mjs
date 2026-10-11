@@ -35,7 +35,7 @@ import twilio from "twilio";                               // FIX 1 — import T
 import { makeSmsSender } from "./sms_provider.mjs";        // provider boundary: simulated tenants never reach a carrier (pure, tested)
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
-import { selectHandoff, buildClaimSms, claimUrlFor, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
+import { selectHandoff, buildClaimSms, claimUrlFor, nextStepFrom, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -64,8 +64,13 @@ export const handler = async (event) => {
     return runWeeklyDecay();
   }
 
-  const { teamId, lead, lead_id } = event;
+  const { teamId, lead, lead_id, aiText } = event;
   if (!teamId) throw new Error("No teamId — failing closed");
+
+  // Explicit-request handoff: the lead asked for a call / showing / booking
+  // and the model put it in the marker payload's `next_step`. Carried into
+  // the claim SMS so the agent knows what to do on claim. Null when absent.
+  const nextStep = nextStepFrom(aiText);
 
   // D-3: use the canonical lead_id threaded from ingest → ai; never re-mint.
   // Deterministic phone-derived fallback keeps it consistent if the field is absent.
@@ -96,7 +101,7 @@ export const handler = async (event) => {
   }
 
   try {
-    return await dispatchOnce({ teamId, leadId, lead, teamRes });
+    return await dispatchOnce({ teamId, leadId, lead, teamRes, nextStep });
   } catch (err) {
     // Dispatch failed after we claimed the guard (Twilio/SQS/unroutable):
     // release it so Lambda's async retry can try again, then rethrow.
@@ -105,7 +110,7 @@ export const handler = async (event) => {
   }
 };
 
-async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
+async function dispatchOnce({ teamId, leadId, lead, teamRes, nextStep = null }) {
   // Load all agents for this team — PK scoped (Law 2).
   const agentsRes = await ddb.send(new QueryCommand({
     TableName: process.env.TABLE_NAME,
@@ -147,7 +152,7 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
     // The agent FUB assigned to this lead is in rotation — hand off to them
     // directly. No round-robin pointer advance (not a pool pick).
     await dispatchClaim({
-      teamId, leadId, lead,
+      teamId, leadId, lead, nextStep,
       team:     teamRes.Item,
       selected: decision.selected,
       logEvent: "ASSIGNED_AGENT_DISPATCHED",
@@ -178,7 +183,7 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
     // agent (claim JWT + SMS with lead details + 3-min escalation timer).
     // No round-robin pointer to advance for a pool of one implicit agent.
     await dispatchClaim({
-      teamId, leadId, lead,
+      teamId, leadId, lead, nextStep,
       team:     teamRes.Item,
       selected: decision.selected,
       logEvent: "SOLO_BROKER_DISPATCHED",
@@ -211,7 +216,7 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
   if (!advanced) throw new Error("Round-robin pointer contended 3x — retry via async invoke");
 
   await dispatchClaim({
-    teamId, leadId, lead,
+    teamId, leadId, lead, nextStep,
     team:     teamRes.Item,
     selected,
     logEvent: "AGENT_DISPATCHED",
@@ -224,7 +229,7 @@ async function dispatchOnce({ teamId, leadId, lead, teamRes }) {
 // escalation timer. Shared by the multi-agent round-robin path and the KAN-19
 // solo-broker path — both use the SAME claim contract, so escalation and the
 // dashboard claim endpoint verify the token identically.
-async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent }) {
+async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent, nextStep = null }) {
   const secrets = await getSecrets();
 
   // Sign one-time claim JWT (3-min expiry). leadId is the canonical id.
@@ -241,7 +246,7 @@ async function dispatchClaim({ teamId, leadId, lead, team, selected, logEvent })
     console.log(JSON.stringify({ level: "WARN", event: "AGENT_NO_PHONE", teamId, agentSK: selected.SK, ts: Date.now() }));
   } else {
     // AC 3 (KAN-19): notification carries lead details + takeover/claim path.
-    const smsBody = buildClaimSms(lead, claimUrlFor(claimToken));
+    const smsBody = buildClaimSms(lead, claimUrlFor(claimToken), { nextStep });
 
     const sendSms = smsSenderFor(secrets);
     await sendSms({
