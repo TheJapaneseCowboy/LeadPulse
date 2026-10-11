@@ -35,6 +35,7 @@ import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand, UpdateCom
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";                                   // outbound REST send only
 import { makeSmsSender } from "./sms_provider.mjs";            // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Twilio statusCallback + SID#<sid> lookup for delivery status (pure, tested)
 import { isValidTwilioSignature } from "./signature.mjs";      // pure, tested (KAN-60)
 import { classifyCall, isTextableCaller } from "./classify.mjs"; // pure, tested (KAN-60)
 import { voiceGreetingTwiml, emptyTwiml } from "./twiml.mjs";  // pure, tested (KAN-60)
@@ -217,6 +218,7 @@ export const handler = async (event) => {
 
       // 8 — quiet hours → SYS#OUTBOX (existing outbox_flush delivers + re-checks
       // opt-out at send time); otherwise send the templated text-back now.
+      let sent = null;   // send result (carries the Twilio SID) — null when deferred
       if (decision.action === "defer") {
         await ddb.send(new PutCommand({
           TableName: process.env.TABLE_NAME,
@@ -227,21 +229,24 @@ export const handler = async (event) => {
         // TWILIO API-KEY AUTH — same 3-argument constructor as the ai lambda.
         const client = twilio(secrets.apiKeySid, secrets.apiKeySecret, { accountSid: secrets.accountSid });
         const sendSms = makeSmsSender({
-          sendReal: (m) => client.messages.create(m),
+          sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
           putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
           log: (o) => console.log(JSON.stringify(o)),
         });
-        await sendSms({ team, teamId, body: smsBody, from: team.twilio_number, to: fromPhone, purpose: "lead" });
+        sent = await sendSms({ team, teamId, body: smsBody, from: team.twilio_number, to: fromPhone, purpose: "lead" });
         log("INFO", "MISSED_CALL_SMS_SENT", { teamId });
       }
 
       // Persist the text-back as the assistant turn: the caller's reply then
       // enters the existing AI loop with context, and the AI's own first-contact
       // check sees a prior assistant turn → the disclosure is never repeated.
-      await ddb.send(new PutCommand({
-        TableName: process.env.TABLE_NAME,
-        Item: conversationTurnItem({ teamId, phone: fromPhone, content: smsBody, nowMs }),
-      }));
+      const turn = conversationTurnItem({ teamId, phone: fromPhone, content: smsBody, nowMs, twilioSid: sent?.simulated ? null : sent?.sid });
+      await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: turn }));
+
+      // SID#<sid> → CONV row lookup for the delivery-status webhook (7-day TTL). Best-effort.
+      const lookup = deliveryLookupItem({ sid: sent?.sid, simulated: sent?.simulated, teamId, phone: fromPhone, convPK: turn.PK, convSK: turn.SK, nowMs });
+      if (lookup) await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: lookup }))
+        .catch((e) => log("WARN", "DELIVERY_LOOKUP_WRITE_FAIL", { teamId, error: e.message }));
 
       return twimlRes(twimlBody);
     } catch (err) {

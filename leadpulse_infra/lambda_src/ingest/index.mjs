@@ -42,6 +42,10 @@ import {                                            // security helpers (KAN-66,
   nonceKey, dedupKey, replyAction, replyGate, suppressionItem, resubscribeEvidenceItem,
 } from "./security.mjs";
 import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
+import {                                            // Twilio delivery-status webhook (pure/tested)
+  isStatusRoute, verifyTwilioEvent, parseStatusCallback, isDeliveryFailure,
+  deliveryLookupKey, deliveryUpdateParams, DELIVERY_LOOKUP_TTL_S,
+} from "./delivery_status.mjs";
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -82,6 +86,7 @@ export const handler = async (event) => {
   // NO {teamId} path param. Without this branch they fall through to the lead-source
   // path below, fail the teamId check, and 401 — silently dropping every lead reply.
   // Route-key match is exact; rawPath is the fallback for direct invokes.
+  if (isStatusRoute(event)) return twilioStatusHandler(event);   // POST /v1/webhook/twilio/status
   if (event.routeKey === "POST /v1/webhook/twilio" ||
       event.rawPath?.endsWith("/v1/webhook/twilio")) {
     return twilioHandler(event);
@@ -249,6 +254,18 @@ export const handler = async (event) => {
   }
 };
 
+// ── Twilio signature gate (shared by the inbound SMS + delivery-status webhooks) ──
+// Validates X-Twilio-Signature against the Auth Token (not the API key) before
+// any message content is read. Parses the application/x-www-form-urlencoded
+// body: API GW HTTP APIs deliver form-encoded bodies BASE64-encoded
+// (isBase64Encoded=true) — parsing raw base64 made every real inbound SMS fail
+// signature validation (TWILIO_SIG_FAIL, found 2026-08-27 UAT). The decoding
+// + injectable check live in delivery_status.mjs (pure, tested).
+async function validateTwilioEvent(event) {
+  const twilioSecrets = await getSecret(process.env.SECRET_TWILIO);  // env-scoped ARN (per-environment secret)
+  return verifyTwilioEvent(event, twilioSecrets.authToken, twilio.validateRequest);
+}
+
 // ── FIX 2+3: TWILIO INBOUND SMS HANDLER ──────────────────────────────────────
 // Wire this to POST /v1/webhook/twilio in API Gateway.
 // Called when a lead replies to an AI message.
@@ -256,22 +273,7 @@ export const handler = async (event) => {
 export const twilioHandler = async (event) => {
   try {
     // FIX 2 — validate Twilio signature before processing any message content
-    const twilioSecrets = await getSecret(process.env.SECRET_TWILIO);  // env-scoped ARN (per-environment secret)
-    const authToken     = twilioSecrets.authToken;   // KEEP — inbound validation uses Auth Token, not API key
-
-    const sig     = event.headers?.["x-twilio-signature"] ?? event.headers?.["X-Twilio-Signature"] ?? "";
-    const url     = `https://${event.requestContext?.domainName}${event.rawPath}`;
-
-    // Parse URL-encoded body (Twilio sends application/x-www-form-urlencoded).
-    // API GW HTTP APIs deliver form-encoded bodies BASE64-encoded
-    // (isBase64Encoded=true) — parsing raw base64 made every real inbound SMS
-    // fail signature validation (TWILIO_SIG_FAIL, found 2026-08-27 UAT).
-    const rawBody = event.isBase64Encoded
-      ? Buffer.from(event.body ?? "", "base64").toString("utf8")
-      : (event.body ?? "");
-    const params  = Object.fromEntries(new URLSearchParams(rawBody).entries());
-
-    const isValid = twilio.validateRequest(authToken, sig, url, params);
+    const { ok: isValid, params } = await validateTwilioEvent(event);
     if (!isValid) {
       console.log(JSON.stringify({ level: "WARN", event: "TWILIO_SIG_FAIL", ts: Date.now() }));
       return res(403);
@@ -408,6 +410,97 @@ export const twilioHandler = async (event) => {
     console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_INBOUND_ERROR", error: err.message, ts: Date.now() }));
     return res(500);
   }
+};
+
+// ── TWILIO DELIVERY-STATUS WEBHOOK ───────────────────────────────────────────
+// POST /v1/webhook/twilio/status — every real send carries this statusCallback
+// (delivery.mjs withStatusCallback in each sender). Records the carrier outcome
+// on the message's CONV row (via the SID#<sid> lookup the sender wrote) or on
+// the lookup item itself when no row is known (deferred / agent texts), and
+// emits SMS_DELIVERY_FAILED (alarmed) for failed/undelivered. Always 200 after
+// the signature gate: Twilio retries non-2xx and would re-deliver duplicates.
+export const twilioStatusHandler = async (event) => {
+  let gate;
+  try {
+    gate = await validateTwilioEvent(event);
+  } catch (err) {
+    // Secret unavailable → cannot validate → 500 (Twilio retries later; nothing was read).
+    console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_STATUS_ERROR", error: err.message, ts: Date.now() }));
+    return res(500);
+  }
+  const { ok: isValid, params } = gate;
+  if (!isValid) {
+    console.log(JSON.stringify({ level: "WARN", event: "TWILIO_SIG_FAIL", route: "status", ts: Date.now() }));
+    return res(403);
+  }
+
+  const cb = parseStatusCallback(params);
+  if (!cb) {
+    console.log(JSON.stringify({ level: "INFO", event: "SMS_DELIVERY_STATUS_IGNORED", reason: "missing_sid_or_status", ts: Date.now() }));
+    return res(200, "ok");
+  }
+  const toSuffix = String(cb.to ?? "").slice(-4);
+  const nowMs    = Date.now();
+  let teamId = null, applied = false;
+
+  try {
+    // 1 — SID lookup written at send time (ai / missed_call / outbox_flush).
+    const lookupKey = deliveryLookupKey(cb.sid);
+    const lookup    = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: lookupKey }));
+    teamId = lookup.Item?.team_id ?? null;
+
+    // 2 — No lookup (agent/broker texts from routing, escalation, nurture,
+    //     onboarding): resolve the tenant from OUR number via the same GSI the
+    //     inbound handler uses. Platform-number sends resolve to no tenant.
+    if (!teamId && cb.from) {
+      const r = await ddb.send(new QueryCommand({
+        TableName:                 process.env.TABLE_NAME,
+        IndexName:                 "twilio-number-index",
+        KeyConditionExpression:    "twilio_number = :n",
+        FilterExpression:          "SK = :meta",
+        ExpressionAttributeValues: { ":n": cb.from, ":meta": "METADATA" },
+      }));
+      const pk = r.Items?.[0]?.PK;
+      if (pk?.startsWith("TEAM#")) teamId = pk.replace("TEAM#", "");
+    }
+
+    // 3 — Conditional record: CONV row when known, else the lookup item (upsert,
+    //     7-day TTL). Never moves backwards, never overwrites a terminal state.
+    const onConv = !!(lookup.Item?.conv_pk && lookup.Item?.conv_sk);
+    const update = deliveryUpdateParams({
+      tableName: process.env.TABLE_NAME,
+      key:       onConv ? { PK: lookup.Item.conv_pk, SK: lookup.Item.conv_sk } : lookupKey,
+      status:    cb.status,
+      errorCode: cb.errorCode,
+      nowIso:    new Date(nowMs).toISOString(),
+      teamId:    onConv ? null : teamId,
+      expiresAt: onConv ? null : Math.floor(nowMs / 1000) + DELIVERY_LOOKUP_TTL_S,
+    });
+    if (!update) {
+      console.log(JSON.stringify({ level: "INFO", event: "SMS_DELIVERY_STATUS_IGNORED", reason: "unknown_status", status: cb.status, sid: cb.sid, ts: nowMs }));
+      return res(200, "ok");
+    }
+    try {
+      await ddb.send(new UpdateCommand(update));
+      applied = true;
+    } catch (err) {
+      if (err.name !== "ConditionalCheckFailedException") throw err;
+      // Duplicate or out-of-order callback — already at this or a later state.
+      console.log(JSON.stringify({ level: "INFO", event: "SMS_DELIVERY_STATUS_STALE", teamId, sid: cb.sid, status: cb.status, ts: nowMs }));
+      return res(200, "ok");
+    }
+  } catch (err) {
+    // Twilio must not retry (duplicates) — the failure event below still fires.
+    console.log(JSON.stringify({ level: "WARN", event: "SMS_DELIVERY_STATUS_WRITE_FAIL", teamId, sid: cb.sid, status: cb.status, error: err.message, ts: nowMs }));
+  }
+
+  if (isDeliveryFailure(cb.status)) {
+    // Alertable: cloudwatch_alarms.tf metric filter on event=SMS_DELIVERY_FAILED.
+    console.log(JSON.stringify({ level: "ERROR", event: "SMS_DELIVERY_FAILED", teamId, sid: cb.sid, status: cb.status, errorCode: cb.errorCode, to_suffix: toSuffix, ts: nowMs }));
+  } else {
+    console.log(JSON.stringify({ level: "INFO", event: "SMS_DELIVERY_STATUS", teamId, sid: cb.sid, status: cb.status, applied, ts: nowMs }));
+  }
+  return res(200, "ok");
 };
 
 function res(code, body = "") {

@@ -85,7 +85,7 @@ export function missedCallLeadItem({ teamId, phone, nowMs = Date.now() }) {
 }
 
 /** Conversation turn — same shape the AI lambda persists on TEAM#<id>#CONV. */
-export function conversationTurnItem({ teamId, phone, content, role = "assistant", nowMs = Date.now() }) {
+export function conversationTurnItem({ teamId, phone, content, role = "assistant", nowMs = Date.now(), twilioSid = null }) {
   return {
     PK: `TEAM#${teamId}#CONV`,
     SK: `${phone}#${nowMs}`,
@@ -93,5 +93,6 @@ export function conversationTurnItem({ teamId, phone, content, role = "assistant
     content,
     channel: "sms",
     expires_at: Math.floor(nowMs / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
+    ...(twilioSid ? { twilio_sid: twilioSid } : {}),   // real send → delivery-status webhook marks this row
   };
 }

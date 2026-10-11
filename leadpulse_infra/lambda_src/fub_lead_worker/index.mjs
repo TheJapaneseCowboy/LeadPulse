@@ -12,7 +12,8 @@
  *    1) Load the tenant (TEAM METADATA); skip if not OAuth-connected.
  *    2) Get a valid per-tenant access token (refresh if near-expiry).
  *    3) Re-fetch the person from FUB by id (notification → pull the truth).
- *    4) Run the provenance/tag gate (default-deny cold/imported/pre-connect).
+ *    4) Fail closed unless the tenant's subscription is live (intake_rules.mjs),
+ *       then run the provenance/tag gate (default-deny cold/imported/pre-connect).
  *    5) Dedup on the FUB person id (conditional put — at-least-once safe).
  *    6) Normalize → write the canonical LEAD record → enqueue to LEAD_QUEUE.
  *
@@ -24,8 +25,9 @@ import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import {
-  isGenuineInboundLead, normalizeFubPerson, dedupKey,
+  isGenuineInboundLead, normalizeFubPerson, dedupKey, matchedIntakeRule,
 } from "./gate.mjs";
+import { isTenantActive } from "./intake_rules.mjs"; // fail-closed subscription gate (pure/tested)
 import {
   isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders,
 } from "./fub.mjs";
@@ -102,6 +104,17 @@ async function getValidToken(team, teamId, sec) {
 }
 
 async function enrollPerson(person, team, teamId) {
+  // Fail closed on subscription state, like ingest (402) and missed_call: a
+  // tenant whose METADATA is missing a live state enrolls nothing. Ack, not
+  // retry — a redelivery cannot change the tenant's state.
+  if (!isTenantActive(team)) {
+    console.log(JSON.stringify({
+      level: "WARN", event: "FUB_LEAD_TENANT_INACTIVE", teamId,
+      subscription_status: team?.subscription_status ?? null, fubId: String(person?.id ?? ""), ts: Date.now(),
+    }));
+    return;
+  }
+
   const rules = {
     allowSources: team.fub_intake_sources ?? [],
     allowTags: team.fub_intake_tags ?? [],
@@ -124,6 +137,7 @@ async function enrollPerson(person, team, teamId) {
   // person id pins the genuine inbound inquiry the gate just verified.
   // Alertable: wire a metric filter on event=CONSENT_POLICY_REJECT.
   const consent = evaluateSourceConsent("fub", { eventRef: personId });
+  const intakeRule = matchedIntakeRule(person, rules); // evidence only — the gate above decided
   if (!consent.allow) {
     console.log(JSON.stringify({
       level: "WARN", event: "CONSENT_POLICY_REJECT", teamId,
@@ -191,12 +205,13 @@ async function enrollPerson(person, team, teamId) {
     Item: buildConsentRecord({
       teamId, leadId: norm.lead_id, phone: norm.phone, source: norm.source,
       basis: consent.basis, eventRef: consent.proof.eventRef, agentAttested: true,
+      providerSource: person?.source ?? null, intakeRule,
     }),
   }));
 
   // Hand off to the AI pipeline.
   await sqs.send(new SendMessageCommand({ QueueUrl: LEAD_QUEUE_URL, MessageBody: JSON.stringify(norm) }));
-  console.log(JSON.stringify({ level: "INFO", event: "FUB_LEAD_ENROLLED", teamId, fubId: personId, source: norm.source }));
+  console.log(JSON.stringify({ level: "INFO", event: "FUB_LEAD_ENROLLED", teamId, fubId: personId, source: norm.source, intakeRule: intakeRule ? `${intakeRule.kind}:${intakeRule.value}` : null }));
 }
 
 // GET with the 401-refresh backstop (token died early → refresh once, retry).

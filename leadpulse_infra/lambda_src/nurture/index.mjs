@@ -29,6 +29,7 @@ import { DynamoDBDocumentClient, QueryCommand, UpdateCommand, PutCommand } from 
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm  = new SecretsManagerClient({});
@@ -83,7 +84,7 @@ export const handler = async () => {
     { accountSid: secrets.twilio.accountSid },
   );
   const sendSms = makeSmsSender({
-    sendReal: (m) => client.messages.create(m),
+    sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
