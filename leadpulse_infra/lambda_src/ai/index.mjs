@@ -27,6 +27,7 @@ import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { buildMailPayload, sendMail } from "./mailer.mjs";   // KAN-18 agent booking email via Resend (SES prod access denied)
 import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Twilio statusCallback + SID#<sid> lookup for delivery status (pure, tested)
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
 import { callModel, capHistory } from "./model_call.mjs";   // bounded model call: timeout + status-aware retries + history cap (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
@@ -117,7 +118,7 @@ async function sendTwilioSms(to, body, team) {
   // Simulated tenant (dev simulator, METADATA.simulated = true) → the text is
   // captured to TEAM#<id>#SIMSMS instead of Twilio. Same code in dev and prod.
   const sendSms = makeSmsSender({
-    sendReal: (m) => client.messages.create(m),
+    sendReal: (m) => client.messages.create(withStatusCallback(m, process.env.API_BASE_URL)),
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
@@ -143,7 +144,8 @@ async function invokeCrmTextLog(teamId, lead, leadId, entries) {
 // Quiet-hours-safe send (KAN-15). Outside the lead's 8am–9pm local window we send
 // NO text — the message is stored in the outbox (SYS#OUTBOX) and the outbox_flush
 // sweep delivers it at ~08:05 local. Inside the window we send immediately.
-// Returns "sent" | "deferred".
+// Returns the send result ({ sid, ... } from Twilio, or the simulated stub) when
+// sent now, null when deferred (the outbox flush records the SID at send time).
 async function sendOrDefer(to, body, team, teamId) {
   const now = Date.now();
   if (isQuietHours(to, now)) {
@@ -163,10 +165,9 @@ async function sendOrDefer(to, body, team, teamId) {
       },
     }));
     console.log(JSON.stringify({ level: "INFO", event: "AI_SMS_DEFERRED", teamId, due_at: dueISO, ts: now }));
-    return "deferred";
+    return null;
   }
-  await sendTwilioSms(to, body, team);
-  return "sent";
+  return sendTwilioSms(to, body, team);
 }
 
 // KAN-33: the scheduling agent's Google busy intervals (freeBusy) — BEST-EFFORT.
@@ -518,6 +519,7 @@ export const handler = async (event) => {
       }
 
       let outboundBody = null;   // exactly what the lead receives (for the FUB timeline mirror)
+      let sent         = null;   // send result (carries the Twilio SID) — null when deferred
       if (!filtered.ok) {
         // Blocked — send generic fallback, alert broker.
         console.log(JSON.stringify({ level: "ERROR", event: "AI_RESPONSE_BLOCKED", teamId, ts: now }));
@@ -525,13 +527,13 @@ export const handler = async (event) => {
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, "message", teamRes.Item.twilio_number)
         // Now:     sendTwilioSms(to,          body,       team)
         outboundBody = withDisclosure("I'm sorry, I'm having a bit of trouble pulling that up right now. Let me have a team member reach out to you shortly!");
-        await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
+        sent = await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
 
       } else {
         // FIX 1 — was: sendTwilioSms(secrets, lead.phone, filtered.text)
         if (filtered.text) {
           outboundBody = withDisclosure(filtered.text);
-          await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
+          sent = await sendOrDefer(lead.phone, outboundBody, teamRes.Item, teamId);
         }
 
         // FIX 3 — escalation broker SMS was broken with same wrong argument order
@@ -554,15 +556,24 @@ export const handler = async (event) => {
       turnSent = true;
       await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId, nowMs: now }))).catch(() => {});
 
-      // Persist assistant turn — PK server-side.
+      // Persist assistant turn — PK server-side. A real send also records its
+      // Twilio SID so the delivery-status webhook can mark this exact row.
+      const convSK = `${lead.phone}#${now}`;
       await ddb.send(new PutCommand({
         TableName: process.env.TABLE_NAME,
         Item: {
-          PK: convPK, SK: `${lead.phone}#${now}`,
+          PK: convPK, SK: convSK,
           role: "assistant", content: (filtered.ok ? (filtered.text ?? "") : "[blocked output]"), channel: "sms",
           expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
+          ...(sent?.sid && !sent.simulated ? { twilio_sid: sent.sid } : {}),
         },
       }));
+
+      // SID#<sid> → CONV row lookup for the status webhook (7-day TTL). Best-effort:
+      // a missing lookup only means the outcome is logged without a row update.
+      const lookup = deliveryLookupItem({ sid: sent?.sid, simulated: sent?.simulated, teamId, phone: lead.phone, convPK, convSK, nowMs: now });
+      if (lookup) await ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: lookup }))
+        .catch((e) => console.log(JSON.stringify({ level: "WARN", event: "DELIVERY_LOOKUP_WRITE_FAIL", teamId, error: e.message, ts: now })));
 
       // Persist user turn for full history.
       await ddb.send(new PutCommand({

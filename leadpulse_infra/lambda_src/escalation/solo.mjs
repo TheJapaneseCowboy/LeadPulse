@@ -60,6 +60,20 @@ export function timeoutDecision({ agentId, teamMeta }) {
   return { penalize: false, action: "RENOTIFY_BROKER", broker };
 }
 
+// Must match routing/handoff.mjs CLAIM_PAGE_PATH / claimUrlFor byte-for-byte
+// (sync enforced by test). The claim page is served under /dashboard/.
+export const CLAIM_PAGE_PATH = "/dashboard/claim.html";
+
+/**
+ * Claim/steal URL builder. The base follows the environment: APP_BASE_URL is
+ * set in the Lambda env for non-prod only (lambda.tf), so prod defaults to
+ * the prod host — product code is identical in every environment.
+ */
+export function claimUrlFor(token, { steal = false, baseUrl = process.env.APP_BASE_URL ?? "https://app.appointmentturn.com" } = {}) {
+  const base = String(baseUrl).replace(/\/+$/, "");
+  return `${base}${CLAIM_PAGE_PATH}?token=${encodeURIComponent(token)}${steal ? "&steal=1" : ""}`;
+}
+
 /** Reminder SMS body — lead details + claim path (KAN-19 AC 3). */
 export function buildSoloRenotifySms(lead, claimUrl) {
   const leadName = lead?.name ?? "A lead";

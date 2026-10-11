@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Claim lead — AppointmentTurn</title>
+<meta name="robots" content="noindex, nofollow" />
+<meta name="theme-color" content="#15161b" />
+<!--
+  One-tap claim page. The agent lands here from the hot-lead SMS
+  (routing/handoff.mjs claimUrlFor → /dashboard/claim.html?token=…[&steal=1]).
+  There is no login: the signed 180 s token in the link is the credential, and
+  the ONLY network call is POST <api>/v1/leads/claim/token { token }. Nothing is
+  claimed on page load — a preview bot fetching the link cannot claim a lead.
+  No external scripts or styles; everything below is self-contained.
+-->
+<style>
+  :root{
+    --ink:#15161b; --ink-faint:#8a8b92; --cream:#f7f5f1; --line:#2a2b33;
+    --orange:#ff5a2c; --green:#1faa59; --red:#e04b4b; --amber:#e0a32e;
+    --card:#1b1c23; --card-line:#2c2d36; --r:16px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+    background:var(--ink); color:var(--cream); min-height:100vh;
+    -webkit-font-smoothing:antialiased; display:flex; flex-direction:column;
+  }
+  header{padding:18px 20px;border-bottom:1px solid var(--line)}
+  .logo{display:flex;align-items:center;gap:9px;font-weight:800;font-size:18px;color:var(--cream)}
+  .logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+  main{flex:1;display:flex;align-items:center;justify-content:center;padding:20px}
+  .card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--card-line);border-radius:var(--r);padding:24px 20px}
+  .kicker{font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--orange)}
+  .kicker.steal{color:var(--amber)}
+  h1{font-size:26px;line-height:1.15;letter-spacing:-.02em;margin:10px 0 6px}
+  .sub{color:var(--ink-faint);font-size:15px;line-height:1.45}
+  .lead{margin:18px 0 6px;font-size:17px;font-weight:600}
+  .expiry{font-size:14px;color:var(--ink-faint);min-height:20px}
+  .expiry.late{color:var(--amber)}
+  .btn{
+    display:block;width:100%;margin-top:22px;padding:18px 16px;border:0;border-radius:14px;
+    background:var(--orange);color:#fff;font-size:19px;font-weight:700;font-family:inherit;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .btn:active{transform:scale(.99)}
+  .btn[disabled]{opacity:.55;cursor:default}
+  .btn.call{background:var(--green);text-decoration:none;text-align:center}
+  .status{margin-top:16px;font-size:15px;line-height:1.45;min-height:22px}
+  .status.ok{color:var(--green)}
+  .status.warn{color:var(--amber)}
+  .status.err{color:var(--red)}
+  .hidden{display:none}
+  .foot{padding:16px 20px;font-size:12.5px;color:var(--ink-faint);text-align:center}
+  .foot a{color:var(--ink-faint)}
+</style>
+</head>
+<body>
+<header><div class="logo"><span class="dot"></span>AppointmentTurn</div></header>
+
+<main>
+  <section class="card" aria-live="polite">
+    <div class="kicker" id="kicker">Hot lead</div>
+    <h1 id="title">A lead is waiting for you</h1>
+    <p class="sub" id="sub">Tap once to take this lead. First to claim wins.</p>
+    <div class="lead" id="lead"></div>
+    <div class="expiry" id="expiry"></div>
+
+    <button class="btn" id="claim" type="button">Claim this lead</button>
+    <a class="btn call hidden" id="call" href="#">Call now</a>
+
+    <div class="status" id="status"></div>
+  </section>
+</main>
+
+<footer class="foot">Links expire 3 minutes after they are sent. <a href="/dashboard">Open the dashboard</a></footer>
+
+<script>
+(function () {
+  "use strict";
+  var IS_DEV   = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
+  var API_BASE = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
+  var CLAIM_ENDPOINT = API_BASE + "/v1/leads/claim/token";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var kickerEl = $("kicker"), titleEl = $("title"), subEl = $("sub"), leadEl = $("lead"),
+      expiryEl = $("expiry"), btn = $("claim"), callEl = $("call"), statusEl = $("status");
+
+  var qs    = new URLSearchParams(location.search);
+  var token = (qs.get("token") || "").trim();
+  var steal = qs.get("steal") === "1";
+
+  function setStatus(text, kind) { statusEl.textContent = text; statusEl.className = "status" + (kind ? " " + kind : ""); }
+
+  // Client-side decode of the JWT payload for DISPLAY only — no verification
+  // here; the API verifies the signature and expiry on the claim.
+  function decodePayload(t) {
+    try {
+      var parts = t.split(".");
+      if (parts.length !== 3) return null;
+      var b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      var obj = JSON.parse(atob(b64));
+      return obj && typeof obj === "object" ? obj : null;
+    } catch (e) { return null; }
+  }
+
+  function last4(leadId) {
+    var digits = String(leadId || "").replace(/\D/g, "");
+    return digits.length >= 4 ? digits.slice(-4) : "";
+  }
+
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+  var payload = token ? decodePayload(token) : null;
+
+  if (steal) {
+    kickerEl.textContent = "Unclaimed lead";
+    kickerEl.className = "kicker steal";
+    titleEl.textContent = "First to respond wins";
+    subEl.textContent = "The original agent did not answer in time. Tap to take over this lead.";
+  }
+
+  if (!token) {
+    titleEl.textContent = "This link is missing its token";
+    subEl.textContent = "Open the link exactly as it was sent to you.";
+    btn.disabled = true;
+    setStatus("Ask for a new claim link.", "warn");
+  } else {
+    if (payload) {
+      var bits = [];
+      if (payload.name) bits.push(String(payload.name));
+      if (payload.property_address) bits.push(String(payload.property_address));
+      var l4 = last4(payload.lead_id);
+      if (!bits.length && l4) bits.push("Lead ending in " + l4);
+      leadEl.textContent = bits.join(" — ");
+    }
+    if (payload && typeof payload.exp === "number") {
+      var tick = function () {
+        var left = payload.exp - Math.floor(Date.now() / 1000);
+        if (left > 0) {
+          expiryEl.textContent = "Expires in " + Math.floor(left / 60) + ":" + pad(left % 60);
+          expiryEl.className = "expiry";
+        } else {
+          // The server is the authority on expiry; the button stays usable.
+          expiryEl.textContent = "This link looks expired — you can still try, or ask for a new one.";
+          expiryEl.className = "expiry late";
+        }
+      };
+      tick();
+      setInterval(tick, 1000);
+    }
+  }
+
+  function showSuccess(data) {
+    kickerEl.textContent = "Claimed";
+    kickerEl.className = "kicker";
+    titleEl.textContent = "You have this lead. Call them now.";
+    subEl.textContent = data && data.lead_name ? String(data.lead_name) : "They are expecting a call within minutes.";
+    expiryEl.textContent = "";
+    btn.classList.add("hidden");
+    if (data && data.lead_phone) {
+      var phone = String(data.lead_phone);
+      callEl.href = "tel:" + phone.replace(/[^\d+]/g, "");
+      callEl.textContent = "Call " + phone;
+      callEl.classList.remove("hidden");
+      leadEl.textContent = phone;
+    } else {
+      leadEl.textContent = "";
+    }
+    setStatus("Claimed. The lead's details are in your dashboard.", "ok");
+  }
+
+  function showFailure(status) {
+    if (status === 409) {
+      titleEl.textContent = "Already claimed by someone else";
+      subEl.textContent = "Another agent got there first. Nothing more to do here.";
+      btn.disabled = true;
+      setStatus("Already claimed.", "warn");
+    } else if (status === 400 || status === 401 || status === 403) {
+      titleEl.textContent = "Link expired";
+      subEl.textContent = "Claim links only work for 3 minutes after they are sent.";
+      btn.disabled = true;
+      setStatus("Link expired, ask for a new one.", "err");
+    } else {
+      btn.disabled = false;
+      setStatus("Something went wrong (HTTP " + status + "). Tap to try again.", "err");
+    }
+  }
+
+  var busy = false;
+  btn.addEventListener("click", function () {
+    if (busy || !token) return;
+    busy = true;
+    btn.disabled = true;
+    setStatus("Claiming…");
+    fetch(CLAIM_ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: token }),
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        if (res.ok && data && data.claimed === true) showSuccess(data);
+        else showFailure(res.status);
+      });
+    }).catch(function () {
+      btn.disabled = false;
+      setStatus("Couldn't reach the server. Check your connection and tap again.", "err");
+    }).then(function () { busy = false; });
+  });
+})();
+</script>
+</body>
+</html>

@@ -103,6 +103,21 @@ export function isGenuineInboundLead(person, rules = {}, connectedAtS = 0) {
   return { enroll: true, reason: "ok" };
 }
 
+/**
+ * Which allowlist rule a person matched — evidence for the consent record
+ * ({ kind: "source" | "tag", value }), or null when nothing matches. Pure
+ * bookkeeping: it never decides enrollment (isGenuineInboundLead does), so a
+ * recorded label can never widen permission.
+ */
+export function matchedIntakeRule(person, rules = {}) {
+  const src = lc(person?.source);
+  const allowSources = (rules.allowSources ?? []).map(lc);
+  if (src && allowSources.includes(src)) return { kind: "source", value: src };
+  const allowTags = (rules.allowTags ?? []).map(lc);
+  const tag = tagList(person).find((t) => allowTags.includes(t));
+  return tag ? { kind: "tag", value: tag } : null;
+}
+
 /** Best-effort E.164 (US default) — the LEAD key, Twilio and the takeover
  * pause all compare phones as E.164 (ingest looks replies up by Twilio's
  * E.164 `From`, so a raw-formatted FUB phone could never match its own lead). */
