@@ -59,7 +59,6 @@ test("passes clean conversational text through unchanged", () => {
 // A lead who asks "are you a bot?" must get the model's honest answer, not the
 // generic "having trouble" fallback. Identity statements pass; instruction
 // leaks and contact-info leaks are still blocked regardless of identity text.
-import { readFileSync } from "node:fs";
 import { FILTERS } from "../lambda_src/ai/filter.mjs";
 
 test("identity: a truthful AI-assistant answer passes through unchanged", () => {
