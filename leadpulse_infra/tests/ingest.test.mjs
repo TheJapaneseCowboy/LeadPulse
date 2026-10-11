@@ -150,3 +150,21 @@ test("twilio-number-index queries in ingest and missed_call filter SK = METADATA
     assert.doesNotMatch(block, /Limit:\s*1/, rel);
   }
 });
+
+// Resubscribe evidence: the twilioHandler must write the consent-table row
+// BEFORE it clears the OPTOUT marker, and without a swallowing .catch, so a
+// failed evidence write leaves the lead suppressed (fail closed).
+test("twilioHandler: START writes resubscribe evidence to CONSENT_TABLE before clearing suppression, fatally", () => {
+  const src = readFileSync(new URL("../lambda_src/ingest/index.mjs", import.meta.url), "utf8");
+  const start = src.indexOf('if (action === "resubscribe") {');
+  assert.ok(start > 0, "resubscribe branch exists");
+  const block = src.slice(start, src.indexOf("LEAD_OPTIN", start));
+  const evidenceAt = block.indexOf("resubscribeEvidenceItem(");
+  const deleteAt = block.indexOf("DeleteCommand(");
+  assert.ok(evidenceAt > 0 && deleteAt > 0);
+  assert.ok(evidenceAt < deleteAt, "evidence row is written before the OPTOUT marker is deleted");
+  const put = block.slice(block.lastIndexOf("PutCommand(", evidenceAt), block.indexOf("}));", evidenceAt) + 4);
+  assert.match(put, /TableName:\s*process\.env\.CONSENT_TABLE/);
+  assert.match(put, /sid:\s*params\.MessageSid/);
+  assert.doesNotMatch(block.slice(0, deleteAt), /\.catch\(/, "the evidence write is not swallowed");
+});

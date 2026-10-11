@@ -39,7 +39,7 @@ import { isOptOut } from "./optout.mjs";            // TCPA opt-out keywords (pu
 import { buildConsentRecord } from "./consent.mjs"; // consent provenance (KAN-25, pure/tested)
 import {                                            // security helpers (KAN-66, pure/tested)
   verifyWebhookSignature, isFresh, hasConsent,
-  nonceKey, dedupKey, replyAction, replyGate, suppressionItem,
+  nonceKey, dedupKey, replyAction, replyGate, suppressionItem, resubscribeEvidenceItem,
 } from "./security.mjs";
 import { evaluateSourceConsent } from "./consent_policy.mjs"; // per-source consent policy (KAN-62, pure/tested)
 
@@ -343,6 +343,13 @@ export const twilioHandler = async (event) => {
 
     if (action === "resubscribe") {
       const ts = new Date().toISOString();
+      // Evidence FIRST, and fatal: the legal page promises a lead is re-contacted
+      // only on a documented new opt-in. If this write fails the catch below
+      // returns 500 and the suppression marker stays in place (fail closed).
+      await ddb.send(new PutCommand({
+        TableName: process.env.CONSENT_TABLE,
+        Item: resubscribeEvidenceItem({ teamId, phone: fromPhone, body, sid: params.MessageSid ?? params.SmsMessageSid ?? null }),
+      }));
       await ddb.send(new DeleteCommand({
         TableName: process.env.TABLE_NAME,
         Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
