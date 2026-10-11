@@ -71,9 +71,13 @@ read -p  "CRM type (follow_up_boss/sierra/kvcore): " CRM_TYPE
 read -p  "Plan (solo/team/brokerage):          " PLAN
 
 # ── Derived values ────────────────────────────────────────────────────────────
-TEAM_ID="TEAM-$(openssl rand -hex 8)"
+TEAM_ID="TEAM-$(openssl rand -hex 12)"      # same shape checkout mints (TEAM- + 24 hex)
 HMAC_SECRET="$(openssl rand -hex 32)"
-CREATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+CREATED_AT_MS="$(( $(date -u +%s) * 1000 ))"   # epoch ms, like stripe_webhook/verify.mjs buildTenantMetadataItem
+case "$PLAN" in
+  solo) MAX_AGENTS=1 ;; team) MAX_AGENTS=10 ;; brokerage) MAX_AGENTS=50 ;;
+  *) echo "ERROR: plan must be solo, team or brokerage (got '${PLAN}')" >&2; exit 2 ;;
+esac
 
 echo ""
 echo "→ Generated team ID: $TEAM_ID"
@@ -88,22 +92,34 @@ aws secretsmanager create-secret \
   --query "{Name:Name,ARN:ARN}"
 
 # ── Step 2: Write team record to DynamoDB ─────────────────────────────────────
+# Same item shape stripe_webhook writes on checkout (verify.mjs
+# buildTenantMetadataItem): every Lambda reads the tenant at
+# PK = "TEAM#<team_id>", SK = "METADATA" (dashboard/index.mjs, ingest/index.mjs,
+# ai/index.mjs, fub_lead_worker/index.mjs). A row keyed by the bare team id is
+# invisible to all of them. onboarding_complete is true because this script
+# creates the broker's Cognito user itself (no post-checkout onboarding screen).
+# Conditional put: never overwrite an existing tenant.
 echo "→ Writing team record to DynamoDB (${TABLE_NAME})..."
 aws dynamodb put-item \
   --table-name "$TABLE_NAME" \
   --region "$REGION" \
+  --condition-expression "attribute_not_exists(PK)" \
   --item "$(cat <<JSON
 {
-  "PK":                  {"S": "${TEAM_ID}"},
+  "PK":                  {"S": "TEAM#${TEAM_ID}"},
   "SK":                  {"S": "METADATA"},
+  "team_id":             {"S": "${TEAM_ID}"},
   "subscription_status": {"S": "active"},
+  "onboarding_complete": {"BOOL": true},
   "plan":                {"S": "${PLAN}"},
+  "max_agents":          {"N": "${MAX_AGENTS}"},
   "ai_persona_name":     {"S": "${AI_PERSONA_NAME}"},
   "brokerage_name":      {"S": "${BROKERAGE_NAME}"},
   "agent_name":          {"S": "${AGENT_NAME}"},
   "crm_type":            {"S": "${CRM_TYPE}"},
   "twilio_number":       {"S": "${TWILIO_NUMBER}"},
-  "created_at":          {"S": "${CREATED_AT}"}
+  "created_at":          {"N": "${CREATED_AT_MS}"},
+  "updated_at":          {"N": "${CREATED_AT_MS}"}
 }
 JSON
 )"

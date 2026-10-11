@@ -459,7 +459,17 @@ export const handler = async (event) => {
       })));
     } catch (err) {
       if (err?.name === "ConditionalCheckFailedException") {
-        // A newer event already applied — stale delivery, ack it.
+        // Two reasons share the failed condition (verify.mjs SUBSCRIPTION_STATUS_CONDITION):
+        //   • the tenant row does not exist yet — the lifecycle event overtook
+        //     checkout.session.completed (Stripe does not order deliveries) or
+        //     names a team that was never provisioned. 5xx → Stripe retries
+        //     (up to 3 days); the retry applies once provisioning has run.
+        //   • a newer event already applied — stale delivery, ack it.
+        const existing = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
+        if (!existing.Item) {
+          console.log(JSON.stringify({ level: "WARN", event: "SUBSCRIPTION_EVENT_TENANT_MISSING", teamId, type: stripeEvent.type, id: stripeEvent.id, ts: now }));
+          return { statusCode: 500, body: "tenant not provisioned yet" };
+        }
         console.log(JSON.stringify({ level: "INFO", event: "SUBSCRIPTION_EVENT_STALE", teamId, type: stripeEvent.type, created: stripeEvent.created, ts: now }));
         await markProcessed(stripeEvent.id);
         return { statusCode: 200, body: "stale" };

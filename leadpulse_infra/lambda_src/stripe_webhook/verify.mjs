@@ -55,13 +55,16 @@ export function subscriptionStatusFor(eventType) {
  *   active, trialing            → active
  *   past_due, unpaid            → past_due   (unpaid = dunning exhausted but not canceled; keep gated as past_due
  *                                             — number_release treats it as releasable via RELEASABLE_STATUSES)
+ *   paused                      → past_due   (trial ended with no payment method and
+ *                                             trial_settings.end_behavior = pause: Stripe stops invoicing, so
+ *                                             service stops; `updated` with status active arrives on resume)
  *   canceled, incomplete_expired→ canceled
- *   incomplete, paused, other   → null (leave the stored status alone)
+ *   incomplete, other           → null (leave the stored status alone)
  */
 export function statusFromStripeObject(objectStatus) {
   return {
     active: "active", trialing: "active",
-    past_due: "past_due", unpaid: "past_due",
+    past_due: "past_due", unpaid: "past_due", paused: "past_due",
     canceled: "canceled", incomplete_expired: "canceled",
   }[objectStatus] ?? null;
 }
@@ -71,7 +74,12 @@ export function statusFromStripeObject(objectStatus) {
  * previously mapped to "active" unconditionally — an `updated` carrying
  * status "canceled" (cancel_at_period_end reaching its end, or arriving after
  * `deleted`) resurrected a dead tenant. Now:
- *   subscription.created/updated → from data.object.status (fallback: event map)
+ *   subscription.created/updated → from data.object.status; the event-type map
+ *                                   is the fallback ONLY when the payload carries
+ *                                   no status at all. A status Stripe sends that
+ *                                   we do not map (incomplete, a new state) is
+ *                                   unhandled: the stored status is left alone
+ *                                   instead of being overwritten with "active".
  *   subscription.deleted         → canceled (regardless of object status)
  *   invoice.payment_failed       → past_due
  */
@@ -79,7 +87,9 @@ export function subscriptionStatusForEvent(eventType, dataObject) {
   if (eventType === "customer.subscription.deleted") return "canceled";
   if (eventType === "invoice.payment_failed")        return "past_due";
   if (eventType === "customer.subscription.created" || eventType === "customer.subscription.updated") {
-    return statusFromStripeObject(dataObject?.status) ?? subscriptionStatusFor(eventType);
+    const objectStatus = dataObject?.status;
+    if (typeof objectStatus === "string" && objectStatus !== "") return statusFromStripeObject(objectStatus);
+    return subscriptionStatusFor(eventType);
   }
   return null;
 }
@@ -99,14 +109,25 @@ export const STRIPE_EVENT_DEDUP_CONDITION = "attribute_not_exists(PK)";
  * Ordering guard for status writes: only apply an event whose `created` is at
  * or after the last applied one, so a late-arriving stale `updated` cannot
  * overwrite a newer `deleted`. First write (no stored ts) always applies.
+ *
+ * Existence guard: the write requires the tenant row to exist. Stripe does
+ * not order deliveries, so `customer.subscription.created` can arrive BEFORE
+ * `checkout.session.completed`; an unconditional UpdateItem then created a
+ * stub TEAM METADATA row (status only) and the real provisioning put, which
+ * is conditional on attribute_not_exists(PK), was skipped: no team_id, plan,
+ * max_agents or onboarding gate. The handler answers 5xx for a missing tenant
+ * so Stripe retries after checkout provisioned it.
  */
+export const SUBSCRIPTION_STATUS_CONDITION =
+  "attribute_exists(PK) AND (attribute_not_exists(stripe_event_created) OR stripe_event_created <= :c)";
+
 export function subscriptionStatusUpdateParams({ tableName, teamId, status, eventCreatedS, nowMs = Date.now() }) {
   if (!tableName || !teamId || !status) throw new Error("tableName, teamId, status required");
   return {
     TableName:                 tableName,
     Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },
     UpdateExpression:          "SET subscription_status = :s, updated_at = :t, stripe_event_created = :c",
-    ConditionExpression:       "attribute_not_exists(stripe_event_created) OR stripe_event_created <= :c",
+    ConditionExpression:       SUBSCRIPTION_STATUS_CONDITION,
     ExpressionAttributeValues: { ":s": status, ":t": nowMs, ":c": Number(eventCreatedS ?? 0) },
   };
 }

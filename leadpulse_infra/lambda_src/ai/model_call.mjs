@@ -27,6 +27,34 @@ export const DEFAULT_BACKOFF_MS   = [1000, 2000];
 export const RETRY_AFTER_CAP_MS   = 10_000;
 export const MAX_HISTORY_TURNS    = 40;
 
+/**
+ * Worst case one callModel() can take with the defaults: every attempt runs
+ * to its timeout and every backoff is the server-capped retry-after.
+ *   3 × 30 s + 2 × 10 s = 110 s.
+ */
+export function worstCaseCallMs({ timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, retryAfterCapMs = RETRY_AFTER_CAP_MS } = {}) {
+  const attempts = 1 + Math.max(0, retries);
+  return attempts * timeoutMs + Math.max(0, retries) * retryAfterCapMs;
+}
+
+/**
+ * Remaining Lambda time a record needs before the handler may START it: the
+ * worst-case model call plus headroom for the DynamoDB / Twilio / invoke
+ * round trips of one turn. The ai handler processes its SQS batch
+ * sequentially inside one 240 s run (lambda.tf), so a record is started only
+ * when it can finish even in the worst case; otherwise it is reported as a
+ * batch item failure untouched (no turn marker, no model call) and SQS
+ * redelivers it, instead of the whole run being killed mid-turn.
+ * 240 s admits two worst-case records back to back (240 − 110 = 130 ≥ 125).
+ */
+export const RECORD_TIME_BUDGET_MS = worstCaseCallMs() + 15_000;
+
+/** True when a record may be started with `remainingMs` left in the run (Infinity / non-number = no limit known). */
+export function hasTimeBudget(remainingMs, budgetMs = RECORD_TIME_BUDGET_MS) {
+  if (typeof remainingMs !== "number" || Number.isNaN(remainingMs)) return true;
+  return remainingMs >= budgetMs;
+}
+
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const defaultLog   = (entry) => console.log(JSON.stringify({ ...entry, ts: Date.now() }));
 
