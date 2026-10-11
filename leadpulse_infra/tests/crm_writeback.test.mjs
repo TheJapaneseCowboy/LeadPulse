@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  normalizeBooleanIndicator, parseQualification, formatConversationNote,
+  normalizeBooleanIndicator, isUnknown, parseQualification, formatConversationNote,
   formatTranscript, TRANSCRIPT_MAX_CHARS,
   normalizeAppointment, buildWritebackNote,
   buildFubEventBody, buildFubAppointmentBody, extractFubPersonId,
@@ -48,6 +48,119 @@ test("formatConversationNote: full summary with lead header", () => {
 test("formatConversationNote: unparseable qualification → graceful fallback", () => {
   const note = formatConversationNote("garbage", LEAD);
   assert.match(note, /Qualification data not available\./);
+});
+
+// ── Explicit-request handoff: next_step + literal "unknown" values ──────────
+const QUAL_EXPLICIT = 'Of course!\nQUALIFICATION_COMPLETE: {"timeline":"unknown","price_range":"unknown","pre_approved":"unknown","living_situation":"unknown","motivation":"unknown","is_hot":true,"next_step":"wants a showing today"}';
+const QUAL_WITH_STEP = 'QUALIFICATION_COMPLETE: {"timeline":"3 months","price_range":"400-500k","pre_approved":true,"living_situation":"renting","motivation":"growing family","is_hot":true,"next_step":"wants a call Tuesday"}';
+
+test("isUnknown: only the literal \"unknown\" (any case / padding) is unknown", () => {
+  assert.equal(isUnknown("unknown"), true);
+  assert.equal(isUnknown("  UNKNOWN "), true);
+  assert.equal(isUnknown("known"), false);
+  assert.equal(isUnknown(""), false);
+  assert.equal(isUnknown(undefined), false);
+  assert.equal(isUnknown(null), false);
+  assert.equal(isUnknown(false), false);
+  assert.equal(isUnknown(true), false);
+  assert.equal(isUnknown(0), false);
+});
+
+test("parseQualification: payload with next_step is parsed, field preserved verbatim", () => {
+  const q = parseQualification(QUAL_WITH_STEP);
+  assert.equal(q.next_step, "wants a call Tuesday");
+  assert.equal(q.timeline, "3 months");
+  assert.equal(q.pre_approved, true);
+});
+test("parseQualification: payload without next_step parses exactly as before (no synthesized field)", () => {
+  const q = parseQualification(QUAL);
+  assert.equal("next_step" in q, false);
+  assert.equal(q.next_step, undefined);
+});
+test("parseQualification: explicit-request payload keeps literal \"unknown\" strings (no coercion)", () => {
+  const q = parseQualification(QUAL_EXPLICIT);
+  assert.equal(q.timeline, "unknown");
+  assert.equal(q.pre_approved, "unknown");
+  assert.equal(q.is_hot, true);
+  assert.equal(q.next_step, "wants a showing today");
+});
+test("parseQualification: malformed next_step payload → null, same as any malformed JSON", () => {
+  assert.equal(parseQualification('QUALIFICATION_COMPLETE: {"next_step":"wants a tour",}'), null); // trailing comma
+  assert.equal(parseQualification('QUALIFICATION_COMPLETE: {"next_step":"unterminated}'), null);
+  assert.equal(parseQualification('QUALIFICATION_COMPLETE: "not an object"'), null);
+});
+
+test("formatConversationNote: explicit-request payload prints every unknown as \"unknown\" and the Next step line", () => {
+  const note = formatConversationNote(QUAL_EXPLICIT, LEAD);
+  assert.match(note, /Timeline: {10}unknown/);
+  assert.match(note, /Price range: {6}unknown/);
+  assert.match(note, /Pre-approved: {5}unknown/);          // not "No"
+  assert.match(note, /Living situation: unknown/);
+  assert.match(note, /Motivation: {7}unknown/);
+  assert.match(note, /Hot lead: {9}Yes/);
+  assert.match(note, /Next step: {8}wants a showing today/);
+  assert.doesNotMatch(note, /undefined/);
+  assert.doesNotMatch(note, /not provided/);
+});
+test("formatConversationNote: 5-point payload with next_step prints the Next step line after Hot lead", () => {
+  const note = formatConversationNote(QUAL_WITH_STEP, LEAD);
+  assert.match(note, /Hot lead: {9}Yes\n➡️ Next step: {8}wants a call Tuesday$/);
+  assert.match(note, /Pre-approved: {5}Yes/);
+});
+test("formatConversationNote: legacy payload without next_step is byte-identical to before (no Next step line)", () => {
+  const note = formatConversationNote(QUAL, LEAD);
+  assert.doesNotMatch(note, /Next step/);
+  assert.equal(note, [
+    "📱 LeadPulse AI Qualification Summary",
+    "Lead: Jane Q Public | +15551234567",
+    "Source: zillow | Property: 12 Elm St",
+    "",
+    "⏱ Timeline:          3 months",
+    "💰 Price range:      400-500k",
+    "✅ Pre-approved:     Yes",
+    "🏠 Living situation: renting",
+    "🎯 Motivation:       growing family",
+    "🔥 Hot lead:         Yes",
+  ].join("\n"));
+});
+test("formatConversationNote: next_step \"unknown\" prints as unknown; empty / null / non-string next_step prints no line", () => {
+  assert.match(formatConversationNote('QUALIFICATION_COMPLETE: {"is_hot":true,"next_step":"unknown"}', LEAD), /Next step: {8}unknown/);
+  for (const v of ['""', '"   "', "null", "12", "{}"]) {
+    const note = formatConversationNote(`QUALIFICATION_COMPLETE: {"is_hot":true,"next_step":${v}}`, LEAD);
+    assert.doesNotMatch(note, /Next step/, `next_step=${v}`);
+    assert.doesNotMatch(note, /undefined/, `next_step=${v}`);
+  }
+});
+test("formatConversationNote: unknown is_hot prints unknown (not No), missing fields still print not provided", () => {
+  const note = formatConversationNote('QUALIFICATION_COMPLETE: {"is_hot":"unknown","pre_approved":"unknown"}', LEAD);
+  assert.match(note, /Hot lead: {9}unknown/);
+  assert.match(note, /Pre-approved: {5}unknown/);
+  assert.match(note, /Timeline: {10}not provided/);
+});
+test("formatConversationNote: malformed JSON with next_step inside → existing graceful fallback", () => {
+  const note = formatConversationNote('QUALIFICATION_COMPLETE: {"next_step":"wants a tour",}', LEAD);
+  assert.match(note, /Qualification data not available\./);
+  assert.doesNotMatch(note, /Next step/);
+});
+
+test("buildWritebackNote: Next step line rides inside the summary section, ahead of the transcript", () => {
+  const note = buildWritebackNote({ qualification: QUAL_EXPLICIT, lead: LEAD, transcript: [{ role: "user", content: "can I see it today?" }] });
+  assert.ok(note.indexOf("Next step:") < note.indexOf("Full conversation transcript"));
+  assert.match(note, /Next step: {8}wants a showing today/);
+});
+
+test("buildFubEventBody: explicit-request payload (is_hot true, rest unknown) tags hot", () => {
+  assert.deepEqual(buildFubEventBody({ lead: LEAD, qualification: QUAL_EXPLICIT, note: "N" }).tags, ["LeadPulse AI", "zillow", "hot"]);
+});
+test("buildFubEventBody: is_hot \"unknown\" is treated as missing → nurture, never hot", () => {
+  assert.deepEqual(buildFubEventBody({ lead: LEAD, qualification: 'QUALIFICATION_COMPLETE: {"is_hot":"unknown","next_step":"unknown"}', note: "N" }).tags, ["LeadPulse AI", "zillow", "nurture"]);
+  assert.deepEqual(buildFubEventBody({ lead: LEAD, qualification: 'QUALIFICATION_COMPLETE: {"is_hot":false}', note: "N" }).tags, ["LeadPulse AI", "zillow", "nurture"]);
+});
+
+test("deriveIdempotencyKey: a different next_step is a different qualification event", () => {
+  const a = deriveIdempotencyKey({ teamId: "t1", phone: "p1", qualification: 'QUALIFICATION_COMPLETE: {"is_hot":true,"next_step":"wants a call"}' });
+  const b = deriveIdempotencyKey({ teamId: "t1", phone: "p1", qualification: 'QUALIFICATION_COMPLETE: {"is_hot":true,"next_step":"wants a tour"}' });
+  assert.notEqual(a, b);
 });
 
 // ── formatTranscript ─────────────────────────────────────────────────────────

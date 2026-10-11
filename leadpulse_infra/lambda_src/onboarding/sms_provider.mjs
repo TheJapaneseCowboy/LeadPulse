@@ -12,11 +12,40 @@
  *   2. the destination is a fictional number  — +1 500 555 xxxx (NANP fictional
  *      block the simulator uses for every mock lead and agent). Belt-and-braces:
  *      even a code path that forgot to pass `team` cannot text a real phone.
+ *
+ * Send-time tenant state (emergency stop). After the simulated guards and
+ * before any carrier call, the tenant's METADATA decides whether a real send
+ * is allowed at all:
+ *   - `sending_paused === true`               — operator emergency stop
+ *                                               (tooling_test_scripts/pause_sending.mjs)
+ *   - `subscription_status` not in             — fail closed: missing/null/other
+ *     ALLOWED_SUBSCRIPTION_STATES                states (canceled, past_due, ...)
+ *                                               and a missing team all block
+ * Either yields the `paused` route: sendSms logs SEND_PAUSED and returns a
+ * non-sent result ({ sid: null, paused: true, status: "paused", reason })
+ * WITHOUT throwing, so a sweep over many tenants is never aborted by one
+ * paused tenant. The simulated routes win over `paused` on purpose: a
+ * simulated tenant keeps capturing SIMSMS rows whatever its state, so the
+ * mock view keeps working.
+ *
+ * KNOWN LIMIT: callers treat a resolved sendSms as "sent" (nurture advances
+ * the drip step, outbox_flush deletes the SYS#OUTBOX item, ai/missed_call
+ * persist the assistant turn). A message refused here is dropped, not queued:
+ * un-pausing does not replay it. The SEND_PAUSED log is the record of what
+ * was refused.
  */
 
 export const SIM_SMS_SID_PREFIX  = "SIM";
 export const SIM_SMS_TTL_S       = 30 * 86_400;
 export const FICTIONAL_E164_PREFIX = "+1500555";
+/**
+ * The only subscription states a carrier send is allowed in. The product
+ * writes exactly one live state, "active" (stripe_webhook/verify.mjs
+ * buildTenantMetadataItem, scripts/onboard_tenant.sh, simulator/sim_tenant.mjs;
+ * Stripe's "trialing" is stored as "active"). Adding a state is a commercial
+ * decision made here, in one place.
+ */
+export const ALLOWED_SUBSCRIPTION_STATES = Object.freeze(["active"]);
 
 /** True when the tenant's METADATA item marks it as a dev-simulator tenant. */
 export function isSimulatedTeam(team) {
@@ -59,10 +88,36 @@ export function simSmsItem({ teamId, to, from, body, nowMs = Date.now(), seq = 0
   };
 }
 
-/** Which path `sendSms` takes for this (team, to). Exported for tests + logging. */
+/** True when an operator has flipped the tenant's emergency stop. */
+export function isSendingPaused(team) {
+  return team?.sending_paused === true;
+}
+
+/** True only when the tenant record carries a live subscription state (fail closed). */
+export function isSubscriptionLive(team, allowed = ALLOWED_SUBSCRIPTION_STATES) {
+  const s = team?.subscription_status;
+  return typeof s === "string" && allowed.includes(s);
+}
+
+/**
+ * Why a real send is blocked for this tenant, or null when it may send. The
+ * operator flag wins over the subscription state so the log names the
+ * deliberate stop when both apply.
+ */
+export function pauseReason(team) {
+  if (isSendingPaused(team)) return "sending_paused";
+  if (!isSubscriptionLive(team)) return "subscription_inactive";
+  return null;
+}
+
+/**
+ * Which path `sendSms` takes for this (team, to). Exported for tests + logging.
+ * Precedence: simulated (tenant flag, then fictional number) → paused → real.
+ */
 export function smsRoute({ team, to } = {}) {
   if (isSimulatedTeam(team)) return "simulated";
   if (isFictionalNumber(to)) return "simulated_fictional";
+  if (pauseReason(team)) return "paused";
   return "real";
 }
 
@@ -74,7 +129,8 @@ export function smsRoute({ team, to } = {}) {
  * `sendReal({ to, from, body })` is the Twilio call; `putSim(item)` persists the
  * captured row. putSim failures are logged and swallowed: a simulated tenant
  * must never fall through to a carrier because DynamoDB hiccupped, and a
- * missing capture is only a gap in the mock log.
+ * missing capture is only a gap in the mock log. On the `paused` route neither
+ * is called: the result is { sid: null, paused: true, status: "paused", reason }.
  */
 export function makeSmsSender({ sendReal, putSim, log = () => {} } = {}) {
   if (typeof sendReal !== "function") throw new Error("makeSmsSender: sendReal required");
@@ -84,6 +140,15 @@ export function makeSmsSender({ sendReal, putSim, log = () => {} } = {}) {
     if (route === "real") return sendReal({ to, from, body });
 
     const tid  = teamId ?? team?.team_id ?? "UNKNOWN";
+    if (route === "paused") {
+      const reason = pauseReason(team);
+      log({
+        level: "WARN", event: "SEND_PAUSED", teamId: tid, route, reason,
+        subscription_status: team?.subscription_status ?? null,
+        to_suffix: String(to ?? "").slice(-4), ts: Date.now(),
+      });
+      return { sid: null, paused: true, status: "paused", reason };
+    }
     const item = simSmsItem({ teamId: tid, to, from, body, seq: seq++, purpose });
     try {
       if (typeof putSim === "function") await putSim(item);

@@ -1,6 +1,6 @@
 /**
  * NURTURE LAMBDA — hourly drip sweep (EventBridge)
- * Respects TCPA quiet hours (8am–9pm local time per lead area code).
+ * Respects TCPA quiet hours (8am–8pm local time per lead area code).
  * Queries nurture_queue by GSI (due-index), advances sequence steps.
  *
  * ── FIXES ──────────────────────────────────────────────────────────────────
@@ -8,7 +8,7 @@
  *         The condition was `hour < 13 || hour >= 2` which is true for
  *         ALL integers (any hour is either < 13 or >= 2). This permanently
  *         blocked every nurture message from ever being sent.
- *         Fixed: proper 8am–9pm window in the lead's local timezone.
+ *         Fixed: proper 8am–8pm window in the lead's local timezone.
  *         Production path: use area code → timezone mapping.
  *         Current path: best-effort UTC offset lookup by area code prefix.
  *
@@ -43,7 +43,8 @@ async function getSecrets() {
   return _sec;
 }
 
-// FIX 1 — proper quiet hours: no contact before 8am or after 9pm local time.
+// FIX 1 — proper quiet hours: no contact before 8am or at/after 8pm local time
+// (same 8pm cutoff as ai/comms.mjs QUIET_START_HOUR: FL, OK and MD forbid later texts).
 // Area code → approximate UTC offset map (US coverage; expand as needed).
 // Production: use a proper tz database (e.g., libphonenumber + tzdata).
 const AREA_CODE_OFFSETS = {
@@ -68,10 +69,10 @@ function getLocalHour(phone) {
 }
 
 // FIX 1 — was: `hour < 13 || hour >= 2` (true for every possible hour)
-// Now:    true when local hour is before 8am or at/after 9pm (TCPA-safe window)
+// Now:    true when local hour is before 8am or at/after 8pm (TCPA-safe window)
 function isQuietHours(phone) {
   const localHour = getLocalHour(phone);
-  return localHour < 8 || localHour >= 21;
+  return localHour < 8 || localHour >= 20;
 }
 
 export const handler = async () => {
