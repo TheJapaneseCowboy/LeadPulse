@@ -220,6 +220,8 @@ locals {
     "GET /v1/billing",
     "POST /v1/billing",
     "PUT /v1/config/crm",
+    "GET /v1/config/fub-intake", # FUB intake allowlist: which lead sources/tags the AI may text (dashboard/intake_rules.mjs)
+    "PUT /v1/config/fub-intake", # audited update, broker = actor; default-deny until set
     "GET /v1/lpp/scores",
     "GET /v1/appointments",
     "GET /v1/team/status",

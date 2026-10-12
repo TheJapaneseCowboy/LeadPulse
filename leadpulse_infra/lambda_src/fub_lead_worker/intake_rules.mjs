@@ -1,8 +1,9 @@
 /**
  * Pure intake-rules helpers — node builtins only, unit-tested (tests/intake_rules.test.mjs).
  *
- * Two jobs, both shared between the worker and the operator tooling
- * (tooling_test_scripts/set_intake_rules.mjs):
+ * Two jobs, shared between the worker, the operator tooling
+ * (tooling_test_scripts/set_intake_rules.mjs) and the broker dashboard
+ * (dashboard/intake_rules.mjs is a byte-identical copy, drift-guarded in tests):
  *
  *   1. Tenant liveness for enrollment: `isTenantActive(team)`. The worker
  *      fails CLOSED on a missing or non-live subscription state, mirroring
@@ -90,7 +91,7 @@ export function diffRules(before, after) {
  * Audit entry appended to METADATA.fub_intake_audit. Deliberately narrow: no
  * credentials, no lead data, no identifiers beyond the tenant id and actor.
  */
-export function intakeAuditEntry({ actor, environment, teamId, reason, before, after, nowMs = Date.now() } = {}) {
+export function intakeAuditEntry({ actor, environment, teamId, reason, before, after, nowMs = Date.now(), tool = "set_intake_rules" } = {}) {
   if (!actor || !environment || !teamId) throw new Error("actor, environment, teamId required");
   if (!reason || !String(reason).trim()) throw new Error("reason required");
   return {
@@ -102,7 +103,7 @@ export function intakeAuditEntry({ actor, environment, teamId, reason, before, a
     reason: String(reason).trim().slice(0, 300),
     before: { sources: [...before.sources], tags: [...before.tags] },
     after:  { sources: [...after.sources],  tags: [...after.tags]  },
-    tool: "set_intake_rules",
+    tool: String(tool),
   };
 }
 

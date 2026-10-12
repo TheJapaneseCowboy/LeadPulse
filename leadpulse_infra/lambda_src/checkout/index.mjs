@@ -11,7 +11,7 @@ import {                                                      // KAN-70 — pure
   MAX_FOUNDERS, COUNTER_KEY, verifyFounderToken, normalizeEmail,
   founderRecordKey, grantRecordKey, reservationKey, reservationItem,
 } from "./founders.mjs";
-import { TRIAL_DAYS } from "./trial.mjs";   // trial length: single source of truth (drift-guarded vs billing_cleanup in tests)
+import { trialDaysFor } from "./trial.mjs";   // trial length per plan: single source of truth (TRIAL_DAYS drift-guarded vs billing_cleanup in tests)
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
 const ddb      = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -202,11 +202,13 @@ export const handler = async (event) => {
       //          events (subscription.updated, invoice.payment_failed, etc.).
       //          WITHOUT this, every downstream Stripe webhook loses the team_id.
       subscription_data: {
-        // 7-day free trial — MUST match the advertised trial on every pricing
-        // page (site copy is grep-checked against "7-day"); card is collected
-        // up front, first charge on day 8. Founders forever-coupon stacks: the
-        // 50% discount applies from the first post-trial invoice onward.
-        trial_period_days: TRIAL_DAYS,
+        // Solo/Brokerage: 7-day free trial — MUST match the advertised trial on
+        // their pricing pages (site copy is grep-checked against "7-day"); card
+        // is collected up front, first charge on day 8. Founders forever-coupon
+        // stacks: the 50% discount applies from the first post-trial invoice.
+        // Team pilot: trialDaysFor("team") === 0 → no trial_period_days at all,
+        // Stripe charges the first $497 at checkout and the tenant is live at once.
+        ...(trialDaysFor(plan) > 0 ? { trial_period_days: trialDaysFor(plan) } : {}),
         metadata: {
           team_id: teamId,
           plan: plan,

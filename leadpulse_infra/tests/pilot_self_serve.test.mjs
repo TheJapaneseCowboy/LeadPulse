@@ -1,0 +1,113 @@
+/**
+ * Self-serve Team pilot (2026-10-12, Karoly): a team pays by card, onboards,
+ * picks which Follow Up Boss lead sources the AI texts, and submits texting
+ * registration — all without an operator. Static contracts over the shipped
+ * files plus the pure helpers, in the same style as pricing_team_cta.test.mjs.
+ *
+ *   1. Checkout: the Team pilot has NO trial (charged at checkout); Solo and
+ *      Brokerage keep TRIAL_DAYS, and the lambda only sends trial_period_days
+ *      when the plan has one.
+ *   2. Site: the Team CTA is a data-plan="team" checkout button on index.html
+ *      and team.html (no more mailto), behind the Terms/Privacy consent.
+ *   3. Dashboard: GET/PUT /v1/config/fub-intake exist in API Gateway, are
+ *      handled by the dashboard Lambda, are broker-only at the authorizer,
+ *      and the dashboard page calls them. The helper module the Lambda uses is
+ *      a byte-identical copy of the worker's (per-directory zips).
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { TRIAL_DAYS, NO_TRIAL_PLANS, trialDaysFor } from "../lambda_src/checkout/trial.mjs";
+import { isAuthorized } from "../lambda_src/authorizer/auth.mjs";
+import { intakeAuditEntry } from "../lambda_src/dashboard/intake_rules.mjs";
+
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
+const live = (html) => html.replace(/<!--[\s\S]*?-->/g, "");
+const index     = read("../../code/website/index.html");
+const teamPage  = read("../../code/website/subpages/team.html");
+const checkoutJs = read("../../code/website/script/checkout.js");
+const checkoutFn = read("../lambda_src/checkout/index.mjs");
+const dashHtml  = read("../../code/dashboard/index.html");
+const dashFn    = read("../lambda_src/dashboard/index.mjs");
+const tf        = read("../apigateway.tf");
+
+// ── 1. trial policy ───────────────────────────────────────────────────────────
+test("Team pilot is paid from day one; Solo and Brokerage keep the trial", () => {
+  assert.deepEqual([...NO_TRIAL_PLANS], ["team"]);
+  assert.equal(trialDaysFor("team"), 0);
+  assert.equal(trialDaysFor("TEAM"), 0, "plan names are case-insensitive, like checkout lowercases them");
+  assert.equal(trialDaysFor("solo"), TRIAL_DAYS);
+  assert.equal(trialDaysFor("brokerage"), TRIAL_DAYS);
+  assert.equal(trialDaysFor(undefined), TRIAL_DAYS, "unknown/missing plan falls back to the default (checkout 400s before this matters)");
+});
+test("checkout lambda sends trial_period_days only when the plan has a trial", () => {
+  assert.match(checkoutFn, /import \{ trialDaysFor \} from "\.\/trial\.mjs"/, "checkout must use the per-plan helper");
+  assert.doesNotMatch(checkoutFn, /trial_period_days:\s*TRIAL_DAYS/, "the flat 7-day trial for every plan is back");
+  assert.match(checkoutFn, /\.\.\.\(trialDaysFor\(plan\) > 0 \? \{ trial_period_days: trialDaysFor\(plan\) \} : \{\}\)/, "trial_period_days must be omitted (not 0) for the Team pilot — Stripe rejects 0");
+});
+
+// ── 2. site CTAs ──────────────────────────────────────────────────────────────
+test("index.html Team card is a Stripe checkout button for plan=team (no mailto, $497, no trial copy)", () => {
+  const card = live(index).slice(live(index).indexOf('<div class="tier">Team</div>') - 200, live(index).indexOf('<div class="tier">Team</div>') + 1400);
+  assert.match(card, /<button class="btn btn-primary" id="team-cta" data-plan="team">[^<]*\$497[^<]*<\/button>/, "#team-cta must be a data-plan=team button showing $497");
+  assert.doesNotMatch(card, /mailto:/, "the pilot mailto must be gone from the Team card");
+  assert.doesNotMatch(card, /free trial/i);
+  assert.match(card, /href="\/subpages\/team\.html"/, "Pilot details link should stay");
+});
+test("team.html hero has the plan=team button behind the Terms/Privacy consent; nav and final CTA jump to it", () => {
+  const page = live(teamPage);
+  const buttons = [...page.matchAll(/<button class="btn btn-primary" data-plan="team">([^<]*)<\/button>/g)];
+  assert.equal(buttons.length, 1, "exactly one checkout button (the hero); other CTAs link to #start");
+  assert.match(buttons[0][1], /\$497/);
+  assert.doesNotMatch(page, /mailto:support@appointmentturn\.com\?subject=AppointmentTurn%20pilot/, "pilot-request mailto must be gone");
+  assert.match(page, /<div class="trial-consent-block" id="start">/, "consent block (checkout.js scrolls to #start)");
+  assert.match(page, /<input type="checkbox" id="trial-consent" \/>/, "checkout.js requires #trial-consent when present");
+  assert.match(page, /id="trial-msg"/);
+  assert.match(page, /legal\.html#terms/); assert.match(page, /legal\.html#privacy/);
+  assert.match(page, /charged \$497 today/, "consent copy must say the card is charged today (no trial)");
+  assert.ok((page.match(/href="#start"[^>]*>Start the pilot<\/a>/g) || []).length >= 2, "nav + final CTA link to #start");
+  assert.doesNotMatch(page, /free trial/i, "no trial wording on the Team path");
+  assert.match(page, /<script src="\/script\/checkout\.js"><\/script>/, "team.html must load checkout.js for the button to work");
+});
+test("checkout.js wires every [data-plan] button, posts only the plan name, and disables them while paused", () => {
+  assert.match(checkoutJs, /querySelectorAll\("\[data-plan\]"\)\.forEach\(function \(b\) \{\s*b\.addEventListener\("click"/);
+  assert.match(checkoutJs, /payload = \{ plan: plan \}/);
+  assert.match(checkoutJs, /querySelectorAll\("\[data-plan\]"\)\.forEach\(function \(b\) \{\s*b\.disabled = true;/, "paused state must disable the Team button too");
+  assert.doesNotMatch(checkoutJs, /start your trial/i, "consent prompt must be plan-neutral (Team has no trial)");
+});
+
+// ── 3. dashboard intake allowlist ─────────────────────────────────────────────
+const INTAKE_ROUTES = ["GET /v1/config/fub-intake", "PUT /v1/config/fub-intake"];
+test("fub-intake routes are in apigateway.tf dashboard_routes and handled by the dashboard Lambda", () => {
+  for (const r of INTAKE_ROUTES) {
+    assert.ok(tf.includes(`"${r}"`), `${r} missing from apigateway.tf dashboard_routes`);
+    assert.ok(dashFn.includes(`route === "${r}"`), `${r} not handled in dashboard/index.mjs`);
+  }
+  assert.match(dashFn, /if \(route === "PUT \/v1\/config\/fub-intake"\) \{\s*if \(role !== "broker"\) return json\(403/, "PUT must check the broker role in-handler too");
+  assert.match(dashFn, /intakeRulesUpdateParams\(\{ tableName: process\.env\.TABLE_NAME, teamId, rules: after, audit \}\)/, "must reuse the audited conditional UpdateItem");
+  assert.match(dashFn, /tool: "dashboard"/, "audit entries from the dashboard must be labelled");
+});
+test("fub-intake routes are broker-only at the authorizer (prefix rules)", () => {
+  for (const r of INTAKE_ROUTES) {
+    assert.equal(isAuthorized("broker", r), true, r);
+    assert.equal(isAuthorized("agent", r), false, r);
+  }
+});
+test("dashboard page loads and saves the allowlist with the session cookie, renders with textContent only", () => {
+  assert.ok(dashHtml.includes("/v1/config/fub-intake"));
+  assert.match(dashHtml, /method: 'PUT', credentials: 'include'[^\n]*fub-intake|fub-intake[^\n]*method: 'PUT'/, "save must PUT with credentials");
+  assert.match(dashHtml, /id="intake-sources"/); assert.match(dashHtml, /id="intake-save"/); assert.match(dashHtml, /id="intake-chip"/);
+  const intakeJs = dashHtml.slice(dashHtml.indexOf("function renderIntake"), dashHtml.indexOf("function showFubBanner"));
+  assert.ok(intakeJs.length > 0, "intake JS block missing");
+  assert.doesNotMatch(intakeJs, /innerHTML/, "allowlist values are user data: textContent only");
+  assert.match(dashHtml, /loadIntake\(\);/, "must load on dashboard boot");
+  assert.match(dashHtml, /no leads are texted/i, "the default-deny state must be spelled out to the broker");
+});
+test("dashboard/intake_rules.mjs is a byte-identical copy of fub_lead_worker/intake_rules.mjs", () => {
+  assert.equal(read("../lambda_src/dashboard/intake_rules.mjs"), read("../lambda_src/fub_lead_worker/intake_rules.mjs"));
+});
+test("intakeAuditEntry labels the tool (dashboard vs operator script) and defaults to the script", () => {
+  const base = { actor: "broker@example.com", environment: "dev", teamId: "TEAM-x", reason: "dashboard", before: { sources: [], tags: [] }, after: { sources: ["zillow"], tags: [] } };
+  assert.equal(intakeAuditEntry(base).tool, "set_intake_rules");
+  assert.equal(intakeAuditEntry({ ...base, tool: "dashboard" }).tool, "dashboard");
+});
