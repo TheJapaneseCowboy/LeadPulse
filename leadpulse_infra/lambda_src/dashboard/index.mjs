@@ -31,6 +31,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs"; // durable 
 import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3DeleteBatches } from "./account_purge.mjs"; // account-delete (unit-tested, pure)
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./billing_config.mjs"; // KAN-65 (pure, tested)
+import { currentRules, validateIntakeRules, diffRules, intakeAuditEntry, intakeRulesUpdateParams, readbackMatches } from "./intake_rules.mjs"; // FUB intake allowlist (byte-identical copy of fub_lead_worker/intake_rules.mjs, drift-guarded)
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
@@ -874,6 +875,36 @@ export const handler = async (event) => {
       }
       const session = await resp.json();
       return json(200, { url: session.url });
+    }
+
+    // ── Broker: FUB intake allowlist — which lead sources / tags the AI may text ──
+    // Default-deny lives in fub_lead_worker/gate.mjs: until at least one source or
+    // tag is listed, NO Follow Up Boss lead is enrolled (no_rules_configured). This
+    // is the self-serve twin of tooling_test_scripts/set_intake_rules.mjs: same pure
+    // helpers, same conditional UpdateItem, same audit entry (actor = the broker).
+    if (route === "GET /v1/config/fub-intake") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      const team = await getTeamMeta(doc, teamId);
+      if (!team) return json(404, { error: "team not found" });
+      const rules = currentRules(team);
+      return json(200, { ...rules, configured: rules.sources.length + rules.tags.length > 0, audit_entries: Array.isArray(team.fub_intake_audit) ? team.fub_intake_audit.length : 0 });
+    }
+    if (route === "PUT /v1/config/fub-intake") {
+      if (role !== "broker") return json(403, { error: "brokers only" });
+      let body;
+      try { body = JSON.parse(event.body ?? "{}"); } catch { return json(400, { error: "invalid JSON" }); }
+      const team = await getTeamMeta(doc, teamId);
+      if (!team) return json(404, { error: "team not found" });
+      const before = currentRules(team);
+      const v = validateIntakeRules({ sources: body.sources ?? before.sources, tags: body.tags ?? before.tags });
+      if (!v.ok) return json(400, { error: "invalid_rules", details: v.errors });
+      const after = v.rules;
+      if (!diffRules(before, after).changed) return json(200, { ...after, changed: false });
+      const audit = intakeAuditEntry({ actor: email || sub, environment: process.env.ENVIRONMENT ?? "unknown", teamId, reason: String(body.reason || "dashboard").slice(0, 300), before, after, tool: "dashboard" });
+      const res = await doc.send(new UpdateCommand(intakeRulesUpdateParams({ tableName: process.env.TABLE_NAME, teamId, rules: after, audit })));
+      if (!readbackMatches(res.Attributes ?? {}, after)) return json(502, { error: "readback_mismatch" });
+      console.log(JSON.stringify({ level: "INFO", event: "FUB_INTAKE_RULES_UPDATED", teamId, sources: after.sources.length, tags: after.tags.length, ts: Date.now() }));
+      return json(200, { ...after, changed: true });
     }
 
     if (route === "PUT /v1/config/crm") {

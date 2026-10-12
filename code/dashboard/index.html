@@ -108,6 +108,10 @@
   .reg-head p{margin:0;max-width:62ch}
   .chip.review{background:rgba(226,169,59,.16);color:#ffd98a}
   .chip.blocked{background:rgba(224,75,75,.16);color:#f3a8a8}
+  .intake{margin-top:16px;padding-top:14px;border-top:1px solid var(--card-line)}
+  .intake h4{margin:0 0 6px;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .intake-sub{font-size:12.5px;color:#a9adb8;margin:0 0 10px}
+  #intake-msg{margin-top:10px;font-size:12.5px;color:#a9adb8}
   .steps{display:flex;margin:18px 0 24px;border:1px solid var(--card-line);border-radius:12px;overflow:hidden}
   .step{flex:1;padding:12px 14px;font-size:13px;color:var(--ink-faint);display:flex;align-items:center;gap:10px;background:var(--ink-2);border-right:1px solid var(--card-line)}
   .step:last-child{border-right:none}
@@ -270,6 +274,16 @@
         <p>Sync leads and book appointments automatically into your Follow Up Boss account.</p>
         <!-- Connect now starts FUB OAuth via the authenticated start endpoint. -->
         <a class="btn btn-primary" id="fub-action" href="https://api.appointmentturn.com/v1/crm/fub/oauth/start">Connect</a>
+        <!-- Which FUB lead sources the AI may text. Default-deny (fub_lead_worker/gate.mjs):
+             until at least one source is listed, no Follow Up Boss lead is texted.
+             GET/PUT /v1/config/fub-intake (brokers only). Rendered with textContent only. -->
+        <div class="intake hidden" id="intake">
+          <h4>Lead sources the AI texts <span class="chip pending" id="intake-chip">None yet</span></h4>
+          <p class="intake-sub">A new Follow Up Boss lead is texted only when its <b>Source</b> matches one of these exactly (as spelled in Follow Up Boss, for example Zillow, Realtor.com, Website). Everything else is left alone.</p>
+          <div class="fld"><label for="intake-sources">Sources, comma-separated</label><input id="intake-sources" type="text" placeholder="Zillow, Realtor.com, Website" autocomplete="off"></div>
+          <button class="btn btn-primary" id="intake-save" type="button">Save sources</button>
+          <p id="intake-msg" class="hidden" role="status" aria-live="polite"></p>
+        </div>
       </div>
 
       <!-- KAN-72: real Google Calendar connect (replaced the dead third-party placeholder) -->
@@ -525,6 +539,47 @@
       action.textContent = 'Connect'; action.className = 'btn btn-primary';
     }
   }
+
+  // ── FUB intake allowlist (brokers): GET/PUT /v1/config/fub-intake ───────────
+  // Default-deny: with no sources listed, the FUB worker texts nobody. The chip
+  // says so in plain words. Tags are carried through untouched (operator-set).
+  const INTAKE = { tags: [] };
+  function renderIntake(data) {
+    const box = document.getElementById('intake'); if (!box) return;
+    box.classList.remove('hidden');
+    const chip = document.getElementById('intake-chip');
+    const input = document.getElementById('intake-sources');
+    const sources = Array.isArray(data.sources) ? data.sources : [];
+    INTAKE.tags = Array.isArray(data.tags) ? data.tags : [];
+    if (sources.length > 0) { chip.className = 'chip connected'; chip.textContent = sources.length === 1 ? '1 source' : sources.length + ' sources'; }
+    else { chip.className = 'chip pending'; chip.textContent = 'None yet — no leads are texted'; }
+    if (document.activeElement !== input) input.value = sources.join(', ');
+  }
+  async function loadIntake() {
+    try {
+      const res = await fetch(`${API_BASE}/v1/config/fub-intake`, { credentials: 'include' });
+      if (!res.ok) return; // agents (403) and errors: the block simply stays hidden
+      renderIntake(await res.json());
+    } catch { /* leave hidden */ }
+  }
+  async function saveIntake() {
+    const btn = document.getElementById('intake-save');
+    const msg = document.getElementById('intake-msg');
+    const sources = document.getElementById('intake-sources').value.split(',').map(s => s.trim()).filter(Boolean);
+    btn.disabled = true; msg.classList.remove('hidden'); msg.textContent = 'Saving…';
+    try {
+      const res = await fetch(`${API_BASE}/v1/config/fub-intake`, { method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sources, tags: INTAKE.tags, reason: 'dashboard' }) });
+      let body = null; try { body = await res.json(); } catch {}
+      if (res.ok && body) {
+        renderIntake(body);
+        msg.textContent = sources.length ? 'Saved. New leads from these sources will be texted.' : 'Saved. No sources listed, so no leads are texted.';
+      } else {
+        msg.textContent = (body && Array.isArray(body.details) && body.details.length) ? body.details.join(' ') : 'Could not save. Please try again.';
+      }
+    } catch { msg.textContent = 'Could not save. Please try again.'; }
+    finally { btn.disabled = false; }
+  }
+  (function () { const b = document.getElementById('intake-save'); if (b) b.addEventListener('click', saveIntake); })();
 
   function showFubBanner(connected, err) {
     const banner = document.getElementById('banner');
@@ -802,6 +857,7 @@
     if (res.ok) { try { status = await res.json(); } catch {} }
     if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
     if (status && status.simulated !== true) loadRegistration();
+    loadIntake();
     app.classList.remove('hidden'); gate.classList.add('hidden');
   }
 

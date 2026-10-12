@@ -63,7 +63,7 @@ lpp_decay_schedule      = "cron(0 0 ? * MON *)"
 
 # 2026-09-29: no subscriptions until full system test passes (Karoly). Flip to
 # false (or delete this line) + release to reopen checkout for the founders launch.
-checkout_paused = true
+checkout_paused = false # 2026-10-12: Team pilot is self-serve (pay by card, onboard, register texting from the dashboard)
 
 # Dev simulator: never in this environment (simulator.tf).
 simulator_enabled = false

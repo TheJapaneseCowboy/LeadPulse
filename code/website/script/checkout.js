@@ -82,7 +82,7 @@ console.error("[checkout]", err);
         var start = document.getElementById("start");
         if (start) start.scrollIntoView({ behavior: "smooth", block: "center" });
         var m = document.getElementById("trial-msg");
-        if (m) { m.textContent = "Please agree to the Terms of Service and Privacy Policy to start your trial."; m.style.color = "var(--orange-deep)"; }
+        if (m) { m.textContent = "Please agree to the Terms of Service and Privacy Policy to continue."; m.style.color = "var(--orange-deep)"; }
         return;
       }
       startCheckout(b.getAttribute("data-plan"), b);
@@ -164,9 +164,10 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
  *     and pricing detail pages disable their subscribe buttons, both showing
  *     "Coming soon". Server-side the checkout lambda 503s regardless — this
  *     is presentation, the lambda is the enforcement.
- *   - The Team pilot CTA (#team-cta on index, plain links on team.html) is a
- *     mailto, not a checkout button: it carries no data-plan and is NOT in the
- *     paused list below, so it stays live while checkout is paused. */
+ *   - The Team pilot CTA (#team-cta on index, the hero button on team.html)
+ *     is a data-plan="team" checkout button like Solo's, so the generic
+ *     [data-plan] loop below covers it while paused; only the Solo *link*
+ *     (#solo-cta, no data-plan) needs the explicit id list. */
 (function () {
   var IS_DEV = /(^|\.)dev\.appointmentturn\.com$/i.test(location.hostname);
   var API = IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com";
@@ -197,8 +198,8 @@ if (!name || !email) { show("Please add your name and email.", false); return; }
 
       if (!d.paused) return;
 
-      // Index pricing box: HIDE the Solo checkout CTA, show "Coming soon".
-      // #team-cta is a mailto pilot request and is deliberately left alone.
+      // Index pricing box: HIDE the Solo plan link, show "Coming soon".
+      // (The Team button carries data-plan and is handled by the loop below.)
       ["solo-cta"].forEach(function (id) {
         var cta = document.getElementById(id);
         if (cta) { cta.style.display = "none"; comingSoon(cta); }

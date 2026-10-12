@@ -9,9 +9,10 @@ import { PLAN_MAX_AGENTS } from "../lambda_src/stripe_webhook/verify.mjs";
 
 // One commercial path (2026-10, Karoly): the public site sells exactly ONE
 // thing — the supervised Team pilot for Follow Up Boss teams of 3–10 agents at
-// $497/month, month-to-month. Checkout is paused in prod, so the Team CTA is a
-// plain mailto "Request a pilot" link that the paused-checkout script must not
-// turn into "Coming soon". Everything below is a static assertion over the
+// $497/month, month-to-month. Since 2026-10-12 the pilot is self-serve: the
+// Team CTA is a data-plan="team" Stripe checkout button, paid from day one (no
+// trial), and the old "Request a pilot" mailto is gone. Everything below is a
+// static assertion over the
 // shipped files so no single edit can silently re-introduce the old $697 /
 // free-trial / "under 60 seconds" / "24/7" copy or an unbuilt feature claim.
 
@@ -26,12 +27,8 @@ const onboard  = fileURLToPath(new URL("../../scripts/onboard_tenant.sh", import
 const live = (html) => html.replace(/<!--[\s\S]*?-->/g, "");
 const ldJson = (html) => [...html.matchAll(/<script type="application\/ld\+json">\s*([\s\S]*?)\s*<\/script>/g)].map((m) => m[1]);
 
-const MAILTO_SUBJECT = "AppointmentTurn pilot request";
+// The retired pilot-request mailto (subject "AppointmentTurn pilot request"); must stay absent.
 const mailtoHrefs = (html) => [...live(html).matchAll(/href="(mailto:support@appointmentturn\.com\?[^"]*)"/g)].map((m) => m[1]);
-const parseMailto = (href) => {
-  const q = new URLSearchParams(href.replace(/&amp;/g, "&").split("?")[1]);
-  return { subject: q.get("subject"), body: q.get("body") };
-};
 
 // ── Team pilot copy ─────────────────────────────────────────────────────────
 test("index.html and team.html carry none of the retired claims", () => {
@@ -102,41 +99,29 @@ test("JSON-LD on both pages parses and prices the Team pilot at 497 (Solo unchan
   assert.equal(product.offers.priceCurrency, "USD");
 });
 
-// ── Pilot inquiry CTA ───────────────────────────────────────────────────────
-test("Team CTA is a mailto 'Request a pilot' with the prefilled subject and a body asking team size + CRM", () => {
+// ── Team CTA: self-serve checkout (2026-10-12) ──────────────────────────────
+// The pilot is bought on the site: the Team CTA is a data-plan="team" Stripe
+// checkout button (details + consent contract in tests/pilot_self_serve.test.mjs).
+// This test keeps the old inquiry path from creeping back.
+test("Team CTA is the plan=team checkout button; the pilot-request mailto and inquiry forms are gone", () => {
   const pricing = live(index.slice(index.indexOf('id="pricing"')));
-  const cta = pricing.match(/<a[^>]*id="team-cta"[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/);
-  assert.ok(cta, "index #team-cta missing or commented out");
-  assert.equal(cta[2].trim(), "Request a pilot");
-  assert.ok(cta[1].startsWith("mailto:support@appointmentturn.com?"), "index Team CTA is not a mailto");
-
-  const hrefs = [cta[1], ...mailtoHrefs(teamPage)];
-  assert.ok(mailtoHrefs(teamPage).length >= 2, "team.html needs the pilot mailto in the hero and the final CTA");
-  for (const href of hrefs) {
-    const { subject, body } = parseMailto(href);
-    assert.equal(subject, MAILTO_SUBJECT, href);
-    assert.match(body, /Team size/i, "body should ask for team size");
-    assert.match(body, /CRM/, "body should ask for CRM");
-  }
-  assert.equal(new Set(hrefs).size, 1, "the pilot mailto must be identical on index and team.html");
-  assert.match(live(teamPage), /<a class="btn btn-primary" href="mailto:[^"]*">Request a pilot<\/a>/);
-  // Nothing on the Team path is a checkout button any more.
-  assert.doesNotMatch(live(teamPage), /data-plan=/, "team.html must not carry checkout buttons");
-  assert.doesNotMatch(live(teamPage), /Start free trial|Start your/, "team.html still has a trial button");
-  assert.doesNotMatch(live(teamPage), /id="trial-consent"/, "consent checkbox only makes sense with a checkout button");
-  // No backend routes or forms were added for the inquiry.
+  assert.match(pricing, /<button class="btn btn-primary" id="team-cta" data-plan="team">/, "index #team-cta must be the checkout button");
+  assert.equal(mailtoHrefs(index).length, 0, "index still carries the pilot-request mailto");
+  assert.equal(mailtoHrefs(teamPage).length, 0, "team.html still carries the pilot-request mailto");
+  assert.doesNotMatch(live(teamPage), /Request a pilot/, "old inquiry CTA wording");
+  assert.doesNotMatch(live(teamPage), /Start free trial|Start your 7-day/, "team.html must not sell a trial (the pilot is paid from day one)");
+  // No backend routes or forms were added for an inquiry; checkout is the only path.
   assert.doesNotMatch(live(teamPage), /\/v1\/pilot|pilotForm|id="pilot/);
 });
 
-test("checkout.js paused state hides the Solo CTA only and leaves the Team pilot link alone", () => {
+test("checkout.js paused state hides the Solo plan link and disables every [data-plan] button, Team included", () => {
   assert.ok(checkout.includes('"/v1/checkout/session"'));
   assert.match(checkout, /payload = \{ plan: plan \}/);
-  assert.match(checkout, /\["solo-cta"\]\.forEach/, "paused list must be exactly the Solo CTA");
-  assert.ok(!checkout.includes('"team-cta"'), "paused handler must not reference #team-cta (it would hide the mailto)");
-  // The detail-page branch only touches [data-plan] buttons; team.html has none (asserted above),
-  // and the index Team CTA is an <a> with no data-plan, so neither branch can reach it.
+  assert.match(checkout, /\["solo-cta"\]\.forEach/, "paused id list must be exactly the Solo plan link (it has no data-plan)");
+  assert.ok(!checkout.includes('"team-cta"'), "no special-casing of #team-cta: it is a [data-plan] button like Solo's");
   assert.match(checkout, /querySelectorAll\("\[data-plan\]"\)\.forEach\(function \(b\) \{\s*b\.disabled = true;/);
-  assert.doesNotMatch(live(index).slice(index.indexOf('id="team-cta"') - 200, index.indexOf('id="team-cta"') + 400), /data-plan/);
+  const liveIndex = live(index);
+  assert.match(liveIndex.slice(liveIndex.indexOf('id="team-cta"') - 200, liveIndex.indexOf('id="team-cta"') + 400), /data-plan="team"/, "index Team CTA must carry data-plan so the paused branch reaches it");
 });
 
 test("checkout lambda and stripe_webhook both know the team plan (10 seats)", () => {
