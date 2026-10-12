@@ -13,9 +13,11 @@
  */
 const AWS_FAKE    = new URL("./fake_aws_sdk.mjs", import.meta.url).href;
 const TWILIO_FAKE = new URL("./fake_twilio.mjs", import.meta.url).href;
+const STRIPE_FAKE = new URL("./fake_stripe.mjs", import.meta.url).href;
 
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith("@aws-sdk/")) return { url: AWS_FAKE, shortCircuit: true };
   if (specifier === "twilio")            return { url: TWILIO_FAKE, shortCircuit: true };
+  if (specifier === "stripe")            return { url: STRIPE_FAKE, shortCircuit: true };
   return nextResolve(specifier, context);
 }

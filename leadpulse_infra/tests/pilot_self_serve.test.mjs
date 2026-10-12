@@ -51,8 +51,8 @@ test("index.html Team card is a Stripe checkout button for plan=team (no mailto,
   const card = live(index).slice(live(index).indexOf('<div class="tier">Team</div>') - 200, live(index).indexOf('<div class="tier">Team</div>') + 1400);
   assert.match(card, /<button class="btn btn-primary" id="team-cta" data-plan="team">[^<]*\$497[^<]*<\/button>/, "#team-cta must be a data-plan=team button showing $497");
   assert.doesNotMatch(card, /mailto:/, "the pilot mailto must be gone from the Team card");
-  assert.doesNotMatch(card, /free trial/i);
-  assert.match(card, /href="\/subpages\/team\.html"/, "Pilot details link should stay");
+  assert.doesNotMatch(card, /(?<!no )free trial/i, "the Team card may only mention a free trial to deny it");
+  assert.match(card, /href="\/subpages\/team\.html"/, "Team plan details link should stay");
 });
 test("team.html hero has the plan=team button behind the Terms/Privacy consent; nav and final CTA jump to it", () => {
   const page = live(teamPage);
@@ -64,9 +64,11 @@ test("team.html hero has the plan=team button behind the Terms/Privacy consent; 
   assert.match(page, /<input type="checkbox" id="trial-consent" \/>/, "checkout.js requires #trial-consent when present");
   assert.match(page, /id="trial-msg"/);
   assert.match(page, /legal\.html#terms/); assert.match(page, /legal\.html#privacy/);
-  assert.match(page, /charged \$497 today/, "consent copy must say the card is charged today (no trial)");
-  assert.ok((page.match(/href="#start"[^>]*>Start the pilot<\/a>/g) || []).length >= 2, "nav + final CTA link to #start");
-  assert.doesNotMatch(page, /free trial/i, "no trial wording on the Team path");
+  assert.match(page, /\$497\/month, charged today\. No free trial\./, "consent copy must say the card is charged today with no trial");
+  assert.match(page, /lead texting starts automatically after setup and business-texting approval/i, "consent copy must explain that payment unlocks setup, not texting");
+  assert.ok((page.match(/href="#start"[^>]*>Start Team plan<\/a>/g) || []).length >= 2, "nav + final CTA link to #start");
+  assert.doesNotMatch(page, /(?<!no )free trial/i, "no trial sold on the Team path");
+  assert.match(page, /no sales call|no onboarding call/i, "the page must say setup is online, no call required");
   assert.match(page, /<script src="\/script\/checkout\.js"><\/script>/, "team.html must load checkout.js for the button to work");
 });
 test("checkout.js wires every [data-plan] button, posts only the plan name, and disables them while paused", () => {

@@ -100,24 +100,51 @@ export function isSubscriptionLive(team, allowed = ALLOWED_SUBSCRIPTION_STATES) 
 }
 
 /**
+ * Sender approval (A2P 10DLC). A tenant's OWN number may carry customer
+ * traffic only once the tenant's registration is live: the dashboard poller
+ * sets `a2p_status = "live"` and `messaging_service_sid` after the carriers
+ * approve the brand + campaign and the number is attached (dashboard/index.mjs
+ * attach_number). A platform campaign is not a substitute: as an ISV each
+ * brokerage must be registered as its own brand. Platform → customer messages
+ * (the onboarding welcome SMS) go out from the platform's own number, which is
+ * NOT the tenant's number, so they are not subject to this gate.
+ */
+export function isSenderApproved(team) {
+  return team?.a2p_status === "live" && typeof team?.messaging_service_sid === "string" && team.messaging_service_sid.length > 0
+    && typeof team?.twilio_number === "string" && team.twilio_number.length > 0;
+}
+
+/**
+ * Is this send customer traffic from the tenant's number? Anything sent from
+ * a number other than the tenant's own (the platform number) is platform
+ * traffic. A missing `from` is treated as tenant traffic — fail closed.
+ */
+export function isTenantSender(team, from) {
+  if (!from) return true;
+  return !team?.twilio_number || String(from) === String(team.twilio_number);
+}
+
+/**
  * Why a real send is blocked for this tenant, or null when it may send. The
  * operator flag wins over the subscription state so the log names the
- * deliberate stop when both apply.
+ * deliberate stop when both apply; the sender-approval check comes last so an
+ * unpaid tenant is reported as unpaid, not as unregistered.
  */
-export function pauseReason(team) {
+export function pauseReason(team, { from = null } = {}) {
   if (isSendingPaused(team)) return "sending_paused";
   if (!isSubscriptionLive(team)) return "subscription_inactive";
+  if (isTenantSender(team, from) && !isSenderApproved(team)) return "sender_not_approved";
   return null;
 }
 
 /**
- * Which path `sendSms` takes for this (team, to). Exported for tests + logging.
+ * Which path `sendSms` takes for this (team, to, from). Exported for tests + logging.
  * Precedence: simulated (tenant flag, then fictional number) → paused → real.
  */
-export function smsRoute({ team, to } = {}) {
+export function smsRoute({ team, to, from = null } = {}) {
   if (isSimulatedTeam(team)) return "simulated";
   if (isFictionalNumber(to)) return "simulated_fictional";
-  if (pauseReason(team)) return "paused";
+  if (pauseReason(team, { from })) return "paused";
   return "real";
 }
 
@@ -136,12 +163,12 @@ export function makeSmsSender({ sendReal, putSim, log = () => {} } = {}) {
   if (typeof sendReal !== "function") throw new Error("makeSmsSender: sendReal required");
   let seq = 0;
   return async function sendSms({ team, teamId, to, from, body, purpose = null } = {}) {
-    const route = smsRoute({ team, to });
+    const route = smsRoute({ team, to, from });
     if (route === "real") return sendReal({ to, from, body });
 
     const tid  = teamId ?? team?.team_id ?? "UNKNOWN";
     if (route === "paused") {
-      const reason = pauseReason(team);
+      const reason = pauseReason(team, { from });
       log({
         level: "WARN", event: "SEND_PAUSED", teamId: tid, route, reason,
         subscription_status: team?.subscription_status ?? null,

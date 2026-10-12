@@ -69,9 +69,9 @@ test("welcomeSmsBody: first name only + mandatory opt-out notice", () => {
   );
 });
 
-test("welcomeSmsFrom: platform number first, team number fallback, else null", () => {
+test("welcomeSmsFrom: platform number only — the tenant's unapproved number is never a fallback (skip instead)", () => {
   assert.equal(welcomeSmsFrom({ platform_number: "+18005550100" }, { twilio_number: "+15550001111" }), "+18005550100");
-  assert.equal(welcomeSmsFrom({}, { twilio_number: "+15550001111" }), "+15550001111");
+  assert.equal(welcomeSmsFrom({}, { twilio_number: "+15550001111" }), null, "no platform number → skip, never the tenant number");
   assert.equal(welcomeSmsFrom({}, {}), null);
   assert.equal(welcomeSmsFrom(undefined, undefined), null);
 });

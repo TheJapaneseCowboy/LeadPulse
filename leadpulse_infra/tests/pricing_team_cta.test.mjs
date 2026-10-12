@@ -41,9 +41,9 @@ test("index.html and team.html carry none of the retired claims", () => {
     assert.doesNotMatch(html, /SMS \+ Email \+ Voice/i, `${name}: email/voice channel claim`);
   }
   // The Team path never advertises a trial; Solo keeps its own trial copy on solo.html.
-  assert.doesNotMatch(teamPage, /free trial/i, "team.html mentions a free trial");
+  assert.doesNotMatch(teamPage, /(?<!no )free trial/i, "team.html sells a free trial (only the negation 'no free trial' is allowed)");
   const pricing = live(index.slice(index.indexOf('id="pricing"')));
-  assert.doesNotMatch(pricing, /free trial/i, "index pricing section mentions a free trial");
+  assert.doesNotMatch(pricing.slice(pricing.indexOf('<div class="tier">Team</div>') - 200, pricing.indexOf('<div class="tier">Team</div>') + 1400), /(?<!no )free trial/i, "index Team card sells a free trial");
 });
 
 test("team.html makes no unbuilt feature claims", () => {
@@ -53,13 +53,14 @@ test("team.html makes no unbuilt feature claims", () => {
   assert.match(teamPage, /Performance-based (round-robin )?routing/, "performance-based routing (built) should stay");
 });
 
-test("index pricing card shows the $497 Team pilot for FUB teams of 3–10, month-to-month", () => {
+test("index pricing card shows the $497 Team plan for FUB teams of 3–10, month-to-month, charged today", () => {
   const pricing = live(index.slice(index.indexOf('id="pricing"')));
   const card = pricing.slice(pricing.indexOf('class="price-card feat'), pricing.indexOf('id="team-cta"'));
   assert.match(card, /<div class="tier">Team<\/div>/, "Team tier missing");
   assert.match(card, /\$497<span>\/mo<\/span>/, "Team price not $497/mo");
   assert.match(card, /Follow Up Boss teams of 3[–-]10 agents/, "Team audience not FUB teams of 3–10");
   assert.match(card, /Month-to-month, cancel any time/, "month-to-month wording missing");
+  assert.match(card, /charged today, no free trial/i, "the Team card must say it is charged today with no trial");
   assert.match(card, /<li>SMS conversations<\/li>/, "SMS conversations bullet missing");
   assert.match(card, /<li>Follow Up Boss<\/li>/, "Follow Up Boss bullet missing");
   assert.doesNotMatch(card, /leads\/mo|Everything in Solo/, "lead cap / inherited-plan wording on Team card");
@@ -67,20 +68,21 @@ test("index pricing card shows the $497 Team pilot for FUB teams of 3–10, mont
   assert.match(pricing, /\$149<span>\/mo<\/span>/, "Solo price changed");
 });
 
-test("team.html meta, og, hero, price row and facts all say $497 month-to-month pilot", () => {
+test("team.html meta, og, hero, price row and facts all say $497 month-to-month Team plan, charged today", () => {
   const meta = teamPage.match(/<meta name="description" content="([^"]*)"/)[1];
   assert.match(meta, /\$497\/month/); assert.match(meta, /month-to-month/i); assert.match(meta, /cancel any time/i); assert.match(meta, /3 to 10 agents/);
   const og = teamPage.match(/<meta property="og:description" content="([^"]*)"/)[1];
   assert.match(og, /\$497\/month/); assert.match(og, /month-to-month/i);
-  assert.match(teamPage, /<meta property="og:title" content="AppointmentTurn — Team Pilot"/);
-  assert.match(teamPage, /<span class="eyebrow">Team pilot/, "hero eyebrow not Team pilot");
-  assert.match(teamPage, /<span class="amt">\$497<\/span><span class="per">\/month<\/span><span class="tag">Month-to-month, cancel any time<\/span>/, "price row");
+  assert.match(teamPage, /<meta property="og:title" content="AppointmentTurn — Team Plan"/);
+  assert.doesNotMatch(teamPage, /pilot|supervised/i, "team.html must carry no pilot / supervised framing");
+  assert.match(teamPage, /<span class="eyebrow">Team plan/, "hero eyebrow not Team plan");
+  assert.match(teamPage, /<span class="amt">\$497<\/span><span class="per">\/month<\/span><span class="tag">Charged today · No free trial · Cancel any time<\/span>/, "price row");
   assert.match(teamPage, /<span class="fact"><b>3[–-]10<\/b> agents<\/span>/, "facts: 3–10 agents");
   assert.match(teamPage, /<span class="fact">SMS conversations<\/span>/);
   assert.match(teamPage, /<span class="fact">Follow Up Boss<\/span>/);
 });
 
-test("JSON-LD on both pages parses and prices the Team pilot at 497 (Solo unchanged at 149)", () => {
+test("JSON-LD on both pages parses and prices the Team plan at 497 (Solo unchanged at 149)", () => {
   const indexBlocks = ldJson(index).map((s) => JSON.parse(s));
   const app = indexBlocks.find((b) => b["@type"] === "SoftwareApplication");
   assert.ok(app, "SoftwareApplication JSON-LD missing on index");
@@ -89,12 +91,12 @@ test("JSON-LD on both pages parses and prices the Team pilot at 497 (Solo unchan
   const team = app.offers.find((o) => /^Team/.test(o.name));
   assert.equal(solo.price, "149");
   assert.equal(team.price, "497");
-  assert.match(team.name, /pilot/i, "index Team offer should be labelled as the pilot");
+  assert.equal(team.name, "Team", "index Team offer is the plan, not a pilot");
   assert.equal(team.priceCurrency, "USD");
 
   const [product] = ldJson(teamPage).map((s) => JSON.parse(s));
   assert.equal(product["@type"], "Product");
-  assert.match(product.name, /pilot/i);
+  assert.match(product.name, /Team plan/); assert.doesNotMatch(product.description, /supervised|pilot/i);
   assert.equal(product.offers.price, "497");
   assert.equal(product.offers.priceCurrency, "USD");
 });

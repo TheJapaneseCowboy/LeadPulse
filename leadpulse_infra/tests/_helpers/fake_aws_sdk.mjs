@@ -309,9 +309,15 @@ export class DynamoDBDocumentClient {
 
 // ── Secrets Manager ───────────────────────────────────────────────────────────
 export class GetSecretValueCommand extends Cmd {}
+export class CreateSecretCommand extends Cmd {}
 export class SecretsManagerClient {
   async send(cmd) {
     maybeFail(cmd);
+    if (cmd instanceof CreateSecretCommand) {
+      const { Name, SecretString } = cmd.input;
+      if (fake.secrets.has(Name)) { const e = new Error(`The operation failed because the secret ${Name} already exists.`); e.name = "ResourceExistsException"; throw e; }
+      fake.secrets.set(Name, SecretString); return { Name, ARN: `arn:aws:secretsmanager:fake:${Name}` };
+    }
     const id = cmd.input.SecretId;
     if (!fake.secrets.has(id)) { const e = new Error(`Secrets Manager can't find the specified secret. (${id})`); e.name = "ResourceNotFoundException"; throw e; }
     const v = fake.secrets.get(id);
@@ -348,10 +354,15 @@ export class SQSClient {
 // ── Cognito ───────────────────────────────────────────────────────────────────
 export class AdminCreateUserCommand extends Cmd {}
 export class AdminSetUserPasswordCommand extends Cmd {}
+export class AdminInitiateAuthCommand extends Cmd {}
+export class AdminDeleteUserCommand extends Cmd {}
 export class CognitoIdentityProviderClient {
   async send(cmd) {
     maybeFail(cmd);
     fake.cognito.push({ name: cmd.constructor.name, input: cmd.input });
+    if (cmd instanceof AdminInitiateAuthCommand) {
+      return { AuthenticationResult: { AccessToken: "fake-access", IdToken: "fake-id", RefreshToken: "fake-refresh", ExpiresIn: 3600, TokenType: "Bearer" } };
+    }
     return {};
   }
 }

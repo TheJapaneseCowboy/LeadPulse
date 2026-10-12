@@ -55,7 +55,7 @@ function stripeEvent(type, object, { created = 1_760_000_000, id = null, secret 
   return { body: payload, headers: { "stripe-signature": signStripePayload(payload, secret) } };
 }
 const checkoutSession = (over = {}) => ({
-  id: "cs_test_1", object: "checkout.session", mode: "subscription", payment_status: "no_payment_required", // trial: card collected, nothing charged yet
+  id: "cs_test_1", object: "checkout.session", mode: "subscription", payment_status: "paid", // Team plan: no trial, first $497 charged at checkout
   customer: "cus_1", subscription: "sub_1", customer_details: { email: "broker@example.com", name: "Pat Broker" },
   metadata: { team_id: TEAM, plan: "team" }, ...over,
 });
@@ -76,7 +76,7 @@ async function run(ev) {
 }
 
 // ── provisioning ──────────────────────────────────────────────────────────────
-test("checkout.session.completed (trial, nothing charged yet) provisions the tenant as a live 'active' team", async () => {
+test("checkout.session.completed (Team, paid at checkout) provisions the tenant as a live 'active' team", async () => {
   setup();
   const r = await run(stripeEvent("checkout.session.completed", checkoutSession()));
   assert.equal(r.statusCode, 200); assert.equal(r.body, "provisioned");
@@ -252,4 +252,29 @@ test("Twilio unavailable at checkout: tenant still provisioned (number provision
   assert.equal(r.body, "provisioned");
   assert.equal(META().twilio_number, undefined, "no number → ai/escalation sends fail until an operator attaches one");
   assert.ok(run.lastLogs.some((l) => l.event === "TWILIO_NO_NUMBER_AVAILABLE"));
+});
+
+// ── Payment gate: provision only on a verified initial payment ────────────────
+test("Team session completed WITHOUT a charge (no_payment_required / unpaid) provisions nothing: no tenant, no number, no welcome mail", async () => {
+  for (const payment_status of ["no_payment_required", "unpaid"]) {
+    setup();
+    const r = await run(stripeEvent("checkout.session.completed", checkoutSession({ payment_status })));
+    assert.equal(r.statusCode, 200, payment_status); assert.equal(r.body, "not paid", payment_status);
+    assert.equal(META(), null, `${payment_status}: tenant row must not exist`);
+    assert.equal(twilioFake.purchased.length, 0, `${payment_status}: no number bought`);
+    assert.ok(run.lastLogs.some((l) => l.event === "CHECKOUT_NOT_PAID" && l.payment_status === payment_status), `${payment_status}: logged`);
+  }
+});
+test("a trial plan (Solo) completes as no_payment_required with the card on file and still provisions", async () => {
+  setup();
+  const r = await run(stripeEvent("checkout.session.completed", checkoutSession({ payment_status: "no_payment_required", metadata: { team_id: TEAM, plan: "solo" } })));
+  assert.equal(r.body, "provisioned");
+  assert.equal(META()?.subscription_status, "active");
+});
+test("a forged 'paid' cannot come from the browser: an unsigned event is rejected before any provisioning", async () => {
+  setup();
+  const payload = JSON.stringify({ id: "evt_forged", type: "checkout.session.completed", created: 1_760_000_000, data: { object: checkoutSession() } });
+  const r = await run({ body: payload, headers: { "stripe-signature": "t=1,v1=deadbeef" } });
+  assert.equal(r.statusCode, 400);
+  assert.equal(META(), null);
 });

@@ -50,11 +50,11 @@ test("smsRoute: tenant flag first, fictional destination second, real otherwise"
   assert.equal(smsRoute({ team: { simulated: true }, to: "+15125550100" }), "simulated");
   assert.equal(smsRoute({ team: {}, to: "+15005550100" }), "simulated_fictional");
   assert.equal(smsRoute({ team: undefined, to: "+15005550100" }), "simulated_fictional");
-  assert.equal(smsRoute({ team: { subscription_status: "active" }, to: "+15125550100" }), "real");
+  assert.equal(smsRoute({ team: { subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }, to: "+15125550100" }), "real");
 });
 
 // ── Send-time tenant state (emergency stop) ───────────────────────────────────
-const ACTIVE = { team_id: "T1", subscription_status: "active" };
+const ACTIVE = { team_id: "T1", subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" };
 const REAL_TO = "+15125550100";
 test("ALLOWED_SUBSCRIPTION_STATES: exactly the one live state the product writes, frozen", () => {
   assert.deepEqual([...ALLOWED_SUBSCRIPTION_STATES], ["active"]);
@@ -71,7 +71,7 @@ test("isSendingPaused: only the literal boolean flag counts", () => {
   assert.equal(isSendingPaused(undefined), false);
 });
 test("isSubscriptionLive: only a string in the allowed set passes; everything else fails closed", () => {
-  assert.equal(isSubscriptionLive({ subscription_status: "active" }), true);
+  assert.equal(isSubscriptionLive({ subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }), true);
   for (const team of [
     undefined, null, {}, { subscription_status: null }, { subscription_status: "" },
     { subscription_status: "canceled" }, { subscription_status: "cancelled" }, { subscription_status: "past_due" },
@@ -81,10 +81,10 @@ test("isSubscriptionLive: only a string in the allowed set passes; everything el
   assert.equal(isSubscriptionLive({ subscription_status: "trialing" }, ["active", "trialing"]), true);
 });
 test("pauseReason: operator flag wins, then inactive subscription, null when live", () => {
-  assert.equal(pauseReason({ subscription_status: "active", sending_paused: true }), "sending_paused");
+  assert.equal(pauseReason({ subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100", sending_paused: true }), "sending_paused");
   assert.equal(pauseReason({ subscription_status: "canceled", sending_paused: true }), "sending_paused");
   assert.equal(pauseReason({ subscription_status: "canceled" }), "subscription_inactive");
-  assert.equal(pauseReason({ subscription_status: "active", sending_paused: false }), null);
+  assert.equal(pauseReason({ subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100", sending_paused: false }), null);
   assert.equal(pauseReason(ACTIVE), null);
   assert.equal(pauseReason(null), "subscription_inactive");
 });
@@ -104,12 +104,12 @@ test("smsRoute: paused by inactive status — missing, null, empty, cancelled, p
 });
 test("smsRoute: active subscription + real number → real", () => {
   assert.equal(smsRoute({ team: ACTIVE, to: REAL_TO }), "real");
-  assert.equal(smsRoute({ team: { subscription_status: "active", sending_paused: false }, to: "+447700900123" }), "real");
+  assert.equal(smsRoute({ team: { subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100", sending_paused: false }, to: "+447700900123" }), "real");
 });
 test("smsRoute: simulated tenant stays simulated whatever its state (mock view keeps working)", () => {
   assert.equal(smsRoute({ team: { simulated: true, subscription_status: "canceled" }, to: REAL_TO }), "simulated");
   assert.equal(smsRoute({ team: { simulated: true }, to: REAL_TO }), "simulated");
-  assert.equal(smsRoute({ team: { simulated: true, sending_paused: true, subscription_status: "active" }, to: REAL_TO }), "simulated");
+  assert.equal(smsRoute({ team: { simulated: true, sending_paused: true, subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }, to: REAL_TO }), "simulated");
   assert.equal(smsRoute({ team: { simulated: true, sending_paused: true, subscription_status: "past_due" }, to: REAL_TO }), "simulated");
 });
 test("smsRoute: fictional destination with inactive status or pause flag → simulated_fictional, never paused", () => {
@@ -154,7 +154,7 @@ test("sendSms on the paused route: inactive subscription → reason subscription
 test("sendSms: the paused route never throws and does not touch the capture sequence", async () => {
   const sim = [];
   const send = makeSmsSender({ sendReal: async () => { throw new Error("must not be called"); }, putSim: async (i) => sim.push(i) });
-  await assert.doesNotReject(() => send({ team: { sending_paused: true, subscription_status: "active" }, teamId: "T1", to: REAL_TO, from: "+1", body: "a" }));
+  await assert.doesNotReject(() => send({ team: { sending_paused: true, subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }, teamId: "T1", to: REAL_TO, from: "+1", body: "a" }));
   const cap = await send({ team: { simulated: true }, teamId: "T1", to: REAL_TO, from: "+1", body: "b" });
   assert.equal(cap.simulated, true);
   assert.match(sim[0].sid, /000$/); // first capture still seq 0
@@ -183,7 +183,7 @@ test("simSmsItem: tenant-scoped partition, time-ordered SK, TTL, body", () => {
 test("real tenant → sendReal with Twilio's {to, from, body}; nothing captured", async () => {
   const real = [], sim = [];
   const send = makeSmsSender({ sendReal: async (m) => { real.push(m); return { sid: "SM1" }; }, putSim: async (i) => sim.push(i) });
-  const r = await send({ team: { team_id: "T1", subscription_status: "active" }, to: "+15125550100", from: "+15550001111", body: "hello" });
+  const r = await send({ team: { team_id: "T1", subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }, to: "+15125550100", from: "+15550001111", body: "hello" });
   assert.deepEqual(real, [{ to: "+15125550100", from: "+15550001111", body: "hello" }]);
   assert.equal(sim.length, 0);
   assert.equal(r.sid, "SM1");

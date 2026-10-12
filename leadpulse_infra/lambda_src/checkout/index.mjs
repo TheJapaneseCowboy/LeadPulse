@@ -12,12 +12,14 @@ import {                                                      // KAN-70 — pure
   founderRecordKey, grantRecordKey, reservationKey, reservationItem,
 } from "./founders.mjs";
 import { trialDaysFor } from "./trial.mjs";   // trial length per plan: single source of truth (TRIAL_DAYS drift-guarded vs billing_cleanup in tests)
+import { validatePrice, keyIsLive } from "./pricing.mjs";   // purchase correctness: refuse to open a session on a wrong/inactive/wrong-mode price (pure, tested)
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
 const ddb      = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
 let stripeClient;
 let appConfig;
+let stripeKeyLive = null;   // livemode of the configured key; a price from the other mode is refused
 
 async function getResources() {
   if (stripeClient && appConfig) return { stripeClient, appConfig };
@@ -32,6 +34,7 @@ async function getResources() {
   const stripeKey = JSON.parse(stripeSecretRes.SecretString).secret_key;
   stripeClient    = new Stripe(stripeKey, { apiVersion: "2023-10-16" });
   appConfig       = JSON.parse(configRes.SecretString);
+  stripeKeyLive   = keyIsLive(stripeKey);
 
   return { stripeClient, appConfig };
 }
@@ -147,6 +150,24 @@ export const handler = async (event) => {
 
     if (!priceId)
       throw new Error(`Price ID not configured for plan: ${plan}`);
+
+    // ── Purchase correctness: the price behind the id must be exactly what the
+    // site sells (active, monthly, USD, same mode as the key, and for plans in
+    // EXPECTED_AMOUNTS the public amount — Team $497). Fail closed with 503
+    // price_misconfigured BEFORE any session exists; nobody is charged a wrong
+    // amount and refunded later. Verified against Stripe on every request so a
+    // secret edit takes effect without a redeploy.
+    let price;
+    try { price = await stripeClient.prices.retrieve(priceId); }
+    catch (err) {
+      log("ERROR", "PRICE_LOOKUP_FAILED", { plan, error: err.message });
+      return { statusCode: 503, body: JSON.stringify({ error: "price_misconfigured" }) };
+    }
+    const pv = validatePrice(price, plan, { livemode: stripeKeyLive });
+    if (!pv.ok) {
+      log("ERROR", "PRICE_MISCONFIGURED", { plan, reason: pv.reason, detail: pv.detail });
+      return { statusCode: 503, body: JSON.stringify({ error: "price_misconfigured", reason: pv.reason }) };
+    }
 
     // FIX 1 — generate a stable team_id for this new customer
     const teamId = `TEAM-${randomUUID().replace(/-/g, "").slice(0, 24)}`;

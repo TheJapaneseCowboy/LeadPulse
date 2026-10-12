@@ -36,6 +36,7 @@ import {                       // payment-boundary helpers (KAN-66, pure/tested)
   verifyStripeSignature, subscriptionStatusForEvent, subscriptionStatusUpdateParams,
   stripeEventDedupItem, STRIPE_EVENT_DEDUP_CONDITION,
   buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
+  paymentVerified,   // payment gate: provision only on a verified initial payment (pure, tested)
 } from "./verify.mjs";
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -417,6 +418,18 @@ export const handler = async (event) => {
       const teamId  = session.metadata?.team_id;
 
       console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
+
+      // ── Payment gate: provision ONLY on a verified initial payment. For the
+      // no-trial Team plan the session must be "paid"; trial plans complete as
+      // "no_payment_required" (card on file). Anything else (unpaid, failed,
+      // async payment pending) grants nothing: no tenant row, no number, no
+      // welcome mail. Acked with 200 so Stripe does not retry a non-payment;
+      // a later paid session is a new event with its own session id.
+      if (!paymentVerified(session)) {
+        console.log(JSON.stringify({ level: "WARN", event: "CHECKOUT_NOT_PAID", teamId: teamId ?? null, payment_status: session.payment_status ?? null, plan: session.metadata?.plan ?? null, ts: Date.now() }));
+        await markProcessed(stripeEvent.id);
+        return { statusCode: 200, body: 'not paid' };
+      }
 
       // Provisioning is idempotent (conditional puts). If it throws we return
       // 5xx (catch below) so Stripe RETRIES instead of leaving a paid customer

@@ -31,8 +31,8 @@ test("from override supported; defaults are policy-compliant (never no-reply@)",
 });
 
 // ── Drift guards: three byte-identical copies (per-directory lambda zips) ────
-test("ai / fub_oauth_init / fub_api_setup / stripe_webhook mailer copies are identical", () => {
+test("ai / fub_oauth_init / fub_api_setup / stripe_webhook / dashboard mailer copies are identical", () => {
   const read = (d) => readFileSync(new URL(`../lambda_src/${d}/mailer.mjs`, import.meta.url), "utf8");
   const canonical = read("ai");
-  for (const d of ["fub_oauth_init", "fub_api_setup", "stripe_webhook"]) assert.equal(read(d), canonical, `${d} drifted`);
+  for (const d of ["fub_oauth_init", "fub_api_setup", "stripe_webhook", "dashboard"]) assert.equal(read(d), canonical, `${d} drifted`);
 });
