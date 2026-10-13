@@ -37,6 +37,7 @@ import {                       // payment-boundary helpers (KAN-66, pure/tested)
   stripeEventDedupItem, STRIPE_EVENT_DEDUP_CONDITION,
   buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
   paymentVerified,   // payment gate: provision only on a verified initial payment (pure, tested)
+  isE2ESession,      // Playwright E2E purchase (dev only): simulated tenant, no Twilio number, no founder slot
 } from "./verify.mjs";
 import { emitAnalytics, acquisitionFromMetadata, purchaseParams, ONBOARDING_VERSION } from "./analytics.mjs"; // GA4 sales intelligence: purchase + account_access_ready (pure, tested, byte-identical copy)
 
@@ -329,7 +330,9 @@ async function releaseFounderSlot(session) {
 async function provisionNewTenant(session) {
   const now  = Date.now();
   // Item shape + plan→max_agents mapping are pure and tested (verify.mjs, KAN-66).
-  const item = buildTenantMetadataItem(session, now);
+  // E2E (Playwright against dev): the tenant is provisioned SIMULATED — never in prod.
+  const e2e  = isE2ESession(session, process.env.ENVIRONMENT);
+  const item = buildTenantMetadataItem(session, now, { allowE2E: e2e });
 
   if (!item) {
     console.log(JSON.stringify({ level: "ERROR", event: "PROVISION_MISSING_TEAM_ID", ts: now }));
@@ -386,7 +389,9 @@ async function provisionNewTenant(session) {
   // is retained as a helper for ops/backfill but is intentionally not called.
 
   // D-2: provision + store the tenant's Twilio number (non-fatal; needs live Twilio + A2P).
-  await provisionAndStoreTwilioNumber(teamId);
+  // E2E tenants never touch Twilio: the simulator captures their sends.
+  if (e2e) console.log(JSON.stringify({ level: "INFO", event: "E2E_TENANT_PROVISIONED", teamId, ts: now }));
+  else await provisionAndStoreTwilioNumber(teamId);
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
@@ -455,16 +460,16 @@ export const handler = async (event) => {
       // GA4 (non-fatal, deduplicated per session / per team): the INITIAL
       // purchase with Stripe's settled amount, and "account access ready"
       // the moment the entitlement exists. Skipped without analytics consent
-      // (analytics.mjs: no client id → no event).
+      // (analytics.mjs: no client id → no event) and for e2e (simulated) tenants.
       if (teamId) {
-        const acqTeam = { analytics: acquisitionFromMetadata(session.metadata ?? {}) };
+        const acqTeam = { analytics: acquisitionFromMetadata(session.metadata ?? {}), simulated: isE2ESession(session, process.env.ENVIRONMENT) };
         const sessionCreatedMs = Number.isFinite(session.created) ? session.created * 1000 : Date.now();
         await emitAnalytics({ ddb, PutCommand, getSecret: ga4Secret, teamId, team: acqTeam, event: "purchase", params: purchaseParams(session), transition: session.id, timestampMs: sessionCreatedMs });
         await emitAnalytics({ ddb, PutCommand, getSecret: ga4Secret, teamId, team: acqTeam, event: "account_access_ready", params: { plan_id: session.metadata?.plan ?? "team", elapsed_seconds: Math.max(0, Math.round((Date.now() - sessionCreatedMs) / 1000)), onboarding_version: ONBOARDING_VERSION }, transition: "once" });
       }
 
-      // KAN-70: consume the founder slot + stamp the team (non-fatal).
-      await consumeFounderSlot(session, teamId);
+      // KAN-70: consume the founder slot + stamp the team (non-fatal). Never for an E2E purchase.
+      if (!isE2ESession(session, process.env.ENVIRONMENT)) await consumeFounderSlot(session, teamId);
 
       // Welcome + register-link email (non-fatal) — lets a paid-but-abandoned
       // customer finish onboarding via a signed resume link.

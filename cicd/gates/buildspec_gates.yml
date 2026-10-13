@@ -21,6 +21,14 @@ phases:
             export EXPECT_CHECKOUT_PAUSED
             node cicd/gates/dev_e2e.mjs | tee e2e.out
             tail -1 e2e.out > dev_e2e.json && upload dev_e2e.json dev_e2e
+            # G5 Playwright customer journey (e2e/): its own CodeBuild project,
+            # started async so this gate's verdict is not delayed by a browser
+            # install. Results land under gate-verdicts/e2e/<date>/ (buildspec_e2e.yml).
+            if [ -n "${E2E_PROJECT_NAME:-}" ]; then
+              aws codebuild start-build --project-name "${E2E_PROJECT_NAME}" \
+                --environment-variables-override name=FORCE_RUN,value=true,type=PLAINTEXT \
+                --query 'build.id' --output text || echo "WARN: could not start ${E2E_PROJECT_NAME}"
+            fi
             ;;
           prod)
             # G4 read-only smoke + G2 prod sweep (safe-listed invokes only).

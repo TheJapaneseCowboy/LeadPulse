@@ -1,0 +1,15 @@
+{
+  "name": "appointmentturn-e2e",
+  "private": true,
+  "description": "Playwright end-to-end suite. `dev` project: the real dev portal (Stripe TEST checkout, simulated tenant — no Twilio, no FUB, no carrier traffic). `local-ui` project: the static website served locally, no network. See README.txt.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:dev": "playwright test --project=dev",
+    "test:local": "playwright test --project=local-ui",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

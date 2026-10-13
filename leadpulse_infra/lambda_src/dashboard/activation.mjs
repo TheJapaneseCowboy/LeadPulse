@@ -63,7 +63,9 @@ export function activationState({ team, agentsCount = 0, rules = { sources: [], 
   const done = {
     paid:         team?.subscription_status === "active",
     account:      team?.onboarding_complete === true,
-    fub:          typeof team?.fub_auth_method === "string" && team.fub_auth_method.length > 0,
+    // Simulated tenants (dev simulator / Playwright E2E) read as CRM-connected:
+    // the worker and crm_sync capture CRM traffic instead of calling FUB.
+    fub:          (typeof team?.fub_auth_method === "string" && team.fub_auth_method.length > 0) || team?.simulated === true,
     sources:      (rules?.sources?.length ?? 0) + (rules?.tags?.length ?? 0) > 0,
     agents:       Number(agentsCount) > 0,
     registration: reg.state === "live",

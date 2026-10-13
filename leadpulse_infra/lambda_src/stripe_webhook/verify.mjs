@@ -168,10 +168,15 @@ export const TENANT_PROVISION_CONDITION = "attribute_not_exists(PK)";
  * targets the same item and is rejected by TENANT_PROVISION_CONDITION.
  * Returns null when team_id is missing (handler logs and skips).
  */
-export function buildTenantMetadataItem(session, nowMs = Date.now()) {
+export function buildTenantMetadataItem(session, nowMs = Date.now(), { allowE2E = false } = {}) {
   const teamId = session?.metadata?.team_id;
   if (!teamId) return null;
   const plan = session.metadata?.plan ?? "solo";
+  // E2E tenants (Playwright against dev, e2e/): a real Stripe TEST checkout,
+  // but the tenant is SIMULATED — no Twilio number, no carrier or CRM traffic,
+  // registration simulated. Honoured only when the caller says the environment
+  // allows it (never prod); a stray flag in prod provisions a normal tenant.
+  const e2e = allowE2E && session.metadata?.e2e === "true";
   return {
     PK:                     `TEAM#${teamId}`,
     SK:                     "METADATA",
@@ -185,5 +190,11 @@ export function buildTenantMetadataItem(session, nowMs = Date.now()) {
     ai_persona_name:        "Sarah",
     created_at:             nowMs,
     updated_at:             nowMs,
+    ...(e2e ? { simulated: true, e2e: true } : {}),
   };
+}
+
+/** True when this completed session is an E2E (simulated) purchase and the environment allows it. */
+export function isE2ESession(session, environment) {
+  return String(environment ?? "") !== "prod" && session?.metadata?.e2e === "true";
 }

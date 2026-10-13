@@ -69,6 +69,9 @@ resource "aws_iam_role_policy" "gate_dev" {
         Action   = "dynamodb:GetItem",
         Resource = "arn:aws:dynamodb:${var.aws_region}:${local.account_id}:table/leadpulse-dev-master",
       Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["TEAM#${var.smoke_team_id}"] } } },
+      { Sid    = "StartPlaywrightAfterDevDeploy", Effect = "Allow",
+        Action = "codebuild:StartBuild",
+      Resource = aws_codebuild_project.e2e_dev.arn },
     ]
   })
 }
@@ -96,6 +99,10 @@ resource "aws_codebuild_project" "gate_dev" {
     environment_variable {
       name  = "VERDICT_PREFIX"
       value = local.verdict_prefix
+    }
+    environment_variable {
+      name  = "E2E_PROJECT_NAME"
+      value = "${local.prefix}-e2e-dev"
     }
   }
   source {
@@ -251,4 +258,117 @@ resource "aws_lambda_permission" "approver_events" {
   function_name = aws_lambda_function.approver.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.approval_started[0].arn
+}
+
+# ── E2E-Dev: Playwright customer journey against the DEV portal ─────────────
+# Separate project (browsers take ~1 min to install) so Gate-Dev stays fast.
+# Started by Gate-Dev at the end of every dev deployment (async, non-blocking)
+# and by a daily schedule; the scheduled run exits early when nothing was
+# deployed since the last run (cicd/gates/e2e_should_run.mjs). Source is the
+# GitHub branch through the same CodeStar connection as the pipeline, so a
+# scheduled build tests what is on main. Stripe TEST mode + simulated tenant:
+# see e2e/README.txt. Dev only: the role can read the dev e2e secret, write its
+# own verdicts, and list this pipeline's action executions — nothing else.
+resource "aws_iam_role" "e2e_dev" {
+  name = "${local.prefix}-e2e-dev"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "codebuild.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "e2e_dev" {
+  name = "${local.prefix}-e2e-dev-policy"
+  role = aws_iam_role.e2e_dev.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid    = "Logs", Effect = "Allow",
+        Action = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+      Resource = "arn:aws:logs:${var.aws_region}:${local.account_id}:log-group:/aws/codebuild/${local.prefix}-e2e-dev*" },
+      { Sid    = "VerdictReadWrite", Effect = "Allow",
+        Action = ["s3:PutObject", "s3:GetObject"],
+      Resource = "${aws_s3_bucket.artifacts.arn}/${local.verdict_prefix}/e2e/*" },
+      { Sid    = "E2ESecretDevOnly", Effect = "Allow",
+        Action = "secretsmanager:GetSecretValue",
+      Resource = "arn:aws:secretsmanager:${var.aws_region}:${local.account_id}:secret:leadpulse/dev/e2e-*" },
+      { Sid    = "ReadThisPipelineHistory", Effect = "Allow",
+        Action = ["codepipeline:ListActionExecutions"],
+      Resource = aws_codepipeline.main.arn },
+      { Sid    = "SourceConnection", Effect = "Allow",
+        Action = ["codestar-connections:UseConnection", "codeconnections:UseConnection"],
+      Resource = aws_codestarconnections_connection.github.arn },
+    ]
+  })
+}
+
+resource "aws_codebuild_project" "e2e_dev" {
+  name          = "${local.prefix}-e2e-dev"
+  service_role  = aws_iam_role.e2e_dev.arn
+  build_timeout = 30
+  artifacts { type = "NO_ARTIFACTS" }
+  environment {
+    compute_type = "BUILD_GENERAL1_SMALL"
+    image        = "aws/codebuild/standard:7.0"
+    type         = "LINUX_CONTAINER"
+    environment_variable {
+      name  = "PIPELINE_NAME"
+      value = aws_codepipeline.main.name
+    }
+    environment_variable {
+      name  = "VERDICT_BUCKET"
+      value = aws_s3_bucket.artifacts.bucket
+    }
+    environment_variable {
+      name  = "VERDICT_PREFIX"
+      value = local.verdict_prefix
+    }
+    environment_variable {
+      name  = "FORCE_RUN"
+      value = "false"
+    }
+  }
+  source {
+    type            = "GITHUB"
+    location        = "https://github.com/${var.github_owner}/${var.github_repo}.git"
+    git_clone_depth = 1
+    buildspec       = "cicd/gates/buildspec_e2e.yml"
+  }
+  source_version = var.github_branch
+}
+
+resource "aws_codebuild_source_credential" "github" {
+  auth_type   = "CODECONNECTIONS"
+  server_type = "GITHUB"
+  token       = aws_codestarconnections_connection.github.arn
+}
+
+# Daily at 13:00 UTC (08:00 Central): run if dev changed since the last run.
+resource "aws_iam_role" "e2e_schedule" {
+  name = "${local.prefix}-e2e-schedule"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "events.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "e2e_schedule" {
+  name = "${local.prefix}-e2e-schedule-policy"
+  role = aws_iam_role.e2e_schedule.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "codebuild:StartBuild", Resource = aws_codebuild_project.e2e_dev.arn }]
+  })
+}
+
+resource "aws_cloudwatch_event_rule" "e2e_daily" {
+  name                = "${local.prefix}-e2e-daily"
+  description         = "Daily Playwright run against the dev portal (skips when nothing was deployed)"
+  schedule_expression = "cron(0 13 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "e2e_daily" {
+  rule     = aws_cloudwatch_event_rule.e2e_daily.name
+  arn      = aws_codebuild_project.e2e_dev.arn
+  role_arn = aws_iam_role.e2e_schedule.arn
 }
