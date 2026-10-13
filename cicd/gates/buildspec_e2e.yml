@@ -1,0 +1,48 @@
+version: 0.2
+# Buildspec for the Playwright E2E CodeBuild project (cicd/gates.tf e2e_dev).
+# Runs the `dev` project of e2e/ against the DEV portal. Started (a) by Gate-Dev
+# at the end of every dev deployment and (b) by the daily EventBridge schedule;
+# the scheduled run exits early when nothing was deployed to dev since the last
+# run (cicd/gates/e2e_should_run.mjs), unless FORCE_RUN=true.
+#
+# Secrets (Basic-Auth for the marketing apex, the e-mail base) come from
+# Secrets Manager; nothing is in the repo. The purchase uses Stripe TEST mode
+# and the published test card; the tenant is simulated (see e2e/README.txt).
+env:
+  secrets-manager:
+    E2E_BASIC_USER: "leadpulse/dev/e2e:basic_auth_user"
+    E2E_BASIC_PASS: "leadpulse/dev/e2e:basic_auth_password"
+    E2E_EMAIL_BASE: "leadpulse/dev/e2e:email_base"
+phases:
+  install:
+    runtime-versions:
+      nodejs: 20
+    commands:
+      - node --version
+      - cd e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium && cd ..
+  build:
+    commands:
+      - |
+        set -u
+        DATE="$(date -u +%Y-%m-%dT%H%M%SZ)"
+        DEST="s3://${VERDICT_BUCKET}/${VERDICT_PREFIX}/e2e/${DATE}"
+        export E2E_RUN_ID="${DATE}"
+        DECISION="$(node cicd/gates/e2e_should_run.mjs)"
+        echo "e2e_should_run: ${DECISION}"
+        if [ "${DECISION}" = "SKIP" ]; then
+          echo '{"gate":"e2e_dev","green":true,"skipped":true,"reason":"no dev deployment since last run"}' > e2e_verdict.json
+          aws s3 cp e2e_verdict.json "${DEST}/e2e_verdict.json"
+          exit 0
+        fi
+        set +e
+        ( cd e2e && CI=1 npx playwright test --project=dev )
+        RC=$?
+        set -e
+        PASSED=$(node -e 'const r=require("./e2e/test-results/results.json");const c={pass:0,fail:0,skip:0};const walk=s=>{for(const t of s.specs||[])for(const x of t.tests||[])c[x.status==="expected"?"pass":x.status==="skipped"?"skip":"fail"]++;for(const q of s.suites||[])walk(q)};for(const s of r.suites||[])walk(s);console.log(JSON.stringify(c))' 2>/dev/null || echo '{}')
+        echo "{\"gate\":\"e2e_dev\",\"green\":$([ "$RC" = "0" ] && echo true || echo false),\"exit\":${RC},\"counts\":${PASSED},\"commit\":\"${CODEBUILD_RESOLVED_SOURCE_VERSION:-}\",\"ts\":\"${DATE}\"}" > e2e_verdict.json
+        cat e2e_verdict.json
+        aws s3 cp e2e_verdict.json "${DEST}/e2e_verdict.json"
+        aws s3 cp e2e_verdict.json "s3://${VERDICT_BUCKET}/${VERDICT_PREFIX}/e2e/last_run.json"
+        [ -d e2e/playwright-report ] && aws s3 cp e2e/playwright-report "${DEST}/report" --recursive --only-show-errors || true
+        [ -d e2e/test-results ] && aws s3 cp e2e/test-results "${DEST}/test-results" --recursive --only-show-errors || true
+        exit ${RC}

@@ -892,8 +892,9 @@ export const handler = async (event) => {
       const [team, item] = await Promise.all([getTeamMeta(doc, teamId), getRegistration(doc, teamId)]);
       if (!team) return json(404, { error: "team not found" });
       let configured = false;
-      try { configured = missingSecretKeys(await getTwilioSecret()).length === 0; } catch { configured = false; }
-      return json(200, { registration: publicRegistration(item, { team }), prefill: prefillFromTeam(team, claims), configured, twilio_number: team.twilio_number ?? null });
+      if (team.simulated === true) configured = true; // simulated tenants register without Trust Hub (see POST)
+      else { try { configured = missingSecretKeys(await getTwilioSecret()).length === 0; } catch { configured = false; } }
+      return json(200, { registration: publicRegistration(item, { team }), prefill: prefillFromTeam(team, claims), configured, twilio_number: team.twilio_number ?? null, simulated: team.simulated === true });
     }
 
     // POST {action:"save"|"submit", fields}. save = draft (partial validation).
@@ -920,6 +921,33 @@ export const handler = async (event) => {
 
       const v = validateRegistrationForm(body.fields);
       if (!v.ok) return json(400, { error: v.error, field: v.field });
+
+      // Simulated tenants (dev simulator / Playwright E2E): no Trust Hub, no
+      // carrier filing, no number purchase. The registration is validated and
+      // recorded exactly like a real one, then goes live at once with simulated
+      // identifiers, so the activation path (a2p_status, messaging_service_sid,
+      // twilio_number) is exercised end to end with zero provider side effects.
+      // sms_provider.mjs routes a simulated tenant's sends to SIMSMS regardless.
+      if (team.simulated === true) {
+        const signature = { name: v.fields.signature_name, ip: event.requestContext?.http?.sourceIp ?? null, userAgent: event.headers?.["user-agent"] ?? event.headers?.["User-Agent"] ?? null };
+        const tail = String(teamId).slice(-8);
+        const simIds = { customer_profile_sid: `BUsim${tail}`, brand_sid: `BNsim${tail}`, campaign_sid: `QEsim${tail}`, messaging_service_sid: `MGsim${tail}` };
+        let item = submittedItem({ teamId, fields: v.fields, previous, nowMs: now, signature });
+        item = applyTransition(item, { type: "stage", stage: REG_STAGE.BRAND,    twilio: simIds, detail: "simulated: brand filed" }, now);
+        item = applyTransition(item, { type: "stage", stage: REG_STAGE.CAMPAIGN, twilio: simIds, detail: "simulated: campaign verified" }, now);
+        item = applyTransition(item, { type: "live" }, now);
+        await putRegistration(doc, item);
+        const number = team.twilio_number || "+15005550100"; // NANP fictional block (simulator convention)
+        await doc.send(new UpdateCommand({
+          TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+          UpdateExpression: "SET messaging_service_sid = :m, a2p_status = :l, twilio_number = :n, updated_at = :t",
+          ConditionExpression: "attribute_exists(PK) AND simulated = :sim",
+          ExpressionAttributeValues: { ":m": simIds.messaging_service_sid, ":l": REG_STATUS.LIVE, ":n": number, ":t": now, ":sim": true },
+        }));
+        regLog({ event: "A2P_REGISTRATION_SIMULATED", teamId });
+        return json(200, { registration: publicRegistration(item, { team: { ...team, a2p_status: REG_STATUS.LIVE } }), simulated: true });
+      }
+
       const secret = await getTwilioSecret();
       const missing = missingSecretKeys(secret);
       if (missing.length) {

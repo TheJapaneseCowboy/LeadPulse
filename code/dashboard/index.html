@@ -573,7 +573,7 @@
   function renderActivation(status) {
     const card = document.getElementById('setup-card'); if (!card) return;
     const a = status && status.activation;
-    if (!a || status.simulated === true) { card.classList.add('hidden'); return; }
+    if (!a) { card.classList.add('hidden'); return; }
     card.classList.remove('hidden');
     const chip = document.getElementById('setup-chip');
     const list = document.getElementById('setup-steps');
@@ -919,7 +919,7 @@
     let status = null;
     if (res.ok) { try { status = await res.json(); } catch {} }
     if (status) { renderStatus(status); renderActivation(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
-    if (status && status.simulated !== true) loadRegistration();
+    if (status) loadRegistration(); // simulated tenants (dev simulator / E2E) run a simulated registration
     loadIntake();
     app.classList.remove('hidden'); gate.classList.add('hidden');
   }

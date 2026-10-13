@@ -152,10 +152,15 @@ export const handler = async (event) => {
     const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"
     const user_name = body.user_name || '';
     const user_email = body.user_email;
+    // Playwright E2E purchase (e2e/): a real Stripe TEST checkout that provisions a
+    // SIMULATED tenant (stripe_webhook → verify.mjs isE2ESession). Refused in prod
+    // here AND in the webhook, so the flag can never create a simulated prod tenant.
+    const e2e = body.e2e === true && process.env.ENVIRONMENT !== "prod";
     // Consented analytics context from the browser (GA client id, campaign
     // touches). Validated to token shapes; empty when consent was declined.
+    // An e2e purchase is a test tenant: analytics.mjs skips it (simulated).
     const acquisition = acquisitionFromBrowser(body.analytics);
-    const analyticsTeam = { analytics: { client_id: acquisition.ga_client_id ?? null, session_id: acquisition.ga_session_id ?? null } };
+    const analyticsTeam = { analytics: { client_id: acquisition.ga_client_id ?? null, session_id: acquisition.ga_session_id ?? null }, simulated: e2e };
     const checkoutError = (error_code) => emitAnalytics({ ddb: null, getSecret: ga4Secret, teamId: null, team: analyticsTeam, event: "checkout_error", params: { error_stage: "session_create", error_code, retryable: false, plan_id: plan } });
 
     if (!PLAN_PRICE_KEYS[plan])
@@ -230,6 +235,7 @@ export const handler = async (event) => {
       metadata: {
         team_id: teamId,
         plan,
+        ...(e2e ? { e2e: "true" } : {}),
         ...acquisition,   // ga_client_id, ga_session_id, utm_* (last touch), ft_* (first touch): campaign-level only
         // KAN-70: lets stripe_webhook consume/release the slot + stamp the team.
         ...(founder.eligible ? {
@@ -253,6 +259,7 @@ export const handler = async (event) => {
           team_id: teamId,
           plan: plan,
           max_agents: String(PLAN_MAX_AGENTS[plan]),
+          ...(e2e ? { e2e: "true" } : {}),
         },
       },
     });
