@@ -295,8 +295,12 @@ resource "aws_iam_role_policy" "e2e_dev" {
       { Sid    = "ReadThisPipelineHistory", Effect = "Allow",
         Action = ["codepipeline:ListActionExecutions"],
       Resource = aws_codepipeline.main.arn },
-      { Sid    = "SourceConnection", Effect = "Allow",
-        Action = ["codestar-connections:UseConnection", "codeconnections:UseConnection"],
+      # A GITHUB-source CodeBuild project fetches the clone token itself, so the
+      # role needs GetConnectionToken/GetConnection on top of UseConnection
+      # (first run failed at DOWNLOAD_SOURCE: "Access denied to connection").
+      { Sid = "SourceConnection", Effect = "Allow",
+        Action = ["codestar-connections:UseConnection", "codestar-connections:GetConnectionToken", "codestar-connections:GetConnection",
+        "codeconnections:UseConnection", "codeconnections:GetConnectionToken", "codeconnections:GetConnection"],
       Resource = aws_codestarconnections_connection.github.arn },
     ]
   })
