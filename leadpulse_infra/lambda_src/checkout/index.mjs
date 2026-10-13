@@ -13,6 +13,17 @@ import {                                                      // KAN-70 — pure
 } from "./founders.mjs";
 import { trialDaysFor } from "./trial.mjs";   // trial length per plan: single source of truth (TRIAL_DAYS drift-guarded vs billing_cleanup in tests)
 import { validatePrice, keyIsLive } from "./pricing.mjs";   // purchase correctness: refuse to open a session on a wrong/inactive/wrong-mode price (pure, tested)
+import { acquisitionFromBrowser, emitAnalytics } from "./analytics.mjs";   // GA4: campaign context into Stripe metadata; checkout_error (pure, tested, byte-identical copy)
+
+// GA4 Measurement Protocol secret; missing → events skipped, checkout unaffected.
+let _ga4 = null, _ga4Exp = 0;
+async function ga4Secret() {
+  if (Date.now() < _ga4Exp) return _ga4;
+  try { _ga4 = JSON.parse((await smClient.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_GA4 || "leadpulse/ga4/main" }))).SecretString || "{}"); }
+  catch { _ga4 = null; }
+  _ga4Exp = Date.now() + 300_000;
+  return _ga4;
+}
 
 const smClient = new SecretsManagerClient({ region: process.env.REGION || "us-east-1" });
 const ddb      = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -141,6 +152,11 @@ export const handler = async (event) => {
     const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"
     const user_name = body.user_name || '';
     const user_email = body.user_email;
+    // Consented analytics context from the browser (GA client id, campaign
+    // touches). Validated to token shapes; empty when consent was declined.
+    const acquisition = acquisitionFromBrowser(body.analytics);
+    const analyticsTeam = { analytics: { client_id: acquisition.ga_client_id ?? null, session_id: acquisition.ga_session_id ?? null } };
+    const checkoutError = (error_code) => emitAnalytics({ ddb: null, getSecret: ga4Secret, teamId: null, team: analyticsTeam, event: "checkout_error", params: { error_stage: "session_create", error_code, retryable: false, plan_id: plan } });
 
     if (!PLAN_PRICE_KEYS[plan])
       return { statusCode: 400, body: JSON.stringify({ error: `Unknown plan: ${plan}` }) };
@@ -161,11 +177,13 @@ export const handler = async (event) => {
     try { price = await stripeClient.prices.retrieve(priceId); }
     catch (err) {
       log("ERROR", "PRICE_LOOKUP_FAILED", { plan, error: err.message });
+      await checkoutError("price_lookup_failed");
       return { statusCode: 503, body: JSON.stringify({ error: "price_misconfigured" }) };
     }
     const pv = validatePrice(price, plan, { livemode: stripeKeyLive });
     if (!pv.ok) {
       log("ERROR", "PRICE_MISCONFIGURED", { plan, reason: pv.reason, detail: pv.detail });
+      await checkoutError("price_misconfigured");
       return { statusCode: 503, body: JSON.stringify({ error: "price_misconfigured", reason: pv.reason }) };
     }
 
@@ -212,6 +230,7 @@ export const handler = async (event) => {
       metadata: {
         team_id: teamId,
         plan,
+        ...acquisition,   // ga_client_id, ga_session_id, utm_* (last touch), ft_* (first touch): campaign-level only
         // KAN-70: lets stripe_webhook consume/release the slot + stamp the team.
         ...(founder.eligible ? {
           founder_email: founder.email,
@@ -254,7 +273,9 @@ export const handler = async (event) => {
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: session.url, founder: founder.eligible === true }),
+      // amount/currency: the ACTUAL price behind the session, so the browser's
+      // begin_checkout event never hardcodes a value.
+      body: JSON.stringify({ url: session.url, founder: founder.eligible === true, plan, amount: price.unit_amount / 100, currency: String(price.currency).toUpperCase() }),
     };
 
   } catch (err) {

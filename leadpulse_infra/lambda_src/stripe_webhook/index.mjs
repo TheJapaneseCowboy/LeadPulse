@@ -38,6 +38,7 @@ import {                       // payment-boundary helpers (KAN-66, pure/tested)
   buildTenantMetadataItem, TENANT_PROVISION_CONDITION,
   paymentVerified,   // payment gate: provision only on a verified initial payment (pure, tested)
 } from "./verify.mjs";
+import { emitAnalytics, acquisitionFromMetadata, purchaseParams, ONBOARDING_VERSION } from "./analytics.mjs"; // GA4 sales intelligence: purchase + account_access_ready (pure, tested, byte-identical copy)
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sm      = new SecretsManagerClient({});
@@ -97,6 +98,16 @@ async function getSecret() {
   _sec = JSON.parse(r.SecretString);
   _exp = Date.now() + 300_000;
   return _sec;
+}
+
+// GA4 Measurement Protocol secret ({ measurement_id, api_secret }); missing → events skipped.
+let _ga4 = null, _ga4Exp = 0;
+async function ga4Secret() {
+  if (Date.now() < _ga4Exp) return _ga4;
+  try { _ga4 = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_GA4 || "leadpulse/ga4/main" }))).SecretString || "{}"); }
+  catch { _ga4 = null; }
+  _ga4Exp = Date.now() + 300_000;
+  return _ga4;
 }
 
 // D-2: Twilio secret (separate 5-min cache from the Stripe one).
@@ -326,6 +337,11 @@ async function provisionNewTenant(session) {
   }
   const teamId = item.team_id;
   const plan   = item.plan;
+  // Private acquisition record (GA4 client id + first/last campaign touch),
+  // carried from the consented browser through Stripe metadata. Absent when
+  // analytics consent was declined — then no server event is ever sent.
+  const acquisition = acquisitionFromMetadata(session.metadata ?? {});
+  if (acquisition) item.analytics = acquisition;
 
   try {
     await ddb.send(new PutCommand({
@@ -435,6 +451,17 @@ export const handler = async (event) => {
       // 5xx (catch below) so Stripe RETRIES instead of leaving a paid customer
       // with no tenant — previously this was swallowed and acked with 200.
       await provisionNewTenant(session);
+
+      // GA4 (non-fatal, deduplicated per session / per team): the INITIAL
+      // purchase with Stripe's settled amount, and "account access ready"
+      // the moment the entitlement exists. Skipped without analytics consent
+      // (analytics.mjs: no client id → no event).
+      if (teamId) {
+        const acqTeam = { analytics: acquisitionFromMetadata(session.metadata ?? {}) };
+        const sessionCreatedMs = Number.isFinite(session.created) ? session.created * 1000 : Date.now();
+        await emitAnalytics({ ddb, PutCommand, getSecret: ga4Secret, teamId, team: acqTeam, event: "purchase", params: purchaseParams(session), transition: session.id, timestampMs: sessionCreatedMs });
+        await emitAnalytics({ ddb, PutCommand, getSecret: ga4Secret, teamId, team: acqTeam, event: "account_access_ready", params: { plan_id: session.metadata?.plan ?? "team", elapsed_seconds: Math.max(0, Math.round((Date.now() - sessionCreatedMs) / 1000)), onboarding_version: ONBOARDING_VERSION }, transition: "once" });
+      }
 
       // KAN-70: consume the founder slot + stamp the team (non-fatal).
       await consumeFounderSlot(session, teamId);
