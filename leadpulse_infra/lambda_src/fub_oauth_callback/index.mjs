@@ -32,9 +32,25 @@ import {
 import {
   apiBaseFromRedirect, buildWebhookUrl, buildWebhookRegistration,
 } from "./webhook.mjs";
+import { PutItemCommand } from "@aws-sdk/client-dynamodb";
+import { emitAnalytics, ONBOARDING_VERSION } from "./analytics.mjs"; // GA4: fub_connected step (pure, tested, byte-identical copy)
 
 const ddb = new DynamoDBClient({});
 const sm  = new SecretsManagerClient({});
+
+// GA4 helpers on the low-level client: the dedup row is a plain Put with
+// marshalled scalars; the secret is cached like the FUB one.
+let _ga4 = null, _ga4Exp = 0;
+async function ga4Secret() {
+  if (Date.now() < _ga4Exp) return _ga4;
+  try { _ga4 = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_GA4 || "leadpulse/ga4/main" }))).SecretString || "{}"); }
+  catch { _ga4 = null; }
+  _ga4Exp = Date.now() + 300_000;
+  return _ga4;
+}
+const marshalScalar = (v) => typeof v === "number" ? { N: String(v) } : typeof v === "boolean" ? { BOOL: v } : { S: String(v) };
+const ga4Ddb = { send: (cmd) => ddb.send(new PutItemCommand({ TableName: cmd.input.TableName, Item: Object.fromEntries(Object.entries(cmd.input.Item).map(([k, v]) => [k, marshalScalar(v)])), ConditionExpression: cmd.input.ConditionExpression })) };
+class Ga4PutCommand { constructor(input) { this.input = input; } }
 
 const TABLE_NAME     = process.env.TABLE_NAME || "leadpulse-dev-master";
 const SECRET_CRM_FUB = process.env.SECRET_CRM_FUB || "leadpulse/crm/followupboss";
@@ -153,7 +169,7 @@ export const handler = async (event) => {
     if (creds.refresh_token) credsMap.refresh_token = { S: creds.refresh_token };
     if (creds.expires_at)    credsMap.expires_at    = { N: String(creds.expires_at) };
 
-    await ddb.send(new UpdateItemCommand({
+    const updated = await ddb.send(new UpdateItemCommand({
       TableName: TABLE_NAME,
       Key: { PK: { S: `TEAM#${teamId}` }, SK: { S: "METADATA" } },
       UpdateExpression: "SET fub_oauth_credentials = :c, fub_auth_method = :m, fub_connected_at = :n, updated_at = :n REMOVE fub_api_key",
@@ -162,7 +178,16 @@ export const handler = async (event) => {
         ":m": { S: "oauth" },
         ":n": { N: String(nowS) },
       },
+      ReturnValues: "ALL_NEW",
     }));
+
+    // GA4 onboarding_step_completed(fub_connected): the authoritative state just
+    // flipped. Consent-gated via the tenant's analytics record, deduplicated.
+    {
+      const a = updated?.Attributes ?? {};
+      const team = { simulated: a.simulated?.BOOL === true, e2e: a.e2e?.BOOL === true, plan: a.plan?.S, analytics: { client_id: a.analytics?.M?.client_id?.S ?? null, session_id: a.analytics?.M?.session_id?.S ?? null } };
+      await emitAnalytics({ ddb: ga4Ddb, PutCommand: Ga4PutCommand, getSecret: ga4Secret, teamId, team, event: "onboarding_step_completed", params: { step_name: "fub_connected", attempt_no: 1, onboarding_version: ONBOARDING_VERSION }, transition: "fub_connected" });
+    }
 
     // 4b) Register the per-tenant FUB webhook so new inbound leads flow to us
     //     (KAN-13). Best-effort — a failure here must NOT fail the connection.

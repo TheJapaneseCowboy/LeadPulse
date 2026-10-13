@@ -34,6 +34,7 @@ import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./bil
 import { currentRules, validateIntakeRules, diffRules, intakeAuditEntry, intakeRulesUpdateParams, readbackMatches } from "./intake_rules.mjs"; // FUB intake allowlist (byte-identical copy of fub_lead_worker/intake_rules.mjs, drift-guarded)
 import { activationState } from "./activation.mjs"; // lead-texting activation, derived from stored facts (pure, tested)
 import { buildMailPayload, sendMail } from "./mailer.mjs"; // Resend: registration approved / lead texting active / action needed (byte-identical copy, drift-guarded)
+import { emitAnalytics, ONBOARDING_VERSION, ACTIVATION_VERSION } from "./analytics.mjs"; // GA4: onboarding steps, registration, texting_activated (pure, tested, byte-identical copy)
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
@@ -219,6 +220,31 @@ const putRegistration = (doc, item) => doc.send(new PutCommand({ TableName: proc
 // purpose: approval alone does not announce lead texting if setup is still
 // missing — the mail names the next step instead. Non-fatal: a mail failure
 // never blocks the state write (already persisted by the caller).
+// ── GA4 sales intelligence (server events; analytics.mjs enforces consent,
+// test-tenant exclusion, PII allowlists and per-transition dedup) ───────────
+let _ga4 = null, _ga4Exp = 0;
+async function ga4Secret() {
+  if (Date.now() < _ga4Exp) return _ga4;
+  try { _ga4 = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_GA4 || "leadpulse/ga4/main" }))).SecretString || "{}"); }
+  catch { _ga4 = null; }
+  _ga4Exp = Date.now() + 300_000;
+  return _ga4;
+}
+const ga4 = (doc, teamId, team, event, params, transition = "once") =>
+  emitAnalytics({ ddb: doc, PutCommand, getSecret: ga4Secret, teamId, team, event, params, transition, log: (o) => console.log(JSON.stringify(o)) });
+/** texting_activated — FIRST time every condition holds; later recoveries never re-emit (dedup "once"). */
+async function emitActivatedIfReady(doc, teamId, team, activation) {
+  if (!activation?.lead_texting_active) return;
+  const since = Number(team?.created_at) || Date.now();
+  await ga4(doc, teamId, team, "texting_activated", { plan_id: team?.plan ?? "team", elapsed_seconds: Math.max(0, Math.round((Date.now() - since) / 1000)), activation_version: ACTIVATION_VERSION }, "once");
+}
+async function recomputeAndEmitActivation(doc, teamId) {
+  const fresh = await getTeamMeta(doc, teamId);
+  if (!fresh) return;
+  const [agents, registration] = await Promise.all([listAgents(doc, teamId), getRegistration(doc, teamId)]);
+  await emitActivatedIfReady(doc, teamId, fresh, activationState({ team: fresh, agentsCount: agents.length, rules: currentRules(fresh), registration }));
+}
+
 let _resendKey = null, _resendExp = 0;
 async function resendKey() {
   if (_resendKey && Date.now() < _resendExp) return _resendKey;
@@ -345,6 +371,13 @@ async function advanceRegistration({ doc, teamId, item, team, client, secret }) 
   await putRegistration(doc, next);
   if (transition.type !== "wait" && transition.type !== "transient") regLog({ event: "A2P_REGISTRATION_TRANSITION", teamId, action: step.action, to: transition.type, status: next.status, stage: next.stage });
   await notifyRegistration({ doc, teamId, team, next, transition });
+  // GA4 registration_status_changed: only on an authoritative stage/status
+  // change (never on a wait tick); deduplicated per status+stage+transition.
+  if (["stage", "live", "reject", "error"].includes(transition.type)) {
+    const reason_code = transition.type === "reject" ? `rejected_${transition.source ?? "unknown"}` : transition.type === "error" ? "provider_error" : undefined;
+    await ga4(doc, teamId, team, "registration_status_changed", { registration_stage: next.stage ?? null, status: next.status, reason_code }, `${next.status}#${next.stage ?? "-"}#${transition.type}`);
+    if (transition.type === "live") await recomputeAndEmitActivation(doc, teamId);
+  }
   return next;
 }
 
@@ -682,8 +715,9 @@ export const handler = async (event) => {
       // Lead-texting activation: derived here on every call from the stored
       // facts (activation.mjs); the senders and the FUB worker apply the same
       // rule, so this flag can never be greener than what actually sends.
-      const [agents, registration] = m.simulated === true ? [[], null] : await Promise.all([listAgents(doc, teamId), getRegistration(doc, teamId)]);
+      const [agents, registration] = await Promise.all([listAgents(doc, teamId), getRegistration(doc, teamId)]);
       const activation = activationState({ team: m, agentsCount: agents.length, rules: currentRules(m), registration });
+      await emitActivatedIfReady(doc, teamId, m, activation); // first observation of "all conditions true" (FUB connect lands here too)
       return json(200, {
         team_id:             m.team_id,
         plan:                m.plan,
@@ -745,8 +779,14 @@ export const handler = async (event) => {
       const v = validateNewAgent(JSON.parse(event.body ?? "{}"));
       if (!v.ok) return json(400, { error: v.error });
       const agent = { ...v.agent, agent_id: `m-${crypto.randomUUID()}` };
+      const rosterBefore = (await listAgents(doc, teamId)).length;
       await doc.send(new UpdateCommand(rosterUpsertParams(process.env.TABLE_NAME, teamId, agent, Date.now())));
       console.log(JSON.stringify({ level: "INFO", event: "AGENT_ADDED", teamId, agent_id: agent.agent_id, source: "manual", ts: Date.now() }));
+      if (rosterBefore === 0) { // GA4: the roster step completes the first time an agent exists
+        const team = await getTeamMeta(doc, teamId);
+        await ga4(doc, teamId, team, "onboarding_step_completed", { step_name: "agents_ready", attempt_no: 1, onboarding_version: ONBOARDING_VERSION }, "agents_ready");
+        await recomputeAndEmitActivation(doc, teamId);
+      }
       return json(201, { agent: sanitizeAgent({ ...agent, status: "INACTIVE", lpp_score: 5.0 }) });
     }
 
@@ -779,6 +819,10 @@ export const handler = async (event) => {
       }
       console.log(JSON.stringify({ level: "INFO", event: "FUB_ROSTER_IMPORTED", teamId, fub_users: users.length, imported: agents.length, ts: now }));
       const after = await listAgents(doc, teamId);
+      if (after.length > 0) { // GA4: roster step (dedup key makes a re-import a no-op)
+        await ga4(doc, teamId, team, "onboarding_step_completed", { step_name: "agents_ready", attempt_no: 1, onboarding_version: ONBOARDING_VERSION }, "agents_ready");
+        await recomputeAndEmitActivation(doc, teamId);
+      }
       return json(200, { imported: agents.length, fub_users: users.length, agents: after.map(sanitizeAgent) });
     }
 
@@ -893,6 +937,8 @@ export const handler = async (event) => {
         item = applyTransition(item, { type: "wait", twilio: ids }, Date.now());
         await putRegistration(doc, item);
         regLog({ event: "A2P_REGISTRATION_SUBMITTED", teamId, resubmit: Boolean(previous?.submit_count) });
+        // GA4: the provider accepted a real submission (not the button click); one event per attempt.
+        await ga4(doc, teamId, team, "registration_submitted", { registration_attempt: Number(item.submit_count) || 1, registration_type: v.fields.business_type }, `attempt#${Number(item.submit_count) || 1}`);
         return json(200, { registration: publicRegistration(item, { team }) });
       } catch (err) {
         const c = classifyTwilioError(err);
@@ -970,6 +1016,11 @@ export const handler = async (event) => {
       const res = await doc.send(new UpdateCommand(intakeRulesUpdateParams({ tableName: process.env.TABLE_NAME, teamId, rules: after, audit })));
       if (!readbackMatches(res.Attributes ?? {}, after)) return json(502, { error: "readback_mismatch" });
       console.log(JSON.stringify({ level: "INFO", event: "FUB_INTAKE_RULES_UPDATED", teamId, sources: after.sources.length, tags: after.tags.length, ts: Date.now() }));
+      // GA4: sources step completes when the allowlist goes from empty to non-empty (once).
+      if (before.sources.length + before.tags.length === 0 && after.sources.length + after.tags.length > 0) {
+        await ga4(doc, teamId, team, "onboarding_step_completed", { step_name: "sources_configured", attempt_no: (Array.isArray(team.fub_intake_audit) ? team.fub_intake_audit.length : 0) + 1, onboarding_version: ONBOARDING_VERSION }, "sources_configured");
+        await recomputeAndEmitActivation(doc, teamId);
+      }
       return json(200, { ...after, changed: true });
     }
 

@@ -39,6 +39,7 @@ import Stripe from "stripe";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";   // TC-2.04 fix: FUB welcome fires here, post-account-creation
 import twilio from "twilio";
 import { makeSmsSender } from "./sms_provider.mjs";   // provider boundary: simulated tenants never reach a carrier (pure, tested)
+import { emitAnalytics } from "./analytics.mjs";      // GA4: sign_up once the login really exists (pure, tested, byte-identical copy)
 import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 
 const ddb     = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -289,6 +290,10 @@ async function complete(event) {
     `at_session=${idToken}; Domain=${COOKIE_DOMAIN}; Path=/; Max-Age=${SESSION_MAX_AGE}; Secure; HttpOnly; SameSite=Lax`,
     `at_auth=1; Domain=${COOKIE_DOMAIN}; Path=/; Max-Age=${SESSION_MAX_AGE}; Secure; SameSite=Lax`,
   ] : undefined;
+
+  // GA4 sign_up: the account registration really completed (Cognito user +
+  // onboarding_complete flipped above). Non-fatal, once per team, consent-gated.
+  await emitAnalytics({ ddb, PutCommand, getSecret: async () => { try { return await getSecret(process.env.SECRET_GA4 || "leadpulse/ga4/main"); } catch { return null; } }, teamId, team, event: "sign_up", params: { method: "password", plan_id: team.plan ?? "team" }, transition: "once" });
 
   return json(200, { ok: true, auto_login: Boolean(idToken) }, cookies);
 }
