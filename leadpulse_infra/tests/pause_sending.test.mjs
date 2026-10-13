@@ -110,8 +110,8 @@ test("currentPauseState: only the literal boolean counts; tolerates missing team
   assert.deepEqual(currentPauseState(undefined), { sending_paused: false });
 });
 test("effectivePauseReason: 'off' on an inactive subscription still blocks; 'on' always blocks; live + off allows", () => {
-  assert.equal(effectivePauseReason({ subscription_status: "active" }, true), "sending_paused");
-  assert.equal(effectivePauseReason({ subscription_status: "active", sending_paused: true }, false), null);
+  assert.equal(effectivePauseReason({ subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100" }, true), "sending_paused");
+  assert.equal(effectivePauseReason({ subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam", twilio_number: "+15125550100", sending_paused: true }, false), null);
   assert.equal(effectivePauseReason({ subscription_status: "past_due", sending_paused: true }, false), "subscription_inactive");
   assert.equal(effectivePauseReason({}, false), "subscription_inactive");
   assert.equal(effectivePauseReason(null, false), "subscription_inactive");

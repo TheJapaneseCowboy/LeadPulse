@@ -132,6 +132,33 @@ export function subscriptionStatusUpdateParams({ tableName, teamId, status, even
   };
 }
 
+/**
+ * Plans sold with NO trial (charged at checkout). Mirrors checkout/trial.mjs
+ * NO_TRIAL_PLANS (per-Lambda zips; tests/pilot_self_serve.test.mjs drift-guards
+ * the two lists). For these plans a Checkout Session completes with
+ * payment_status "paid" — anything else means the first charge did not clear.
+ */
+export const NO_TRIAL_PLANS = Object.freeze(["team"]);
+
+/**
+ * Was the initial payment verified for this completed Checkout Session?
+ *   paid                → yes, for every plan
+ *   no_payment_required → only for trial plans (card collected, charge on day 8)
+ *   unpaid / anything   → no: do NOT provision, nothing is granted
+ * Server-side, from Stripe's signed event: a browser redirect or session id
+ * alone never unlocks access (onboarding/index.mjs re-checks the same field by
+ * retrieving the session from Stripe).
+ */
+export function paymentVerified(session) {
+  const status = session?.payment_status;
+  if (status === "paid") return true;
+  if (status === "no_payment_required") {
+    const plan = String(session?.metadata?.plan ?? "").toLowerCase();
+    return !NO_TRIAL_PLANS.includes(plan);
+  }
+  return false;
+}
+
 /** Idempotency guard for all tenant provisioning writes. */
 export const TENANT_PROVISION_CONDITION = "attribute_not_exists(PK)";
 

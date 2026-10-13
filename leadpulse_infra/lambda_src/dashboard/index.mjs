@@ -32,6 +32,8 @@ import { teamPartitions, assertAllOwned, toDeleteBatches, archivePrefix, toS3Del
 import { computeMetrics } from "./metrics.mjs"; // performance tiles (unit-tested, pure)
 import { buildBillingSummary, portalSessionForm, validateCrmConfig } from "./billing_config.mjs"; // KAN-65 (pure, tested)
 import { currentRules, validateIntakeRules, diffRules, intakeAuditEntry, intakeRulesUpdateParams, readbackMatches } from "./intake_rules.mjs"; // FUB intake allowlist (byte-identical copy of fub_lead_worker/intake_rules.mjs, drift-guarded)
+import { activationState } from "./activation.mjs"; // lead-texting activation, derived from stored facts (pure, tested)
+import { buildMailPayload, sendMail } from "./mailer.mjs"; // Resend: registration approved / lead texting active / action needed (byte-identical copy, drift-guarded)
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
@@ -211,6 +213,62 @@ async function getRegistration(doc, teamId) {
 }
 const putRegistration = (doc, item) => doc.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: item }));
 
+// ── Registration outcome e-mails (broker). Sent on the ONE transition that
+// changes the registration's status (live / rejected / error), so a poll tick
+// that merely waits never mails. "Approved" and "active" are distinct on
+// purpose: approval alone does not announce lead texting if setup is still
+// missing — the mail names the next step instead. Non-fatal: a mail failure
+// never blocks the state write (already persisted by the caller).
+let _resendKey = null, _resendExp = 0;
+async function resendKey() {
+  if (_resendKey && Date.now() < _resendExp) return _resendKey;
+  try {
+    const raw = (await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_RESEND || "leadpulse/resend/main" }))).SecretString || "{}";
+    _resendKey = JSON.parse(raw).api_key ?? null; _resendExp = Date.now() + 300_000;
+  } catch { _resendKey = null; }
+  return _resendKey;
+}
+const APP_URL = process.env.APP_BASE_URL || "https://app.appointmentturn.com";
+export function registrationMail({ transition, team, activation }) {
+  const to = team?.broker_email;
+  if (!to) return null;
+  const first = String(team?.broker_name ?? "").split(" ")[0];
+  const hi = `Hi${first ? " " + first : ""},`;
+  const dash = `${APP_URL}/dashboard`;
+  if (transition === "live") {
+    if (activation?.lead_texting_active) {
+      return { to, subject: "Lead texting is active", kind: "activated",
+        text: `${hi}\n\nYour business texting registration is approved and every setup step is complete. From now on, new Follow Up Boss leads from your chosen sources are texted automatically during allowed hours.\n\nDashboard: ${dash}\n\nReply to this e-mail if anything looks off.` };
+    }
+    const next = activation?.next?.action || (activation?.next ? `Next step: ${activation.next.label}.` : "Finish setup in your dashboard.");
+    return { to, subject: "Business texting approved — one more step before leads are texted", kind: "approved",
+      text: `${hi}\n\nThe carriers approved your business texting registration. Lead texting is not on yet: ${next}\n\nDashboard: ${dash}` };
+  }
+  if (transition === "reject") {
+    return { to, subject: "Action needed: your business texting registration was not accepted", kind: "action_needed",
+      text: `${hi}\n\nThe carriers did not accept your business texting registration.${team?._reason ? " Reason: " + team._reason : ""} Open the dashboard, correct the details and resubmit; nothing else in your setup is lost.\n\nDashboard: ${dash}` };
+  }
+  if (transition === "error") {
+    return { to, subject: "Action needed: business texting registration hit an error", kind: "action_needed",
+      text: `${hi}\n\nYour business texting registration stopped on a provider error. Open the dashboard and press Retry; if it fails again, reply to this e-mail and support will pick it up with the diagnostics.\n\nDashboard: ${dash}` };
+  }
+  return null;
+}
+async function notifyRegistration({ doc, teamId, team, next, transition }) {
+  try {
+    if (!["live", "reject", "error"].includes(transition?.type)) return;
+    const fresh = (await getTeamMeta(doc, teamId)) ?? team;   // a2p_status/messaging_service_sid were just written
+    const [agents] = await Promise.all([listAgents(doc, teamId)]);
+    const activation = activationState({ team: fresh, agentsCount: agents.length, rules: currentRules(fresh), registration: next });
+    const mail = registrationMail({ transition: transition.type, team: { ...fresh, _reason: transition.reason ?? null }, activation });
+    if (!mail) return;
+    const r = await sendMail(buildMailPayload({ to: mail.to, subject: mail.subject, text: mail.text, from: "AppointmentTurn <support@appointmentturn.com>" }), await resendKey());
+    regLog({ event: r.ok ? "A2P_MAIL_SENT" : "A2P_MAIL_FAILED", level: r.ok ? "INFO" : "ERROR", teamId, kind: mail.kind, error: r.error ?? null });
+  } catch (err) {
+    regLog({ level: "ERROR", event: "A2P_MAIL_FAILED", teamId, error: err.message });
+  }
+}
+
 // Advance one in-review registration by one step. Transient Twilio failures
 // (429/5xx/network) leave it in review for the next tick; permanent ones mark
 // it `error` so the broker sees it and can retry (the chain resumes from the
@@ -286,6 +344,7 @@ async function advanceRegistration({ doc, teamId, item, team, client, secret }) 
   const next = applyTransition(item, transition, now);
   await putRegistration(doc, next);
   if (transition.type !== "wait" && transition.type !== "transient") regLog({ event: "A2P_REGISTRATION_TRANSITION", teamId, action: step.action, to: transition.type, status: next.status, stage: next.stage });
+  await notifyRegistration({ doc, teamId, team, next, transition });
   return next;
 }
 
@@ -620,10 +679,17 @@ export const handler = async (event) => {
       if (!res.Item) return json(404, { error: "team not found" });
       assertOwnership([res.Item], teamId);
       const m = res.Item;
+      // Lead-texting activation: derived here on every call from the stored
+      // facts (activation.mjs); the senders and the FUB worker apply the same
+      // rule, so this flag can never be greener than what actually sends.
+      const [agents, registration] = m.simulated === true ? [[], null] : await Promise.all([listAgents(doc, teamId), getRegistration(doc, teamId)]);
+      const activation = activationState({ team: m, agentsCount: agents.length, rules: currentRules(m), registration });
       return json(200, {
         team_id:             m.team_id,
         plan:                m.plan,
         subscription_status: m.subscription_status,
+        activation,                                        // { lead_texting_active, missing, next, waiting_on_carrier, steps }
+        a2p_status:          m.a2p_status ?? null,
         fub_auth_method:     m.fub_auth_method ?? null,
         fub_connected_at:    m.fub_connected_at ?? null,
         max_agents:          Number(m.max_agents) || 1,

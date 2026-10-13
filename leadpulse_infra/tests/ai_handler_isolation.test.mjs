@@ -85,7 +85,7 @@ function sqsEvent(keys) {
 }
 function seedTenant(extra = {}) {
   seed(TABLE, {
-    PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, subscription_status: "active",
+    PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, subscription_status: "active", a2p_status: "live", messaging_service_sid: "MGteam",
     twilio_number: "+15125550100", brokerage_name: "Test Realty", agent_name: "Alex", ai_persona_name: "Sarah",
     plan: "team", max_agents: 10, ...extra,
   });

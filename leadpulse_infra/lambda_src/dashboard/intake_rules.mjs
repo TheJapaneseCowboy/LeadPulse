@@ -33,6 +33,17 @@ export function isTenantActive(team, allowed = ALLOWED_SUBSCRIPTION_STATES) {
   return typeof s === "string" && allowed.includes(s);
 }
 
+/**
+ * Sender approval (A2P 10DLC). Same rule as sms_provider.mjs isSenderApproved
+ * (tests/activation.test.mjs asserts the two agree): the tenant's own number
+ * may carry customer traffic only once its registration is live and the
+ * number is attached to the tenant's messaging service.
+ */
+export function isSenderApproved(team) {
+  return team?.a2p_status === "live" && typeof team?.messaging_service_sid === "string" && team.messaging_service_sid.length > 0
+    && typeof team?.twilio_number === "string" && team.twilio_number.length > 0;
+}
+
 export const RULE_LIMITS = Object.freeze({ maxItems: 50, maxLen: 80 });
 const RULE_RE = /^[a-z0-9][a-z0-9 ._+&'/-]*$/; // FUB source/tag names: letters, digits, space, light punctuation
 

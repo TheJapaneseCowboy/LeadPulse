@@ -27,7 +27,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import {
   isGenuineInboundLead, normalizeFubPerson, dedupKey, matchedIntakeRule,
 } from "./gate.mjs";
-import { isTenantActive } from "./intake_rules.mjs"; // fail-closed subscription gate (pure/tested)
+import { isTenantActive, isSenderApproved } from "./intake_rules.mjs"; // fail-closed subscription + sender-approval gates (pure/tested)
 import {
   isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders,
 } from "./fub.mjs";
@@ -111,6 +111,21 @@ async function enrollPerson(person, team, teamId) {
     console.log(JSON.stringify({
       level: "WARN", event: "FUB_LEAD_TENANT_INACTIVE", teamId,
       subscription_status: team?.subscription_status ?? null, fubId: String(person?.id ?? ""), ts: Date.now(),
+    }));
+    return;
+  }
+
+  // Sender approval (A2P 10DLC): until the tenant's own registration is live
+  // and its number is attached, the AI could not text this lead anyway
+  // (sms_provider.mjs sender_not_approved). Enrolling it now would only park a
+  // lead the AI never greets, and texting it hours or days later — once the
+  // carriers approve — would contradict "within minutes" and the no-backfill
+  // promise. So: skip, ack (a redelivery cannot change the tenant), and log the
+  // count so the dashboard/support can see leads arriving before activation.
+  if (!isSenderApproved(team)) {
+    console.log(JSON.stringify({
+      level: "WARN", event: "FUB_LEAD_SKIPPED", reason: "sender_not_approved", teamId,
+      a2p_status: team?.a2p_status ?? null, fubId: String(person?.id ?? ""), ts: Date.now(),
     }));
     return;
   }

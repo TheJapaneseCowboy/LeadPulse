@@ -369,6 +369,14 @@ resource "aws_iam_role_policy" "dashboard" {
         ]
       },
       {
+        # Registration poller: "business texting approved" / "lead texting active" /
+        # "action needed" e-mails to the broker via Resend (same grant as ai, stripe_webhook).
+        Sid      = "ReadResendSecret"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:leadpulse/resend/main-*"
+      },
+      {
         # A2P registration poller (EventBridge → {action:"registration_poll"}):
         # one Query on lead-status-index finds every in-review tenant. LeadingKeys
         # pins this role to that single index partition; per-tenant reads and

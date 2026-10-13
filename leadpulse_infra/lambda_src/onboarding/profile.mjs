@@ -54,9 +54,15 @@ export function welcomeSmsBody(name) {
 
 /**
  * FROM number for the welcome SMS: the platform's own AppointmentTurn number
- * (twilio secret `platform_number`) — it is a PLATFORM → customer message —
- * falling back to the tenant's lead-routing number, else null (skip send).
+ * (twilio secret `platform_number`) — it is a PLATFORM → customer message and
+ * must go out from the platform's registered sender. The tenant's freshly
+ * bought number is NOT a fallback: its A2P registration is not approved yet
+ * (sms_provider.mjs would refuse it as sender_not_approved anyway), and a
+ * platform message from an unapproved customer number is exactly the traffic
+ * the carriers filter. No platform number → null → the SMS is skipped and the
+ * welcome e-mail (stripe_webhook) carries the message instead.
  */
 export function welcomeSmsFrom(twilioSecret = {}, team = {}) {
-  return twilioSecret?.platform_number || team?.twilio_number || null;
+  void team; // kept for call-site compatibility; the tenant number is never used here
+  return twilioSecret?.platform_number || null;
 }

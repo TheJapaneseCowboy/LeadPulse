@@ -59,8 +59,9 @@ async function sendWelcomeSms(team, toRaw, name) {
     const t = await getSecret(process.env.SECRET_TWILIO);
     // The welcome SMS is a PLATFORM → customer message, so it sends from the
     // platform's own AppointmentTurn number (twilio secret `platform_number`),
-    // NOT the tenant's per-team lead-routing number. Falls back to the team
-    // number only if no platform number is configured. (Pure + tested — KAN-29.)
+    // NEVER the tenant's per-team number (unapproved until its A2P registration
+    // is live). No platform number configured → skipped; the welcome e-mail
+    // already carries the message. (Pure + tested — KAN-29.)
     const from = welcomeSmsFrom(t, team);
     if (!from) {
       console.log(JSON.stringify({ level: "WARN", event: "WELCOME_SMS_SKIPPED", reason: "no_from_number", ts: Date.now() }));

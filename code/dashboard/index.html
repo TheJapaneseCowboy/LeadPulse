@@ -108,6 +108,13 @@
   .reg-head p{margin:0;max-width:62ch}
   .chip.review{background:rgba(226,169,59,.16);color:#ffd98a}
   .chip.blocked{background:rgba(224,75,75,.16);color:#f3a8a8}
+  #setup-card{margin-bottom:18px}
+  .setup-steps{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px 16px}
+  .setup-steps li{display:flex;align-items:flex-start;gap:8px;font-size:13.5px;color:#a9adb8}
+  .setup-steps li.done{color:#7fe0a6}
+  .setup-steps li.next{color:#ffd98a;font-weight:700}
+  .setup-steps .mark{display:inline-block;width:18px;flex:none;text-align:center}
+  .setup-next{margin:12px 0 0;font-size:13px;color:#e8e9ee}
   .intake{margin-top:16px;padding-top:14px;border-top:1px solid var(--card-line)}
   .intake h4{margin:0 0 6px;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .intake-sub{font-size:12.5px;color:#a9adb8;margin:0 0 10px}
@@ -255,6 +262,18 @@
       <h1>Welcome to AppointmentTurn</h1>
       <p>Your account is live. Connect your CRM to start turning leads into booked appointments.</p>
       <p style="margin-top:12px"><a href="/dashboard/metrics.html" style="color:var(--orange);font-weight:600;text-decoration:none">📊 View Performance →</a></p>
+    </div>
+
+    <!-- Setup checklist (brokers). Fed by GET /v1/team/status → activation
+         (dashboard/activation.mjs): the SAME derived state the senders and the
+         FUB worker enforce, so this card can never say "active" when a send
+         would be refused. One next action at a time; progress persists because
+         every step is a stored fact, not a browser checkbox. textContent only. -->
+    <div class="card hidden" id="setup-card">
+      <h3>Lead texting <span class="chip pending" id="setup-chip">Not active yet</span></h3>
+      <p id="setup-summary">Finish the steps below. Lead texting switches on automatically when every step is done — nobody has to flip a switch.</p>
+      <ol class="setup-steps" id="setup-steps"></ol>
+      <p id="setup-next" class="setup-next"></p>
     </div>
 
     <div class="grid">
@@ -537,6 +556,50 @@
     } else {
       chip.className = 'chip pending'; chip.textContent = 'Not connected';
       action.textContent = 'Connect'; action.className = 'btn btn-primary';
+    }
+  }
+
+  // ── Setup checklist / activation (brokers) ──────────────────────────────────
+  // status.activation: { lead_texting_active, missing, next, waiting_on_carrier, steps:[{key,label,done,state?,action?}] }
+  const STEP_HINT = {
+    paid:         'Your subscription is not active. Open Billing to fix the payment.',
+    account:      'Finish creating your login from the welcome e-mail link.',
+    fub:          'Click Connect on the Follow Up Boss card.',
+    sources:      'Type the lead sources the AI may text on the Follow Up Boss card and save.',
+    agents:       'Add your agents (3 to 10) on the Team page or import them from Follow Up Boss.',
+    registration: 'Open Business texting and submit your registration.',
+    sender:       'Your texting number is attached automatically when the registration is approved.',
+  };
+  function renderActivation(status) {
+    const card = document.getElementById('setup-card'); if (!card) return;
+    const a = status && status.activation;
+    if (!a || status.simulated === true) { card.classList.add('hidden'); return; }
+    card.classList.remove('hidden');
+    const chip = document.getElementById('setup-chip');
+    const list = document.getElementById('setup-steps');
+    const nextEl = document.getElementById('setup-next');
+    const summary = document.getElementById('setup-summary');
+    list.textContent = '';
+    const nextKey = a.next ? a.next.key : null;
+    (a.steps || []).forEach(s => {
+      const li = document.createElement('li');
+      li.className = s.done ? 'done' : (s.key === nextKey ? 'next' : '');
+      const mark = document.createElement('span'); mark.className = 'mark'; mark.textContent = s.done ? '✓' : (s.key === nextKey ? '→' : '○');
+      const label = document.createElement('span'); label.textContent = s.label + (s.key === 'registration' && !s.done && s.state && s.state !== 'not_started' ? ' (' + s.state.replace('_', ' ') + ')' : '');
+      li.appendChild(mark); li.appendChild(label); list.appendChild(li);
+    });
+    if (a.lead_texting_active) {
+      chip.className = 'chip connected'; chip.textContent = 'Active';
+      summary.textContent = 'Every step is done. New Follow Up Boss leads from your chosen sources are texted automatically during allowed hours.';
+      nextEl.textContent = '';
+    } else if (a.waiting_on_carrier) {
+      chip.className = 'chip review'; chip.textContent = 'Waiting on carrier approval';
+      summary.textContent = 'Your setup is complete. The carriers are reviewing your business texting registration; texting switches on automatically the moment it is approved.';
+      nextEl.textContent = (a.next && a.next.action) || '';
+    } else {
+      chip.className = 'chip pending'; chip.textContent = 'Not active yet';
+      summary.textContent = 'Finish the steps below. Lead texting switches on automatically when every step is done — nobody has to flip a switch.';
+      nextEl.textContent = a.next ? ('Next: ' + a.next.label + '. ' + ((a.next.action) || STEP_HINT[a.next.key] || '')) : '';
     }
   }
 
@@ -855,7 +918,7 @@
     if (res.status === 401 || res.status === 403) { redirectToLogin(); return; }
     let status = null;
     if (res.ok) { try { status = await res.json(); } catch {} }
-    if (status) { renderStatus(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
+    if (status) { renderStatus(status); renderActivation(status); setupAccount(status.email); renderSimBanner(status); if (window.ATView) ATView.onStatus(status); }
     if (status && status.simulated !== true) loadRegistration();
     loadIntake();
     app.classList.remove('hidden'); gate.classList.add('hidden');

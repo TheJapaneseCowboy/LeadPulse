@@ -8,7 +8,7 @@
 #   4. Creates broker Cognito account with permanent password
 #   5. Prints webhook URL + credentials summary
 #
-# Usage: ./onboard_tenant.sh <dev|prod>
+# Usage: ./onboard_tenant.sh <dev|prod> --bypass-payment-gate   (operator exception only)
 #   The first argument selects the environment; resources are looked up under
 #   the leadpulse-<env> prefix (Terraform var.environment).
 # Requires: aws CLI configured, openssl, jq
@@ -26,6 +26,20 @@ case "$ENV" in
     exit 2
     ;;
 esac
+
+# ── NOT THE NORMAL PATH (2026-10-12) ─────────────────────────────────────────
+# Customers buy the Team plan on the site: Stripe checkout → verified payment →
+# stripe_webhook provisions the tenant → onboarding screen creates the login →
+# the dashboard runs FUB connect, lead sources, agents and texting registration.
+# This script creates a tenant WITHOUT a payment and WITHOUT the welcome
+# e-mails, so it is only for an operator recovery/backfill with an explicit
+# flag. Every use is an exception to record, not a standard operating step.
+if [[ "${2:-}" != "--bypass-payment-gate" ]]; then
+  echo "refusing: this script bypasses the payment gate and the self-serve onboarding e-mails." >&2
+  echo "Customers sign up at /subpages/team.html. For an operator exception run:" >&2
+  echo "  $0 <dev|prod> --bypass-payment-gate" >&2
+  exit 2
+fi
 
 # ── Static config — edit these to match your deployment ──────────────────────
 REGION="us-east-1"

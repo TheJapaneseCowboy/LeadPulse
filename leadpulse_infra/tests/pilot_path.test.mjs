@@ -47,14 +47,14 @@ const STATE_TABLE = [
   ["canceled",                   { subscription_status: "canceled" },          false,  false,  "paused"],
   ["missing (no attribute)",     {},                                           false,  false,  "paused"],
   ["unknown value",              { subscription_status: "trialing" },          false,  false,  "paused"],
-  ["registration pending",       { subscription_status: "active", a2p_status: "in_review" }, true, true, "real"],
+  ["registration pending",       { subscription_status: "active", a2p_status: "in_review" }, true, true, "paused"], // sender_not_approved: paid access, no lead texting until the carriers approve
   ["sending_paused",             { subscription_status: "active", sending_paused: true },   true, true, "paused"],
 ];
 
 test("state table: intake, ingest and carrier send per stored subscription state", () => {
   assert.deepEqual([...ALLOWED_SUBSCRIPTION_STATES], ["active"], "one live state, in one place");
   for (const [label, team, intake, ingest, send] of STATE_TABLE) {
-    const t = { PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, twilio_number: "+15125550100", ...team };
+    const t = { PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, twilio_number: "+15125550100", a2p_status: "live", messaging_service_sid: "MGteam", ...team };
     assert.equal(isTenantActive(t), intake, `${label}: FUB intake`);
     assert.equal(replyGate({ team: t, leadItem: { lead_id: "x" } }).allow, ingest, `${label}: ingest reply gate`);
     assert.equal(smsRoute({ team: t, to: "+15125550199" }), send, `${label}: carrier route`);
@@ -98,7 +98,7 @@ function person(id, over = {}) {
 }
 function seedTenant(over = {}) {
   seed(TABLE, {
-    PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, subscription_status: "active", twilio_number: "+15125550100",
+    PK: `TEAM#${TEAM}`, SK: "METADATA", team_id: TEAM, subscription_status: "active", twilio_number: "+15125550100", a2p_status: "live", messaging_service_sid: "MGteam",
     fub_auth_method: "oauth",
     fub_oauth_credentials: { access_token: "tok", refresh_token: "ref", expires_at: NOW_S + 86_400 },
     fub_connected_at: NOW_S - 3_600,
@@ -231,4 +231,22 @@ test("one batch, mixed outcomes: a failing fetch does not block the healthy reco
   assert.deepEqual(out, { batchItemFailures: [{ itemIdentifier: "m-108" }] });
   assert.equal(fake.sqs.length, 1);
   assert.equal(fake.sqs[0].body.phone, "+15125550143");
+});
+
+// ── Sender approval: paid access is not permission to text ───────────────────
+test("registration pending (a2p_status in_review): a new FUB lead is skipped as sender_not_approved — nothing written, nothing queued, acked", async () => {
+  setup({ a2p_status: "in_review", messaging_service_sid: undefined });
+  fubPeople = { 101: person(101) };
+  const out = await run(event([101]));
+  assert.deepEqual(out, { batchItemFailures: [] }, "acked: a redelivery cannot change the tenant's registration");
+  assert.equal(leadRow(), null, "no LEAD row");
+  assert.equal(fake.sqs.length, 0, "nothing queued for the AI");
+  assert.equal(rows(process.env.CONSENT_TABLE).length, 0, "no consent record manufactured");
+  assert.ok(run.lastLogs.some((l) => l.event === "FUB_LEAD_SKIPPED" && l.reason === "sender_not_approved" && l.a2p_status === "in_review"), "skip is logged with the reason");
+});
+test("registration live but number not attached (no messaging_service_sid): still skipped — a green registration row alone never activates", async () => {
+  setup({ a2p_status: "live", messaging_service_sid: undefined });
+  fubPeople = { 101: person(101) };
+  await run(event([101]));
+  assert.equal(leadRow(), null); assert.equal(fake.sqs.length, 0);
 });
