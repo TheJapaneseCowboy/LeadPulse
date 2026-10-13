@@ -50,12 +50,15 @@ resource "aws_cloudwatch_log_metric_filter" "ga4" {
   name           = "${local.prefix}-ga4-${each.key}"
   log_group_name = "/aws/lambda/${local.prefix}-${each.value.fn}"
   pattern        = "{ $.event = \"${local.ga4_outcomes[each.value.outcome]}\" }"
+  # Every emitter's filter publishes to the SAME metric (CloudWatch sums them),
+  # so one alarm covers all five. default_value and dimensions are mutually
+  # exclusive on metric filters; the per-event breakdown (ga4_event field) is
+  # a Logs Insights query, not a dimension.
   metric_transformation {
     name          = "Ga4Event${title(each.value.outcome)}"
     namespace     = "${local.prefix}/Analytics"
     value         = "1"
     default_value = "0"
-    dimensions    = { emitter = "$.ga4_event" }
   }
   depends_on = [aws_cloudwatch_log_group.fn]
 }
