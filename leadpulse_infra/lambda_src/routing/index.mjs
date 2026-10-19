@@ -36,7 +36,7 @@ import { makeSmsSender } from "./sms_provider.mjs";        // provider boundary:
 import { withStatusCallback } from "./delivery.mjs";   // every real send carries the Twilio statusCallback (pure, tested)
 import { signToken as signClaimToken } from "./jwt.mjs";   // claim-token signing (pure, tested)
 import { decayScore, leadIdFor }       from "./lpp.mjs";   // LPP helpers (pure, tested)
-import { selectHandoff, buildClaimSms, claimUrlFor, nextStepFrom, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
+import { selectHandoff, buildClaimSms, claimUrlFor, nextStepFrom, dispatchGuardParams, dispatchGuardReleaseParams, pointerCasParams, POINTER_CAS_MAX_ATTEMPTS, hotDecision, qualificationUpdateParams } from "./handoff.mjs"; // KAN-19 handoff decision + dispatch guard (pure, tested)
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -86,6 +86,27 @@ export const handler = async (event) => {
   // Law 8: post-read ownership check
   if (!teamRes.Item.PK.startsWith(`TEAM#${teamId}`))
     throw new Error("TenantViolation");
+
+  // T3: store the qualification on the LEAD row (the dashboard drawer reads
+  // it; FUB got it in the note already) and page only when the lead is hot.
+  // Persistence never blocks a handoff: a failed write is logged and the
+  // decision still runs. The hold is before the dispatch guard on purpose —
+  // a lead held as "not ready" today is paged by a later hot turn.
+  const decision = hotDecision(aiText);
+  if (decision.qualification) {
+    try {
+      await ddb.send(new UpdateCommand(qualificationUpdateParams({ tableName: process.env.TABLE_NAME, teamId, leadId, qualification: decision.qualification })));
+    } catch (err) {
+      const event = err?.name === "ConditionalCheckFailedException" ? "ROUTING_QUAL_LEAD_MISSING" : "ROUTING_QUAL_PERSIST_FAIL";
+      console.log(JSON.stringify({ level: "WARN", event, teamId, leadId, error: err.message, ts: Date.now() }));
+    }
+  } else if (aiText !== undefined) {
+    console.log(JSON.stringify({ level: "WARN", event: "ROUTING_QUAL_UNPARSEABLE", teamId, leadId, ts: Date.now() }));
+  }
+  if (!decision.hot) {
+    console.log(JSON.stringify({ level: "INFO", event: "ROUTING_SKIP_NOT_HOT", teamId, leadId, reason: decision.reason, ts: Date.now() }));
+    return { ok: true, skipped: "not_hot" };
+  }
 
   // Dispatch guard (launch hardening): exactly one dispatch per lead. The ai
   // lambda invokes us on every turn the model repeats QUALIFICATION_COMPLETE;

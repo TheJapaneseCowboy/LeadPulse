@@ -182,7 +182,14 @@ async function syncFollowUpBoss(secrets, payload) {
   const note = buildWritebackNote({ qualification, lead, transcript, appointment: appt });
   const eventBody = JSON.stringify(buildFubEventBody({ lead, qualification, note }));
 
-  const { method, post: fubPost } = fubClient(secrets, team, teamId);
+  const { method, post: fubPost, connected } = fubClient(secrets, team, teamId);
+  if (!connected) {
+    // Same guard the text-timeline mirror has had: a tenant that never
+    // connected Follow Up Boss (or whose token is gone) used to throw here on
+    // every qualification and burn the retry budget. Skip, log, no retry.
+    console.log(JSON.stringify({ level: "WARN", event: "CRM_SYNC_SKIP_NOT_CONNECTED", teamId, method, ts: Date.now() }));
+    return "skipped_not_connected";
+  }
 
   // POST /v1/events — creates/dedupes contact + adds the full note in one call.
   const eventsResp = await fubPost(FUB_EVENTS_URL, eventBody);

@@ -31,6 +31,7 @@ export const LEAD_PUBLIC_FIELDS = Object.freeze([
   "lead_id", "phone", "name", "email", "source", "property_address", "price",
   "routing_status", "assigned_agent", "routing_dispatched_at", "claimed_at", "call_logged_at",
   "ai_paused", "ai_paused_reason", "ai_resumed_at", "fub_person_id", "created_at", "updated_at",
+  "qualification", "is_hot", "qualified_at", // written by routing on QUALIFICATION_COMPLETE (routing/handoff.mjs)
 ]);
 
 export function publicLead(item) {

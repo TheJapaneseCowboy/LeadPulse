@@ -90,6 +90,8 @@
   .badge.b-booked{background:rgba(80,140,255,.16);color:#a9c5ff}
   .badge.b-qual{background:rgba(230,200,60,.15);color:#e9d27a}
   .badge.b-other{background:var(--card-line);color:var(--ink-faint)}
+  .badge.b-hot{background:rgba(255,60,60,.18);color:#ffb3b3}
+  .badge.b-hold{background:rgba(120,130,150,.18);color:#c3cad6}
   /* Dev simulator tenant (team/status.simulated): every page says so, always. */
   .sim-banner{display:none;background:rgba(255,90,44,.12);border-bottom:1px solid rgba(255,90,44,.35);color:#ffd3c4;font-size:13px;font-weight:600;text-align:center;padding:8px 16px}
   .sim-banner.on{display:block}
@@ -183,6 +185,8 @@
     <div class="hidden" id="d-content">
       <div class="drawer-actions" id="d-actions"></div>
       <div class="meta" id="d-meta"></div>
+      <div class="tr-h hidden" id="d-qual-h">Qualification</div>
+      <div class="meta hidden" id="d-qual"></div>
       <div class="tr-h">Conversation</div>
       <div class="state hidden" id="d-noturns">No messages yet.</div>
       <div class="turns" id="d-turns"></div>
@@ -233,6 +237,21 @@
     if (s === 'QUALIFIED') return ['b-qual', 'Qualified'];
     return ['b-other', s ? s.toLowerCase() : '—'];
   }
+  // Qualification written by routing on QUALIFICATION_COMPLETE: is_hot true → paged;
+  // false → held (no agent woken); null/absent → not qualified yet.
+  function hotBadgeFor(lead){
+    if (!lead || lead.is_hot === undefined || lead.is_hot === null) return null;
+    const b = document.createElement('span');
+    b.className = 'badge ' + (lead.is_hot === true ? 'b-hot' : 'b-hold');
+    b.textContent = lead.is_hot === true ? 'Hot' : 'Not ready';
+    return b;
+  }
+  const QUAL_LABELS = [['timeline','Timeline'],['price_range','Price range'],['pre_approved','Pre-approved'],['living_situation','Living situation'],['motivation','Motivation'],['next_step','Next step']];
+  function qualValue(v){
+    if (v === true) return 'Yes'; if (v === false) return 'No';
+    const s = String(v ?? '').trim();
+    return (!s || s.toLowerCase() === 'unknown') ? '' : s;
+  }
   function timeAgo(iso){
     const t = Date.parse(iso); if (Number.isNaN(t)) return '';
     const d = Math.floor((Date.now() - t) / 1000);
@@ -257,6 +276,8 @@
       const badge = document.createElement('span'); badge.className = 'badge ' + cls; badge.textContent = label;
       const time = document.createElement('div'); time.className = 'lead-time'; time.textContent = timeAgo(it.created_at);
       row.append(main, badge);
+      const hotBadge = hotBadgeFor(it);
+      if (hotBadge) row.append(hotBadge);
       // Human takeover: an agent is texting this lead from Follow Up Boss, so
       // the AI is silent until the broker resumes it (POST /v1/leads/{id}/resume).
       if (it.ai_paused === true) {
@@ -320,6 +341,7 @@
     const actions = $('d-actions'); actions.innerHTML = '';
     const [cls, label] = badgeFor(lead.routing_status);
     const b = document.createElement('span'); b.className = 'badge ' + cls; b.textContent = label; actions.appendChild(b);
+    const hb = hotBadgeFor(lead); if (hb) actions.appendChild(hb);
     if (lead.ai_paused === true) {
       const p = document.createElement('span'); p.className = 'badge b-qual';
       p.textContent = lead.ai_paused_reason === 'stage_closed' ? 'AI off · closed in FUB' : 'AI paused · agent texting';
@@ -344,6 +366,17 @@
     if (lead.email) meta.appendChild(metaCell('Email', lead.email));
     if (d.paused && d.paused.since) meta.appendChild(metaCell('Paused since', fmtWhen(typeof d.paused.since === 'number' ? new Date(d.paused.since).toISOString() : d.paused.since)));
     meta.appendChild(d.fub_url ? metaCell('Follow Up Boss', 'Open person ↗', d.fub_url) : metaCell('Follow Up Boss', lead.fub_person_id ? String(lead.fub_person_id) : 'Not linked'));
+
+    // Qualification (stored by routing; what the AI learned, and why it did or did not page).
+    const qual = $('d-qual'); qual.innerHTML = '';
+    const q = lead.qualification && typeof lead.qualification === 'object' ? lead.qualification : null;
+    $('d-qual-h').classList.toggle('hidden', !q);
+    qual.classList.toggle('hidden', !q);
+    if (q) {
+      qual.appendChild(metaCell('Hot lead', lead.is_hot === true ? 'Yes · agent paged' : lead.is_hot === false ? 'No · not paged' : 'Unknown · agent paged'));
+      if (lead.qualified_at) qual.appendChild(metaCell('Qualified', fmtWhen(lead.qualified_at)));
+      for (const [k, label] of QUAL_LABELS) { const v = qualValue(q[k]); if (v) qual.appendChild(metaCell(label, v)); }
+    }
 
     const turns = $('d-turns'); turns.innerHTML = '';
     const list = d.turns || [];

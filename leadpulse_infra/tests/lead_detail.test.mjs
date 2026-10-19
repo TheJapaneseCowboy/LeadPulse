@@ -115,3 +115,23 @@ test("metrics.html: the drawer starts hidden and its hidden state beats its own 
   const override   = css.indexOf(".drawer.hidden,.drawer-back.hidden{display:none}");
   assert.ok(drawerRule > 0 && override > drawerRule, ".drawer.hidden{display:none} must follow .drawer{display:flex} (regression: drawer open on load, 2026-10-06)");
 });
+
+// ── T3: the stored qualification reaches the drawer ──────────────────────────
+test("publicLead passes qualification, is_hot and qualified_at through (written by routing), still no keys", () => {
+  const out = publicLead({ PK: "x", SK: "y", lead_id: "LEAD#+1", phone: "+1", qualification: { timeline: "30 days", is_hot: true }, is_hot: true, qualified_at: "2026-10-19T12:00:00.000Z", qualification_count: 2 });
+  assert.deepEqual(out.qualification, { timeline: "30 days", is_hot: true }); assert.equal(out.is_hot, true); assert.equal(out.qualified_at, "2026-10-19T12:00:00.000Z");
+  assert.equal(out.qualification_count, undefined, "internal counter stays internal");
+  assert.equal(publicLead({ lead_id: "LEAD#+1" }).is_hot, undefined, "absent stays absent (drawer shows 'not qualified yet')");
+});
+test("Performance page: hot/not-ready badge on rows and in the drawer, qualification block hidden until present, textContent only", () => {
+  const html = read("../../code/dashboard/metrics.html");
+  assert.ok(html.includes("function hotBadgeFor(lead)"));
+  assert.ok(html.includes("lead.is_hot === true ? 'Hot' : 'Not ready'"));
+  assert.ok(html.includes("const hotBadge = hotBadgeFor(it);"), "list rows carry the badge");
+  assert.ok(html.includes("const hb = hotBadgeFor(lead); if (hb) actions.appendChild(hb);"), "drawer carries the badge");
+  assert.ok(html.includes('<div class="tr-h hidden" id="d-qual-h">Qualification</div>') && html.includes('<div class="meta hidden" id="d-qual"></div>'));
+  assert.ok(html.includes("metaCell('Hot lead', lead.is_hot === true ? 'Yes · agent paged' : lead.is_hot === false ? 'No · not paged' : 'Unknown · agent paged')"));
+  assert.ok(html.includes("qualValue(q[k])"), "unknown values are not rendered");
+  assert.ok(/\.badge\.b-hot\{/.test(html) && /\.badge\.b-hold\{/.test(html), "badge styles present");
+  assert.equal(/innerHTML\s*=\s*[^'"]/.test(html.replace(/innerHTML = '';/g, "")), false, "innerHTML with dynamic content");
+});
