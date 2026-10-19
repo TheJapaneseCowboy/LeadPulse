@@ -410,7 +410,7 @@
 
   // Auth is the dashboard's httpOnly session cookie — send credentials, no token.
   // Simulated tenant banner: driven by GET /v1/team/status → simulated:true.
-  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (b) b.classList.toggle('on', !!(status && status.simulated === true)); }
+  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (!b) return; const on = !!(status && status.simulated === true); b.classList.toggle('on', on); if (on && status.view === 'mock') b.textContent = 'Simulated data — ' + (status.mock_profile === 'solo' ? 'Solo profile: one seat, the broker takes every handoff' : 'Team profile: four mock agents in rotation') + '. Nothing here reached a phone or a CRM.'; }
   async function loadSimBanner(){
     try { const r = await fetch(`${API_BASE}/v1/team/status`, { credentials: 'include' }); if (r.ok) { const s = await r.json(); renderSimBanner(s); if (window.ATView) ATView.onStatus(s); } } catch {}
   }

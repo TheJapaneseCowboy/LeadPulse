@@ -31,6 +31,11 @@ const LABELS = Object.freeze({
   sender:       "Texting number",
 });
 
+/** Solo plan: one seat, the broker takes the handoffs (no roster required). */
+export function isSoloPlan(team) {
+  return typeof team?.plan === "string" && team.plan.trim().toLowerCase() === "solo";   // strings only: ["solo"] must not coerce
+}
+
 /** True when the tenant's own sender is carrier-approved (same rule as the senders). */
 export function isSenderApproved(team) {
   return team?.a2p_status === "live" && typeof team?.messaging_service_sid === "string" && team.messaging_service_sid.length > 0
@@ -67,7 +72,11 @@ export function activationState({ team, agentsCount = 0, rules = { sources: [], 
     // the worker and crm_sync capture CRM traffic instead of calling FUB.
     fub:          (typeof team?.fub_auth_method === "string" && team.fub_auth_method.length > 0) || team?.simulated === true,
     sources:      (rules?.sources?.length ?? 0) + (rules?.tags?.length ?? 0) > 0,
-    agents:       Number(agentsCount) > 0,
+    // Solo plan: the broker is the agent. Routing already treats an empty roster
+    // that way (routing/handoff.mjs SOLO_BROKER), so the step is done by plan;
+    // every other plan needs a roster row. A Solo tenant that does add an agent
+    // is still done.
+    agents:       Number(agentsCount) > 0 || isSoloPlan(team),
     registration: reg.state === "live",
     sender:       isSenderApproved(team),
   };

@@ -23,13 +23,13 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryCommand, DeleteCommand, BatchWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { makeRng } from "./rng.mjs";
-import { SIM_AGENTS, SIM_AGENT_PHONES, SIM_INTAKE_SOURCES, SIM_BROKERAGE, PERSONA_BEHAVIOUR, buildSimPerson, fictionalTeamNumber, leadNameFromHandoffSms } from "./personas.mjs";
+import { SIM_INTAKE_SOURCES, SIM_BROKERAGE, SIM_BROKER, PERSONA_BEHAVIOUR, buildSimPerson, fictionalTeamNumber, leadNameFromHandoffSms, simProfile } from "./personas.mjs";
 import { leadsDueThisTick, replyDueMs } from "./schedule.mjs";
 import { twilioInboundRequest, fubWebhookRequest } from "./signing.mjs";
 import { generateBackfill } from "./backfill.mjs";
 import { simPK, simPersonItem, simTextItem } from "./sim_store.mjs";
 import { simSmsPK } from "./sms_provider.mjs";
-import { SIMCONFIG_SK, SIMCONFIG_GSI_PK, discoveredTenants, tickTeams, simTenantMetaFrom } from "./sim_tenant.mjs";
+import { SIMCONFIG_SK, SIMCONFIG_SOLO_SK, SIMCONFIG_GSI_PK, discoveredTenants, tickTeams, simTenantMetaFrom } from "./sim_tenant.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const sm  = new SecretsManagerClient({});
@@ -95,26 +95,35 @@ async function acquireLock(teamId, nowMs) {
 }
 
 // ── Tenant setup (idempotent) ─────────────────────────────────────────────────
-async function ensureTenant(team, teamId, nowMs) {
+// `shape` = simProfile(profile): Team writes the four agents and keeps at least
+// four seats; Solo writes NO agent rows, pins one seat and the plan, and gives
+// the broker a fictional phone so routing takes its SOLO_BROKER path.
+async function ensureTenant(team, teamId, nowMs, shape = simProfile("team")) {
   const sets = ["simulated = :t", "simulated_since = if_not_exists(simulated_since, :now)", "onboarding_complete = :t",
     "brokerage_name = if_not_exists(brokerage_name, :brokerage)", "broker_name = if_not_exists(broker_name, :broker)",
     "ai_persona_name = if_not_exists(ai_persona_name, :persona)", "updated_at = :now"];
-  const values = { ":t": true, ":now": nowMs, ":brokerage": SIM_BROKERAGE, ":broker": "Dana Whitfield", ":persona": "Sarah" };
+  const values = { ":t": true, ":now": nowMs, ":brokerage": SIM_BROKERAGE, ":broker": SIM_BROKER.name, ":persona": "Sarah" };
   // FUB intake allowlist (gate.mjs default-deny): the mock sources must be approved.
   const have = Array.isArray(team.fub_intake_sources) ? team.fub_intake_sources.map((s) => String(s).toLowerCase()) : [];
   if (!SIM_INTAKE_SOURCES.every((s) => have.includes(s))) {
     sets.push("fub_intake_sources = :src");
     values[":src"] = Array.from(new Set([...have, ...SIM_INTAKE_SOURCES]));
   }
-  if ((Number(team.max_agents) || 0) < SIM_AGENTS.length) { sets.push("max_agents = :max"); values[":max"] = SIM_AGENTS.length; }
+  if (shape.profile === "solo") {
+    if (team.plan !== "solo") { sets.push("#plan = :plan"); values[":plan"] = "solo"; }
+    if ((Number(team.max_agents) || 0) !== 1) { sets.push("max_agents = :max"); values[":max"] = 1; }
+    if (team.broker_phone !== SIM_BROKER.phone_number) { sets.push("broker_phone = :bp"); values[":bp"] = SIM_BROKER.phone_number; }
+    if (team.sim_profile !== "solo") { sets.push("sim_profile = :prof"); values[":prof"] = "solo"; }
+  } else if ((Number(team.max_agents) || 0) < shape.maxAgents) { sets.push("max_agents = :max"); values[":max"] = shape.maxAgents; }
   // No purchased number (dev Twilio unfunded, or signup skipped provisioning):
   // give the tenant a fictional one so inbound replies route through ingest.
   if (!team.twilio_number) { sets.push("twilio_number = :num"); values[":num"] = fictionalTeamNumber(teamId); }
   await ddb.send(new UpdateCommand({
     TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
     UpdateExpression: `SET ${sets.join(", ")}`, ExpressionAttributeValues: values,
+    ...(values[":plan"] !== undefined ? { ExpressionAttributeNames: { "#plan": "plan" } } : {}),
   }));
-  for (const a of SIM_AGENTS) {
+  for (const a of shape.rosterAgents) {
     await ddb.send(new UpdateCommand({
       TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: `AGENT#${a.agent_id}` },
       UpdateExpression: [
@@ -153,8 +162,8 @@ async function personByPhone(teamId, phone) {
 }
 
 // ── Backfill (once per tenant) ────────────────────────────────────────────────
-async function runBackfill(teamId, team, state, nowMs) {
-  const gen = generateBackfill({ teamId, nowMs, days: BACKFILL_DAYS, seqStart: state.person_seq, aiName: team.ai_persona_name ?? "Sarah", brokerage: team.brokerage_name ?? SIM_BROKERAGE });
+async function runBackfill(teamId, team, state, nowMs, shape = simProfile("team")) {
+  const gen = generateBackfill({ teamId, nowMs, days: BACKFILL_DAYS, seqStart: state.person_seq, aiName: team.ai_persona_name ?? "Sarah", brokerage: team.brokerage_name ?? SIM_BROKERAGE, profile: shape.profile });
   const persons = gen.persons;
   const phoneRows = persons.map((p) => phoneIndexItem(teamId, p.resource, p.created_at));
   await batchPut([...persons, ...phoneRows, ...gen.leads, ...gen.convs, ...gen.appts, ...gen.lpp, ...gen.timeline]);
@@ -191,7 +200,7 @@ async function spawnLeads(teamId, state, rng, nowMs, secrets) {
 }
 
 // ── Captured outbound SMS → persona reactions ─────────────────────────────────
-async function processCapturedSms(teamId, team, state, rng, nowMs) {
+async function processCapturedSms(teamId, team, state, rng, nowMs, shape = simProfile("team")) {
   const r = await ddb.send(new QueryCommand({
     TableName: TABLE, KeyConditionExpression: "PK = :pk AND SK > :c",
     ExpressionAttributeValues: { ":pk": simSmsPK(teamId), ":c": state.sms_cursor ?? "" }, Limit: 200,
@@ -199,7 +208,10 @@ async function processCapturedSms(teamId, team, state, rng, nowMs) {
   let scheduled = 0, claims = 0;
   for (const sms of r.Items ?? []) {
     state.sms_cursor = sms.SK;
-    if (SIM_AGENT_PHONES.has(sms.to)) { claims += await reactToHandoff(teamId, state, sms, rng, nowMs); continue; }
+    // Team: handoff texts reach the four agents. Solo: they reach the broker
+    // (routing SOLO_BROKER), who is the only claimer; a text to an agent phone
+    // on a Solo sibling is nobody's and is skipped.
+    if (shape.claimerPhones.has(sms.to)) { claims += await reactToHandoff(teamId, state, sms, rng, nowMs, shape); continue; }
     if (sms.to === team.broker_phone) continue;                      // broker escalation texts: nobody to simulate
     const person = await personByPhone(teamId, sms.to);
     if (!person) continue;                                           // not one of ours (real number on a sim tenant: already not sent)
@@ -221,16 +233,17 @@ async function processCapturedSms(teamId, team, state, rng, nowMs) {
 }
 
 /** A claim/steal SMS reached a mock agent: claim the lead the way the dashboard route does. */
-async function reactToHandoff(teamId, state, sms, rng, nowMs) {
+async function reactToHandoff(teamId, state, sms, rng, nowMs, shape = simProfile("team")) {
   const name = leadNameFromHandoffSms(sms.body);
   if (!name) return 0;
+  const agent = shape.claimers.find((a) => a.phone_number === sms.to);
+  if (!agent) return 0;
   const q = await ddb.send(new QueryCommand({
     TableName: TABLE, KeyConditionExpression: "PK = :pk", FilterExpression: "#n = :n AND routing_status = :p",
     ExpressionAttributeNames: { "#n": "name" }, ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#LEAD`, ":n": name, ":p": "PENDING" },
   }));
   const lead = (q.Items ?? []).sort((a, b) => (b.routing_dispatched_at ?? 0) - (a.routing_dispatched_at ?? 0))[0];
   if (!lead) return 0;
-  const agent = SIM_AGENTS.find((a) => a.phone_number === sms.to);
   const prior = state.claims?.[lead.SK];
   if (prior === "never") return 0;
   // 70 % claim at once; 20 % let the 3-minute timer lapse once (escalation blast,
@@ -329,11 +342,11 @@ async function personaReply({ person, history, rng, secrets, teamName }) {
 }
 
 // ── Takeovers (agent texts from FUB) and resumes ──────────────────────────────
-async function runTakeovers(teamId, team, state, rng, nowMs, secrets) {
+async function runTakeovers(teamId, team, state, rng, nowMs, secrets, shape = simProfile("team")) {
   let fired = 0, resumed = 0;
   for (const [leadId, t] of Object.entries(state.takeovers ?? {})) {
     if (!t.done && t.due_at <= nowMs) {
-      const agent = SIM_AGENTS.find((a) => a.agent_id === t.agent_id) ?? SIM_AGENTS[0];
+      const agent = shape.claimers.find((a) => a.agent_id === t.agent_id) ?? shape.claimers[0];
       const text = { id: 7_000_000 + state.text_seq++, personId: Number(t.person_id), userId: Number(agent.fub_user_id), isIncoming: false,
         fromNumber: agent.phone_number, toNumber: t.phone, message: `Hi, this is ${agent.name.split(" ")[0]} with ${team.brokerage_name ?? SIM_BROKERAGE} — taking over from here. When is a good time to talk?`, created: new Date(nowMs).toISOString(), status: "Sent" };
       await ddb.send(new PutCommand({ TableName: TABLE, Item: simTextItem({ teamId, text, nowMs }) }));
@@ -382,22 +395,22 @@ async function discoverSiblings() {
 
 // Create TEAM#<id>-SIM once from the real tenant's profile. The sibling is an
 // ordinary tenant (simulated:true) — every product Lambda treats it as such.
-async function ensureSibling(realTeamId, simTeamId, nowMs) {
+async function ensureSibling(realTeamId, simTeamId, nowMs, profile = "team") {
   const existing = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${simTeamId}`, SK: "METADATA" } }));
   if (existing.Item) return false;
   const real = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${realTeamId}`, SK: "METADATA" } }))).Item ?? { team_id: realTeamId };
   await ddb.send(new PutCommand({
-    TableName: TABLE, Item: simTenantMetaFrom(real, simTeamId, nowMs),
+    TableName: TABLE, Item: simTenantMetaFrom(real, simTeamId, nowMs, { profile }),
     ConditionExpression: "attribute_not_exists(PK)",
   })).catch((e) => { if (e.name !== "ConditionalCheckFailedException") throw e; });
-  log("INFO", "SIM_SIBLING_CREATED", { realTeamId, simTeamId });
+  log("INFO", "SIM_SIBLING_CREATED", { realTeamId, simTeamId, profile });
   return true;
 }
 
 // Tell the real tenant's opt-in row the sibling has data (dashboard shows "ready").
-async function markSiblingReady(realTeamId, simTeamId, nowMs) {
+async function markSiblingReady(realTeamId, simTeamId, nowMs, profile = "team") {
   await ddb.send(new UpdateCommand({
-    TableName: TABLE, Key: { PK: `TEAM#${realTeamId}`, SK: SIMCONFIG_SK },
+    TableName: TABLE, Key: { PK: `TEAM#${realTeamId}`, SK: profile === "solo" ? SIMCONFIG_SOLO_SK : SIMCONFIG_SK },
     UpdateExpression: "SET ready_at = if_not_exists(ready_at, :now), sim_team_id = :sim, updated_at = :now",
     ConditionExpression: "attribute_exists(PK)",
     ExpressionAttributeValues: { ":now": nowMs, ":sim": simTeamId },
@@ -405,8 +418,9 @@ async function markSiblingReady(realTeamId, simTeamId, nowMs) {
 }
 
 // ── Tick ──────────────────────────────────────────────────────────────────────
-async function runTeam(teamId, nowMs, realTeamId = null) {
-  if (realTeamId) await ensureSibling(realTeamId, teamId, nowMs);
+async function runTeam(teamId, nowMs, realTeamId = null, profile = "team") {
+  const shape = simProfile(profile);
+  if (realTeamId) await ensureSibling(realTeamId, teamId, nowMs, shape.profile);
   const teamRes = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
   if (!teamRes.Item) { log("WARN", "SIM_TEAM_NOT_FOUND", { teamId }); return { teamId, skipped: "not_found" }; }
   if (!(await acquireLock(teamId, nowMs))) { log("INFO", "SIM_TICK_LOCKED", { teamId }); return { teamId, skipped: "locked" }; }
@@ -414,17 +428,17 @@ async function runTeam(teamId, nowMs, realTeamId = null) {
   const rng = makeRng(`${teamId}:${Math.floor(nowMs / 60_000)}`);
   const secrets = await getSecrets();
   try {
-    await ensureTenant(teamRes.Item, teamId, nowMs);
+    await ensureTenant(teamRes.Item, teamId, nowMs, shape);
     const team = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }))).Item;
     if (!state.backfilled) {
-      await runBackfill(teamId, team, state, nowMs);
-      if (realTeamId) await markSiblingReady(realTeamId, teamId, nowMs);
+      await runBackfill(teamId, team, state, nowMs, shape);
+      if (realTeamId) await markSiblingReady(realTeamId, teamId, nowMs, shape.profile);
     }
     const leads = await spawnLeads(teamId, state, rng, nowMs, secrets);
-    const captured = await processCapturedSms(teamId, team, state, rng, nowMs);
+    const captured = await processCapturedSms(teamId, team, state, rng, nowMs, shape);
     const replies = await deliverDueReplies(teamId, team, state, rng, nowMs, secrets);
-    const takeovers = await runTakeovers(teamId, team, state, rng, nowMs, secrets);
-    const summary = { teamId, leads, ...captured, replies, ...takeovers };
+    const takeovers = await runTakeovers(teamId, team, state, rng, nowMs, secrets, shape);
+    const summary = { teamId, profile: shape.profile, leads, ...captured, replies, ...takeovers };
     log("INFO", "SIM_TICK", summary);
     return summary;
   } finally {
@@ -440,8 +454,8 @@ export const handler = async (event = {}) => {
   const teams = tickTeams({ discovered, envIds: TEAM_IDS, requested: Array.isArray(event.teamIds) ? event.teamIds : null });
   if (!teams.length) { log("WARN", "SIM_NO_TEAMS", { hint: "opt in from the dev dashboard (Mock switch) or set SIM_TEAM_IDS (tfvars simulated_team_ids)" }); return { teams: 0 }; }
   const results = [];
-  for (const { teamId, realTeamId } of teams) {
-    try { results.push(await runTeam(teamId, nowMs, realTeamId)); }
+  for (const { teamId, realTeamId, profile } of teams) {
+    try { results.push(await runTeam(teamId, nowMs, realTeamId, profile)); }
     catch (err) { log("ERROR", "SIM_TEAM_FAIL", { teamId, error: err.message, stack: err.stack?.split("\n").slice(0, 3).join(" | ") }); results.push({ teamId, error: err.message }); }
   }
   return { teams: teams.length, results };

@@ -7,7 +7,7 @@
  * calls: transcripts are templated per persona.
  */
 import { makeRng } from "./rng.mjs";
-import { buildSimPerson, backfillTranscript, SIM_AGENTS, SIM_BROKERAGE, PERSONA_BEHAVIOUR } from "./personas.mjs";
+import { buildSimPerson, backfillTranscript, SIM_BROKERAGE, PERSONA_BEHAVIOUR, simProfile } from "./personas.mjs";
 import { backfillArrivals } from "./schedule.mjs";
 import { buildAppointmentItem } from "./appointment.mjs";
 import { simPersonItem, simTimelineItem } from "./sim_store.mjs";
@@ -70,11 +70,19 @@ export function pickShowingStart(fromMs, rng) {
  * Generate the full backfill. Returns plain item arrays; the handler batch-writes
  * them. `seqStart` is the first SIM person sequence number to use.
  */
-export function generateBackfill({ teamId, nowMs = Date.now(), days = 21, seqStart = 1, aiName = "Sarah", brokerage = SIM_BROKERAGE, seed = null } = {}) {
+export function generateBackfill({ teamId, nowMs = Date.now(), days = 21, seqStart = 1, aiName = "Sarah", brokerage = SIM_BROKERAGE, seed = null, profile = "team" } = {}) {
   const rng = makeRng(seed ?? `${teamId}:backfill`);
   const arrivals = backfillArrivals({ nowMs, days, rng });
+  // Team: four agents claim, lose and steal (LPP events as routing/escalation
+  // write them). Solo: the broker is the only claimer; the real SOLO_BROKER
+  // path writes no LPP (escalation/solo.mjs timeoutDecision never penalizes),
+  // so the Solo history carries none either.
+  const shape = simProfile(profile);
+  const CLAIMERS = shape.claimers;
+  const solo = shape.profile === "solo";
   const leads = [], convs = [], appts = [], persons = [], timeline = [], lpp = [];
-  const agentStats = Object.fromEntries(SIM_AGENTS.map((a) => [a.agent_id, { claims: 0, timeouts: 0, delta: 0 }]));
+  const agentStats = Object.fromEntries(shape.rosterAgents.map((a) => [a.agent_id, { claims: 0, timeouts: 0, delta: 0 }]));
+  const stat = (id) => agentStats[id];   // undefined for the Solo broker: no roster row to score
   let seq = seqStart, tseq = 0;
 
   for (const createdMs of arrivals) {
@@ -103,27 +111,30 @@ export function generateBackfill({ teamId, nowMs = Date.now(), days = 21, seqSta
     // timeout (LPP −1 for the first agent, +1 for the claimer), 10 % never.
     if (!sim.silent && turns >= 4) {
       lead.routing_dispatched_at = t;
-      const first = rng.pick(SIM_AGENTS);
+      const first = rng.pick(CLAIMERS);
       const roll = rng.next();
       if (roll < 0.70) {
         Object.assign(lead, { routing_status: "CLAIMED", assigned_agent: first.agent_id, claimed_at: t + rng.int(20, 120) * 1000 });
         if (rng.chance(0.8)) lead.call_logged_at = lead.claimed_at + rng.int(60, 240) * 1000;
-        lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: 1, reason: "CLAIMED", leadId, atMs: lead.claimed_at }));
-        agentStats[first.agent_id].claims++; agentStats[first.agent_id].delta += 1;
+        if (!solo) lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: 1, reason: "CLAIMED", leadId, atMs: lead.claimed_at }));
+        if (stat(first.agent_id)) { stat(first.agent_id).claims++; stat(first.agent_id).delta += 1; }
       } else if (roll < 0.90) {
-        const second = rng.pick(SIM_AGENTS.filter((a) => a.agent_id !== first.agent_id));
-        lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: -1, reason: "TIMEOUT", leadId, atMs: t + 180_000 }));
-        agentStats[first.agent_id].timeouts++; agentStats[first.agent_id].delta -= 1;
+        // Team: the first agent lets the 3-minute timer lapse and a second one
+        // claims on the steal link. Solo: the broker claims after the reminder
+        // (escalation/solo.mjs renotify), no penalty, same lead, same claimer.
+        const second = solo ? first : rng.pick(CLAIMERS.filter((a) => a.agent_id !== first.agent_id));
+        if (!solo) lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: -1, reason: "TIMEOUT", leadId, atMs: t + 180_000 }));
+        if (stat(first.agent_id)) { stat(first.agent_id).timeouts++; stat(first.agent_id).delta -= 1; }
         Object.assign(lead, { routing_status: "CLAIMED", assigned_agent: second.agent_id, claimed_at: t + 180_000 + rng.int(20, 90) * 1000 });
-        lpp.push(lppEventItem({ teamId, agentId: second.agent_id, delta: 1, reason: "CLAIMED", leadId, atMs: lead.claimed_at }));
-        agentStats[second.agent_id].claims++; agentStats[second.agent_id].delta += 1;
+        if (!solo) lpp.push(lppEventItem({ teamId, agentId: second.agent_id, delta: 1, reason: "CLAIMED", leadId, atMs: lead.claimed_at }));
+        if (stat(second.agent_id)) { stat(second.agent_id).claims++; stat(second.agent_id).delta += 1; }
       } else {
-        lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: -1, reason: "TIMEOUT", leadId, atMs: t + 180_000 }));
-        agentStats[first.agent_id].timeouts++; agentStats[first.agent_id].delta -= 1;
+        if (!solo) lpp.push(lppEventItem({ teamId, agentId: first.agent_id, delta: -1, reason: "TIMEOUT", leadId, atMs: t + 180_000 }));
+        if (stat(first.agent_id)) { stat(first.agent_id).timeouts++; stat(first.agent_id).delta -= 1; }
       }
       // Bookings only for claimed leads whose persona books.
       if (lead.routing_status === "CLAIMED" && sim.books) {
-        const agent = SIM_AGENTS.find((a) => a.agent_id === lead.assigned_agent);
+        const agent = CLAIMERS.find((a) => a.agent_id === lead.assigned_agent);
         appts.push(buildAppointmentItem({
           teamId, leadId, phone, leadName: person.name,
           agentId: agent.agent_id, agentName: agent.name,

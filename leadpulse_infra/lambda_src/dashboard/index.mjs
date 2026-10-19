@@ -38,7 +38,7 @@ import { emitAnalytics, ONBOARDING_VERSION, ACTIVATION_VERSION } from "./analyti
 import { queryPages, leadsFeedParams } from "./paging.mjs"; // paginated reads + GSI1 recency feed (pure, tested)
 import { fubUsersUrl, fubPageDone, fubUsersToAgents, rosterUpsertParams, validateNewAgent, validateAgentPatch, agentPatchParams, canActivate, validateTeamProfile, teamProfileParams, sanitizeAgent, FUB_PAGE_LIMIT, MAX_FUB_PAGES } from "./roster.mjs"; // team roster + FUB import (pure, tested)
 import { isFubTokenExpired, basicAuthHeader, buildRefreshForm, mergeRefreshedCreds, buildBearerHeaders } from "./fub.mjs"; // FUB token helpers (byte-copy of fub_lead_worker/fub.mjs)
-import { resolveView, simConfigItem, mockStatusFields, validateMockBody, SIMCONFIG_SK, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view (pure, tested)
+import { resolveView, simConfigItem, mockStatusFields, validateMockBody, simConfigSkFor, MOCK_PROFILES, MOCK_VIEW } from "./mock_view.mjs"; // dev real/mock view + Solo|Team profile (pure, tested)
 import { parseLeadId, leadDetailKeys, buildLeadDetail } from "./lead_detail.mjs"; // lead detail drawer (pure, tested)
 import { verifyClaimToken, claimDecision, claimParams, isAlreadyClaimed, claimResponse } from "./claim.mjs"; // lead claim: session + public token routes (pure, tested)
 import twilio from "twilio"; // A2P 10DLC registration: Trust Hub + number purchase (dashboard/registration.mjs, trusthub.mjs)
@@ -146,6 +146,22 @@ async function getTeamMeta(doc, teamId) {
   const r = await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
   if (r.Item) assertOwnership([r.Item], teamId);
   return r.Item ?? null;
+}
+
+/**
+ * Dev mock-view opt-in rows on the REAL partition, one per profile
+ * ({ team: row|null, solo: row|null }). `overrides` replaces a profile's row
+ * with one just written so the response reflects it without a re-read.
+ */
+async function mockConfigs(doc, teamId, overrides = {}) {
+  const out = {};
+  await Promise.all(MOCK_PROFILES.map(async (p) => {
+    if (overrides[p] !== undefined) { out[p] = overrides[p]; return; }
+    const r = await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: simConfigSkFor(p) } }));
+    if (r.Item) assertOwnership([r.Item], teamId);
+    out[p] = r.Item ?? null;
+  }));
+  return out;
 }
 
 async function listAgents(doc, teamId) {
@@ -587,11 +603,13 @@ export const handler = async (event) => {
   if (!claims.teamId) return json(403, { error: "no tenant context" });
 
   // Dev real/mock switch (mock_view.mjs): `?view=mock` runs the request against
-  // the sibling tenant TEAM#<id>-SIM. The tenant role is assumed with the
+  // the sibling tenant TEAM#<id>-SIM (or TEAM#<id>-SIM-SOLO with &profile=solo).
+  // The tenant role is assumed with the
   // EFFECTIVE tenant id, so IAM LeadingKeys scope the request to that
   // partition — exactly as for a real tenant. Refused in prod by resolveView.
   const mv = resolveView({ query: event.queryStringParameters, environment: process.env.ENVIRONMENT, route, teamId: claims.teamId });
   const { teamId, realTeamId, view } = mv;
+  const profile = mv.profile ?? "team";   // mock profile in use (Solo | Team switch); Team when not in mock view
   if (mv.blocked) return json(409, { error: "not_in_mock_view", hint: "switch to real data for billing, CRM, import and account actions" });
 
   try {
@@ -599,7 +617,8 @@ export const handler = async (event) => {
 
     // ── Broker: POST /v1/team/mock — opt this tenant in/out of the mock sibling ──
     // Writes TEAM#<id>/SIMCONFIG on the REAL partition; the dev simulator picks
-    // it up on its next tick (gsi1pk = SIMCONFIG), creates TEAM#<id>-SIM and
+    // it up on its next tick (gsi1pk = SIMCONFIG), creates the sibling of the
+    // requested profile (TEAM#<id>-SIM or TEAM#<id>-SIM-SOLO) and
     // backfills it. Nothing is created here. Not available in prod.
     if (route === "POST /v1/team/mock") {
       if (role !== "broker") return json(403, { error: "brokers only" });
@@ -607,26 +626,34 @@ export const handler = async (event) => {
       let body; try { body = JSON.parse(event.body ?? "{}"); } catch { return json(400, { error: "invalid_body" }); }
       const v = validateMockBody(body);
       if (!v.ok) return json(400, { error: v.error });
-      const prev = (await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: SIMCONFIG_SK } }))).Item ?? null;
+      // One opt-in row per profile (SIMCONFIG = Team, SIMCONFIG#SOLO = Solo); the
+      // simulator generates each sibling on its next tick.
+      const prev = (await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: simConfigSkFor(v.profile) } }))).Item ?? null;
       if (prev) assertOwnership([prev], teamId);
-      const item = simConfigItem({ teamId, enabled: v.enabled, nowMs: Date.now(), previous: prev });
+      const item = simConfigItem({ teamId, enabled: v.enabled, nowMs: Date.now(), previous: prev, profile: v.profile });
       await doc.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: item }));
-      console.log(JSON.stringify({ level: "INFO", event: "MOCK_VIEW_CONFIG", teamId, enabled: v.enabled, ts: Date.now() }));
-      return json(200, mockStatusFields({ view, realTeamId, config: item }));
+      console.log(JSON.stringify({ level: "INFO", event: "MOCK_VIEW_CONFIG", teamId, enabled: v.enabled, profile: v.profile, ts: Date.now() }));
+      const configs = await mockConfigs(doc, teamId, { [v.profile]: item });
+      return json(200, mockStatusFields({ view, realTeamId, profile: v.profile, configs }));
     }
 
     // Mock view before the sibling exists: team/status answers with the opt-in
     // state so the page switch can say "generating"; every other route is 404.
-    let mockConfig = null;
+    let mockConfigsKnown = null;
     if (view === MOCK_VIEW) {
       const simMeta = await getTeamMeta(doc, teamId);
+      if (route === "GET /v1/team/status") {
+        // The opt-in rows live on the REAL partition: read them through the real
+        // tenant's role so the switch can show both profiles' state.
+        const realDoc = await tenantClient(realTeamId);
+        mockConfigsKnown = await mockConfigs(realDoc, realTeamId, {});
+        // The sibling in use exists, so its profile is ready whatever its opt-in row says.
+        if (simMeta) mockConfigsKnown[profile] = { ...(mockConfigsKnown[profile] ?? {}), enabled: true, ready_at: mockConfigsKnown[profile]?.ready_at ?? simMeta.created_at ?? 1 };
+      }
       if (!simMeta) {
         if (route !== "GET /v1/team/status") return json(404, { error: "mock_unavailable" });
-        const realDoc = await tenantClient(realTeamId);
-        const cfg = (await realDoc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${realTeamId}`, SK: SIMCONFIG_SK } }))).Item ?? null;
-        return json(200, { team_id: teamId, onboarding_complete: true, simulated: true, mock_available: false, email, ...mockStatusFields({ view, realTeamId, config: cfg }) });
+        return json(200, { team_id: teamId, onboarding_complete: true, simulated: true, mock_available: false, email, ...mockStatusFields({ view, realTeamId, profile, configs: mockConfigsKnown }) });
       }
-      mockConfig = { enabled: true, ready_at: simMeta.created_at ?? 1 };
     }
 
     // ── Performance metrics — four read-only tiles (KAN-21) ──────────────────
@@ -855,9 +882,10 @@ export const handler = async (event) => {
         simulated:           m.simulated === true,         // dev simulator tenant: mock leads/agents, no carrier or CRM traffic
         email,
         mock_available:      view === MOCK_VIEW,
-        // Dev real/mock switch state (mock_view.mjs). Real view reads the opt-in
-        // row from this partition; mock view is by definition enabled + ready.
-        ...mockStatusFields({ view, realTeamId, config: mockConfig ?? (await doc.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: SIMCONFIG_SK } }))).Item ?? null }),
+        // Dev real/mock switch state (mock_view.mjs), both profiles. Real view
+        // reads the opt-in rows from this partition; in mock view the sibling in
+        // use is by definition enabled + ready.
+        ...mockStatusFields({ view, realTeamId, profile, configs: mockConfigsKnown ?? (await mockConfigs(doc, teamId, {})) }),
       });
     }
 

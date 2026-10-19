@@ -181,3 +181,29 @@ export function backfillTranscript(type, { name, property, aiName, brokerage }) 
   };
   return (T[type] ?? T.buyer_cold).map(([role, content]) => ({ role, content }));
 }
+
+/**
+ * The broker persona of a SOLO-profile sibling. Routing's SOLO_BROKER path
+ * texts METADATA.broker_phone with the same claim SMS an agent gets; the
+ * simulator reads that capture and claims as agent_id SOLO_BROKER, exactly
+ * what the dashboard claim route writes for a broker (dashboard/claim.mjs).
+ * Phone 0005: clear of agents (0001–0004), team numbers (0100–0999) and leads
+ * (1000–9999). fub_user_id 9000 is the FUB owner account in takeover texts.
+ */
+export const SOLO_BROKER_AGENT_ID = "SOLO_BROKER";   // must match routing/handoff.mjs (sync enforced by test)
+export const SIM_BROKER = Object.freeze({
+  agent_id: SOLO_BROKER_AGENT_ID, fub_user_id: "9000", name: "Dana Whitfield",
+  email: "dana@northbridge.example", phone_number: `${FICTIONAL_PREFIX}0005`,
+});
+
+/**
+ * Who claims handoffs for a profile: the four roster agents (Team) or the
+ * broker alone (Solo). `rosterAgents` is what the tick writes as AGENT# rows:
+ * the Solo sibling keeps an EMPTY roster so routing takes its SOLO_BROKER path.
+ */
+export function simProfile(profile) {
+  const solo = typeof profile === "string" && profile.trim().toLowerCase() === "solo";   // strings only, like mock_view normalizeProfile
+  return solo
+    ? { profile: "solo", plan: "solo", maxAgents: 1, rosterAgents: [], claimers: [SIM_BROKER], claimerPhones: new Set([SIM_BROKER.phone_number]) }
+    : { profile: "team", plan: "team", maxAgents: SIM_AGENTS.length, rosterAgents: SIM_AGENTS, claimers: SIM_AGENTS, claimerPhones: SIM_AGENT_PHONES };
+}
