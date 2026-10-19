@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { makeRng, seedFrom } from "../lambda_src/simulator/rng.mjs";
 import {
   SIM_AGENTS, SIM_AGENT_PHONES, SIM_INTAKE_SOURCES, PERSONA_BEHAVIOUR, buildSimPerson, fictionalPhone, personIdFor, backfillTranscript,
+  SIM_BROKER, SOLO_BROKER_AGENT_ID, simProfile,
 } from "../lambda_src/simulator/personas.mjs";
+import { SOLO_BROKER_AGENT_ID as ROUTING_SOLO_BROKER_AGENT_ID } from "../lambda_src/routing/handoff.mjs";
 import {
   HOUR_WEIGHTS, expectedLeadsThisTick, leadsDueThisTick, replyDueMs, backfillArrivals, localHour, utcOffsetHours, LEAD_TZ,
 } from "../lambda_src/simulator/schedule.mjs";
@@ -181,6 +183,55 @@ test("generateBackfill: deterministic, 21 days, product row shapes", () => {
   assert.ok(claimed / a.leadCount > 0.45 && claimed / a.leadCount < 0.9, `claimed share ${claimed / a.leadCount}`);
   assert.ok(a.appts.length >= 5 && a.appts.length <= claimed);
 });
+// ── Solo profile (dashboard Solo | Team switch) ───────────────────────────────
+test("simProfile: Team = four roster agents who claim; Solo = empty roster, the broker alone claims; anything else is Team", () => {
+  const team = simProfile("team");
+  assert.equal(team.profile, "team"); assert.equal(team.plan, "team"); assert.equal(team.maxAgents, 4);
+  assert.deepEqual(team.rosterAgents, SIM_AGENTS); assert.deepEqual(team.claimers, SIM_AGENTS);
+  assert.deepEqual(team.claimerPhones, SIM_AGENT_PHONES);
+  const solo = simProfile("solo");
+  assert.equal(solo.profile, "solo"); assert.equal(solo.plan, "solo"); assert.equal(solo.maxAgents, 1);
+  assert.deepEqual(solo.rosterAgents, [], "Solo writes NO agent rows: routing must see an empty roster");
+  assert.deepEqual(solo.claimers, [SIM_BROKER]);
+  assert.deepEqual([...solo.claimerPhones], [SIM_BROKER.phone_number]);
+  for (const other of ["SOLO", "Solo "]) assert.equal(simProfile(other).profile, other.trim().toLowerCase() === "solo" ? "solo" : "team");
+  for (const other of [undefined, null, "", "brokerage", 3, {}]) assert.equal(simProfile(other).profile, "team", String(other));
+  // The broker persona claims under the exact agent id the product's SOLO_BROKER path writes.
+  assert.equal(SIM_BROKER.agent_id, SOLO_BROKER_AGENT_ID);
+  assert.equal(SOLO_BROKER_AGENT_ID, ROUTING_SOLO_BROKER_AGENT_ID, "simulator and routing disagree on the Solo broker's agent id");
+  // Phone 0005: fictional and clear of agents (0001–0004), team numbers (0100–0999) and leads (1000–9999).
+  assert.ok(isFictionalNumber(SIM_BROKER.phone_number));
+  assert.equal(SIM_AGENT_PHONES.has(SIM_BROKER.phone_number), false);
+  const sfx = Number(SIM_BROKER.phone_number.slice(-4));
+  assert.ok(sfx < 100, SIM_BROKER.phone_number);
+  assert.notEqual(SIM_BROKER.phone_number, fictionalPhone(1000));
+});
+
+test("generateBackfill (solo): every claimed lead is the broker's, no LPP events, appointments carry SOLO_BROKER, still deterministic", () => {
+  const a = generateBackfill({ teamId: "T1", nowMs: NOW, profile: "solo" });
+  const b = generateBackfill({ teamId: "T1", nowMs: NOW, profile: "solo" });
+  assert.deepEqual(a.leads.map((l) => [l.SK, l.routing_status, l.assigned_agent ?? null]), b.leads.map((l) => [l.SK, l.routing_status, l.assigned_agent ?? null]));
+  assert.ok(a.leadCount >= 63 && a.leadCount <= 84);
+  const claimed = a.leads.filter((l) => l.routing_status === "CLAIMED");
+  assert.ok(claimed.length / a.leadCount > 0.45 && claimed.length / a.leadCount < 0.9, `claimed share ${claimed.length / a.leadCount}`);
+  for (const l of claimed) {
+    assert.equal(l.assigned_agent, SOLO_BROKER_AGENT_ID, l.SK);
+    assert.ok(l.claimed_at > Date.parse(l.created_at));
+  }
+  for (const l of a.leads) assert.equal(SIM_AGENTS.some((ag) => ag.agent_id === l.assigned_agent), false, "a Team agent id leaked into the Solo history");
+  assert.deepEqual(a.lpp, [], "the real SOLO_BROKER path writes no LPP (escalation/solo.mjs never penalizes)");
+  assert.deepEqual(a.agentStats, {}, "no roster rows to score");
+  assert.ok(a.appts.length >= 5 && a.appts.length <= claimed.length);
+  for (const ap of a.appts) { assert.equal(ap.agent_id, SOLO_BROKER_AGENT_ID); assert.equal(ap.agent_name, SIM_BROKER.name); assert.equal(ap.status, "CONFIRMED"); }
+  // Same arrivals (same lead phones, same count) as the Team history of the same tenant; the outcome differs.
+  const t = generateBackfill({ teamId: "T1", nowMs: NOW, profile: "team" });
+  assert.deepEqual(a.leads.map((l) => l.SK), t.leads.map((l) => l.SK));
+  assert.ok(t.lpp.length > 0 && Object.keys(t.agentStats).length === 4, "Team history unchanged");
+  // Unknown profile = Team; the default is Team.
+  assert.deepEqual(generateBackfill({ teamId: "T1", nowMs: NOW, profile: "x" }).agentStats, t.agentStats);
+  assert.deepEqual(generateBackfill({ teamId: "T1", nowMs: NOW }).agentStats, t.agentStats);
+});
+
 test("generateBackfill output feeds the dashboard metrics tile math", () => {
   const g = generateBackfill({ teamId: "T1", nowMs: NOW });
   const m = computeMetrics({ leads: g.leads, convTurns: g.convs, appts: g.appts, counters: { leads_received_total: g.leadCount } });
@@ -217,6 +268,11 @@ test("simulator handler only acts on SIM_TEAM_IDS, through the public webhook ro
   assert.ok(src.includes('UpdateExpression: "SET ai_paused = :f, ai_resumed_at = :n, updated_at = :n REMOVE ai_paused_reason"'), "resume must mirror the dashboard route");
   assert.ok(src.includes("simulated = :t"), "tenant must be flagged simulated");
   assert.ok(src.includes("fub_intake_sources = :src"), "intake allowlist must be set or the FUB gate rejects every mock lead");
+  // Solo sibling: plan/seat/broker phone pinned, roster loop over the profile's agents (empty for Solo), ready mark per profile.
+  assert.ok(src.includes('if (shape.profile === "solo") {') && src.includes('sets.push("#plan = :plan"); values[":plan"] = "solo"'), "solo plan write");
+  assert.ok(src.includes("for (const a of shape.rosterAgents) {"), "agent rows must come from the profile, never SIM_AGENTS directly");
+  assert.ok(src.includes('SK: profile === "solo" ? SIMCONFIG_SOLO_SK : SIMCONFIG_SK'), "ready mark must land on the requested profile's row");
+  assert.ok(src.includes("shape.claimerPhones.has(sms.to)"), "handoff texts are recognised by the profile's claimer phones");
   assert.equal(src.includes("messages.create("), false, "the simulator never sends SMS itself");
   assert.deepEqual(JSON.parse(read("../lambda_src/simulator/package.json")).dependencies, {});
 });
@@ -249,6 +305,7 @@ test("fictionalTeamNumber: deterministic, fictional, clear of agent and lead ran
   const suffix = Number(n.slice(-4));
   assert.ok(suffix >= 100 && suffix <= 999, n);
   assert.ok(!SIM_AGENT_PHONES.has(n));
+  assert.notEqual(n, SIM_BROKER.phone_number);
 });
 
 // ── Terraform contracts: dev-only, prod untouched ─────────────────────────────

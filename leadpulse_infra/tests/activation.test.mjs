@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { activationState, isSenderApproved, registrationDetail, REQUIRED_STEPS } from "../lambda_src/dashboard/activation.mjs";
+import { activationState, isSenderApproved, registrationDetail, isSoloPlan, REQUIRED_STEPS } from "../lambda_src/dashboard/activation.mjs";
 import { isSenderApproved as workerApproved } from "../lambda_src/fub_lead_worker/intake_rules.mjs";
 import { isSenderApproved as providerApproved, isTenantSender, pauseReason, smsRoute } from "../lambda_src/ai/sms_provider.mjs";
 
@@ -79,6 +79,33 @@ test("every required step must be done; the first missing step is the next actio
     assert.ok(s.missing.includes(expectedNext), `${label}: missing`);
   }
 });
+test("Solo plan: the broker is the agent, so an empty roster completes the agents step; every other plan still needs one", () => {
+  const solo = { ...READY, plan: "solo", max_agents: 1 };
+  const s = activationState({ team: solo, agentsCount: 0, rules: rulesOf(solo), registration: { status: "live" } });
+  assert.equal(s.lead_texting_active, true, "Solo with no roster must read Active (routing/handoff.mjs SOLO_BROKER takes the handoffs)");
+  assert.deepEqual(s.missing, []);
+  assert.equal(s.steps.find((x) => x.key === "agents").done, true);
+  // A Solo tenant that did add an agent is still done; a Solo tenant missing anything else is still not active.
+  assert.equal(activationState({ team: solo, agentsCount: 1, rules: rulesOf(solo), registration: { status: "live" } }).lead_texting_active, true);
+  const unreg = activationState({ team: { ...solo, a2p_status: "in_review", messaging_service_sid: undefined }, agentsCount: 0, rules: rulesOf(solo), registration: { status: "in_review" } });
+  assert.equal(unreg.lead_texting_active, false); assert.equal(unreg.next?.key, "registration"); assert.equal(unreg.waiting_on_carrier, true);
+  // Team, Brokerage, unknown and missing plans with an empty roster: agents is the next step.
+  for (const plan of ["team", "brokerage", "TEAM ", "", undefined, null, 1]) {
+    const t = { ...READY, plan };
+    const st = activationState({ team: t, agentsCount: 0, rules: rulesOf(t), registration: { status: "live" } });
+    assert.equal(st.lead_texting_active, false, `plan ${JSON.stringify(plan)}`);
+    assert.equal(st.next?.key, "agents", `plan ${JSON.stringify(plan)}`);
+  }
+  // Plan matching is case-insensitive and type-safe.
+  assert.equal(isSoloPlan({ plan: "Solo" }), true); assert.equal(isSoloPlan({ plan: "solo" }), true);
+  for (const bad of [{ plan: "solo-ish" }, { plan: ["solo"] }, { plan: null }, {}, null, undefined]) assert.equal(isSoloPlan(bad), false, JSON.stringify(bad));
+  // agentsCount garbage never completes the step for a non-Solo plan.
+  for (const n of [undefined, null, NaN, "3", -1, 0]) {
+    const st = activationState({ team: READY, agentsCount: n, rules: rulesOf(READY), registration: { status: "live" } });
+    assert.equal(st.steps.find((x) => x.key === "agents").done, n === "3", `agentsCount ${String(n)}`);
+  }
+});
+
 test("a paid, fully set-up team waiting only on the carriers is reported as waiting_on_carrier, never active", () => {
   const team = { ...READY, a2p_status: "in_review", messaging_service_sid: undefined };
   const s = activationState({ team, agentsCount: 4, rules: rulesOf(team), registration: { status: "in_review" } });

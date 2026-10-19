@@ -102,6 +102,15 @@ export function evalCondition(expr, item, names, values) {
     }
     const name = attrName(t, names);
     const op = next();
+    if (op === "BETWEEN") {
+      // `a BETWEEN :lo AND :hi` (simulator deliverDueReplies): the AND here binds
+      // to BETWEEN, not to the surrounding conjunction. Inclusive, like DynamoDB.
+      const lo = attrVal(next(), values);
+      if (next() !== "AND") throw new Error("fake ddb: AND expected after BETWEEN");
+      const hi = attrVal(next(), values);
+      if (item == null || item[name] === undefined) return false;
+      return cmp(item[name], ">=", lo) && cmp(item[name], "<=", hi);
+    }
     const v = attrVal(next(), values);
     if (item == null || item[name] === undefined) return false;
     return cmp(item[name], op, v);

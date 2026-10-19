@@ -544,7 +544,7 @@
 
   // ── FUB state ───────────────────────────────────────────────────────────────
   // Simulated tenant banner: driven by GET /v1/team/status → simulated:true.
-  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (b) b.classList.toggle('on', !!(status && status.simulated === true)); }
+  function renderSimBanner(status){ const b = document.getElementById('sim-banner'); if (!b) return; const on = !!(status && status.simulated === true); b.classList.toggle('on', on); if (on && status.view === 'mock') b.textContent = 'Simulated data — ' + (status.mock_profile === 'solo' ? 'Solo profile: one seat, the broker takes every handoff' : 'Team profile: four mock agents in rotation') + '. Nothing here reached a phone or a CRM.'; }
 
   function renderStatus(status) {
     const chip   = document.getElementById('fub-chip');
