@@ -257,6 +257,51 @@ test("human-takeover pause: inbound reply is kept and mirrored, nothing is sent"
   assert.deepEqual(mirror?.Payload?.text_log?.map((e) => e.direction), ["in"]);
 });
 
+// ── 5b. T2: takeover begins DURING the model call ────────────────────────────
+test("takeover re-check: a pause written while the model is thinking stops the send; inbound kept, turn marked done, no model retry", async () => {
+  setup();
+  // The scripted model answers only after the pause row appears — the agent
+  // started texting from FUB between the early pause check and the reply.
+  script.default = ["Great question! When are you hoping to move?"];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("api.anthropic.com")) seed(TABLE, { PK: `TEAM#${TEAM}#PAUSE`, SK: PHONES.A, reason: "human_text" });
+    return origFetch(url, init);
+  };
+  try {
+    const ev = sqsEvent(["A"]);
+    ev.Records[0].body = JSON.stringify({ ...lead("A"), raw_message: "can we do saturday?" });
+    const out = await run(ev);
+    assert.deepEqual(out, { batchItemFailures: [] });
+    assert.equal(calls.length, 1, "one model call, no retry");
+    assert.equal(twilioFake.sent.length, 0, "nothing texted on top of the agent");
+    assert.equal(marker("A")?.stage, "sent", "turn is done, a redelivery will not re-run it");
+    const conv = convRows("A");
+    assert.equal(conv.length, 1); assert.equal(conv[0].role, "user"); assert.equal(conv[0].content, "can we do saturday?");
+    const mirror = fake.invocations.find((i) => i.FunctionName.endsWith("-crm_sync"));
+    assert.deepEqual(mirror?.Payload?.text_log?.map((e) => e.direction), ["in"]);
+    assert.ok(run.lastLogs.some((l) => l.event === "AI_SUPPRESSED_PAUSED_LATE" && l.reason === "human_text"));
+    assert.ok(!rows(TABLE, (r) => r.PK === `TEAM#${TEAM}#APPT`).length, "no appointment is booked for a lead a human took over");
+  } finally { globalThis.fetch = origFetch; }
+});
+test("takeover re-check: no pause → the turn is sent exactly as before (regression guard for the extra read)", async () => {
+  setup();
+  const out = await run(sqsEvent(["A"]));
+  assert.deepEqual(out, { batchItemFailures: [] });
+  assert.equal(twilioFake.sent.length, 1);
+  assert.equal(convRows("A").length, 2, "user + assistant turns");
+  assert.ok(!run.lastLogs.some((l) => l.event === "AI_SUPPRESSED_PAUSED_LATE"));
+});
+test("takeover re-check: a DynamoDB failure on the second pause read fails the item without a text (fail closed, retried)", async () => {
+  setup();
+  let gets = 0;
+  fake.failNext = { command: "GetCommand", when: (i) => i.Key?.PK === `TEAM#${TEAM}#PAUSE` && ++gets === 2 };
+  const out = await run(sqsEvent(["A"]));
+  assert.deepEqual(out, { batchItemFailures: [{ itemIdentifier: "msg-A" }] });
+  assert.equal(twilioFake.sent.length, 0);
+  assert.equal(marker("A"), null, "marker released for the redelivery");
+});
+
 // ── 6. infrastructure failure before the send ────────────────────────────────
 test("DynamoDB failure before the send: marker released, item failed, nothing texted; the next record still runs", async () => {
   setup();

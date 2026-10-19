@@ -157,14 +157,16 @@ export const handler = async (event) => {
     }
 
     try {
-      // 6 — suppression list first: opted-out callers are NEVER texted.
-      const optOut = await ddb.send(new GetCommand({
-        TableName: process.env.TABLE_NAME,
-        Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone },
-      }));
-      const decision = textBackDecision({ phone: fromPhone, optedOut: !!optOut.Item, nowMs });
+      // 6 — suppression list first: opted-out callers are NEVER texted. Then
+      // the takeover pause (T2): an agent texting this lead from Follow Up
+      // Boss owns the thread; the AI text-back would talk over them.
+      const [optOut, paused] = await Promise.all([
+        ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}#OPTOUT`, SK: fromPhone } })),
+        ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}#PAUSE`,  SK: fromPhone } })),
+      ]);
+      const decision = textBackDecision({ phone: fromPhone, optedOut: !!optOut.Item, paused: !!paused.Item, nowMs });
       if (decision.action === "suppress") {
-        log("INFO", "MISSED_CALL_SUPPRESSED_OPTOUT", { teamId });
+        log("INFO", decision.reason === "paused" ? "MISSED_CALL_SUPPRESSED_PAUSED" : "MISSED_CALL_SUPPRESSED_OPTOUT", { teamId });
         return twimlRes(twimlBody); // no consent record, no send — nothing
       }
 

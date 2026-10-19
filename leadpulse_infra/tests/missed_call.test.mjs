@@ -199,6 +199,18 @@ test("decision: quiet-hours call → defer to the outbox at ~08:05 local", () =>
 test("decision: open-window call → send now", () => {
   assert.deepEqual(textBackDecision({ phone: EAST, optedOut: false, nowMs: OPEN_MS }), { action: "send" });
 });
+test("decision (T2): a lead a human took over in FUB → suppress with reason paused, in open and quiet hours; opt-out shape unchanged", () => {
+  assert.deepEqual(textBackDecision({ phone: EAST, paused: true, nowMs: OPEN_MS }), { action: "suppress", reason: "paused" });
+  assert.deepEqual(textBackDecision({ phone: EAST, paused: true, nowMs: QUIET_MS }), { action: "suppress", reason: "paused" });
+  assert.deepEqual(textBackDecision({ phone: EAST, optedOut: true, paused: true, nowMs: OPEN_MS }), { action: "suppress" }, "opt-out still reported first");
+  for (const v of [false, undefined, null, "true", 1]) assert.equal(textBackDecision({ phone: EAST, paused: v, nowMs: OPEN_MS }).action, "send", `paused=${String(v)} is not a pause (literal true only)`);
+});
+test("missed_call/index.mjs reads the PAUSE row with the opt-out row and logs the pause distinctly (source contract)", () => {
+  const src = readFileSync(new URL("../lambda_src/missed_call/index.mjs", import.meta.url), "utf8");
+  assert.ok(src.includes("Key: { PK: `TEAM#${teamId}#PAUSE`,  SK: fromPhone }"));
+  assert.ok(src.includes("paused: !!paused.Item"));
+  assert.ok(src.includes("MISSED_CALL_SUPPRESSED_PAUSED"));
+});
 
 // ── SYS#OUTBOX deferral item: must match the ai / outbox_flush contract ──────
 test("outbox item: PK/SK/fields byte-compatible with outbox_flush", () => {
