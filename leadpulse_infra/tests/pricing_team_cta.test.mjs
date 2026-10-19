@@ -10,8 +10,10 @@ import { PLAN_MAX_AGENTS } from "../lambda_src/stripe_webhook/verify.mjs";
 // One commercial path (2026-10, Karoly): the public site sells exactly ONE
 // thing — the supervised Team pilot for Follow Up Boss teams of 3–10 agents at
 // $497/month, month-to-month. Since 2026-10-12 the pilot is self-serve: the
-// Team CTA is a data-plan="team" Stripe checkout button, paid from day one (no
-// trial), and the old "Request a pilot" mailto is gone. Everything below is a
+// Team CTA is a data-plan="team" Stripe checkout button and the old "Request a
+// pilot" mailto is gone. Since 2026-10-19 every plan carries a 7-day free trial
+// that starts at texting-registration approval (card on file, nothing charged
+// at checkout; tests/billing_trial.test.mjs). Everything below is a
 // static assertion over the
 // shipped files so no single edit can silently re-introduce the old $697 /
 // free-trial / "under 60 seconds" / "24/7" copy or an unbuilt feature claim.
@@ -40,10 +42,11 @@ test("index.html and team.html carry none of the retired claims", () => {
     assert.doesNotMatch(html, /all major crms/i, `${name}: "All major CRMs" claim`);
     assert.doesNotMatch(html, /SMS \+ Email \+ Voice/i, `${name}: email/voice channel claim`);
   }
-  // The Team path never advertises a trial; Solo keeps its own trial copy on solo.html.
-  assert.doesNotMatch(teamPage, /(?<!no )free trial/i, "team.html sells a free trial (only the negation 'no free trial' is allowed)");
+  // Since 2026-10-19 every plan carries the provisional trial; the old 'charged today' Team copy must be gone.
+  assert.doesNotMatch(teamPage, /charged today|no free trial/i, "team.html must not carry the pre-2026-10-19 'charged today' copy");
+  assert.match(teamPage, /7-day free trial from texting approval/i, "team.html states when the trial starts");
   const pricing = live(index.slice(index.indexOf('id="pricing"')));
-  assert.doesNotMatch(pricing.slice(pricing.indexOf('<div class="tier">Team</div>') - 200, pricing.indexOf('<div class="tier">Team</div>') + 1400), /(?<!no )free trial/i, "index Team card sells a free trial");
+  assert.doesNotMatch(pricing.slice(pricing.indexOf('<div class="tier">Team</div>') - 200, pricing.indexOf('<div class="tier">Team</div>') + 1400), /charged today|no free trial/i, "index Team card must not carry the 'charged today' copy");
 });
 
 test("team.html makes no unbuilt feature claims", () => {
@@ -53,14 +56,14 @@ test("team.html makes no unbuilt feature claims", () => {
   assert.match(teamPage, /Performance-based (round-robin )?routing/, "performance-based routing (built) should stay");
 });
 
-test("index pricing card shows the $497 Team plan for FUB teams of 3–10, month-to-month, charged today", () => {
+test("index pricing card shows the $497 Team plan for FUB teams of 3–10, month-to-month, trial from texting approval", () => {
   const pricing = live(index.slice(index.indexOf('id="pricing"')));
   const card = pricing.slice(pricing.indexOf('class="price-card feat'), pricing.indexOf('id="team-cta"'));
   assert.match(card, /<div class="tier">Team<\/div>/, "Team tier missing");
   assert.match(card, /\$497<span>\/mo<\/span>/, "Team price not $497/mo");
   assert.match(card, /Follow Up Boss teams of 3[–-]10 agents/, "Team audience not FUB teams of 3–10");
   assert.match(card, /Month-to-month, cancel any time/, "month-to-month wording missing");
-  assert.match(card, /charged today, no free trial/i, "the Team card must say it is charged today with no trial");
+  assert.match(card, /7-day free trial from texting approval/i, "the Team card must say when the trial starts");
   assert.match(card, /<li>SMS conversations<\/li>/, "SMS conversations bullet missing");
   assert.match(card, /<li>Follow Up Boss<\/li>/, "Follow Up Boss bullet missing");
   assert.doesNotMatch(card, /leads\/mo|Everything in Solo/, "lead cap / inherited-plan wording on Team card");
@@ -68,7 +71,7 @@ test("index pricing card shows the $497 Team plan for FUB teams of 3–10, month
   assert.match(pricing, /\$149<span>\/mo<\/span>/, "Solo price changed");
 });
 
-test("team.html meta, og, hero, price row and facts all say $497 month-to-month Team plan, charged today", () => {
+test("team.html meta, og, hero, price row and facts all say $497 month-to-month Team plan with the trial from approval", () => {
   const meta = teamPage.match(/<meta name="description" content="([^"]*)"/)[1];
   assert.match(meta, /\$497\/month/); assert.match(meta, /month-to-month/i); assert.match(meta, /cancel any time/i); assert.match(meta, /3 to 10 agents/);
   const og = teamPage.match(/<meta property="og:description" content="([^"]*)"/)[1];
@@ -76,7 +79,7 @@ test("team.html meta, og, hero, price row and facts all say $497 month-to-month 
   assert.match(teamPage, /<meta property="og:title" content="AppointmentTurn — Team Plan"/);
   assert.doesNotMatch(teamPage, /pilot|supervised/i, "team.html must carry no pilot / supervised framing");
   assert.match(teamPage, /<span class="eyebrow">Team plan/, "hero eyebrow not Team plan");
-  assert.match(teamPage, /<span class="amt">\$497<\/span><span class="per">\/month<\/span><span class="tag">Charged today · No free trial · Cancel any time<\/span>/, "price row");
+  assert.match(teamPage, /<span class="amt">\$497<\/span><span class="per">\/month<\/span><span class="tag">7-day free trial from texting approval · Card on file · Cancel any time<\/span>/, "price row");
   assert.match(teamPage, /<span class="fact"><b>3[–-]10<\/b> agents<\/span>/, "facts: 3–10 agents");
   assert.match(teamPage, /<span class="fact">SMS conversations<\/span>/);
   assert.match(teamPage, /<span class="fact">Follow Up Boss<\/span>/);

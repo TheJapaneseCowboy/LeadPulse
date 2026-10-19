@@ -248,12 +248,12 @@ export const handler = async (event) => {
       //          events (subscription.updated, invoice.payment_failed, etc.).
       //          WITHOUT this, every downstream Stripe webhook loses the team_id.
       subscription_data: {
-        // Solo/Brokerage: 7-day free trial — MUST match the advertised trial on
-        // their pricing pages (site copy is grep-checked against "7-day"); card
-        // is collected up front, first charge on day 8. Founders forever-coupon
-        // stacks: the 50% discount applies from the first post-trial invoice.
-        // Team pilot: trialDaysFor("team") === 0 → no trial_period_days at all,
-        // Stripe charges the first $497 at checkout and the tenant is live at once.
+        // Every plan: card on file, PROVISIONAL trial (checkout/trial.mjs). The
+        // real 7-day trial starts when the tenant's texting registration is
+        // approved: the dashboard then moves Stripe's trial_end to approval + 7
+        // days (dashboard/billing_trial.mjs). A tenant that never registers is
+        // charged when the provisional period ends. Founders forever-coupon
+        // stacks: the 50% discount applies from the first invoice.
         ...(trialDaysFor(plan) > 0 ? { trial_period_days: trialDaysFor(plan) } : {}),
         metadata: {
           team_id: teamId,

@@ -30,8 +30,6 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";   // P2-1
 import { buildMailPayload, sendMail } from "./mailer.mjs";   // welcome + register-link email via Resend (SES prod access denied)
 import crypto from "crypto";
-import twilio from "twilio";   // D-2: number provisioning
-import { numberPurchaseParams } from "./numbers.mjs";   // KAN-60: voice webhook on purchased numbers (pure, tested)
 import {                       // payment-boundary helpers (KAN-66, pure/tested)
   verifyStripeSignature, subscriptionStatusForEvent, subscriptionStatusUpdateParams,
   stripeEventDedupItem, STRIPE_EVENT_DEDUP_CONDITION,
@@ -111,64 +109,11 @@ async function ga4Secret() {
   return _ga4;
 }
 
-// D-2: Twilio secret (separate 5-min cache from the Stripe one).
-let _twilio = null, _twilioExp = 0;
-async function getTwilioSecret() {
-  if (Date.now() < _twilioExp && _twilio) return _twilio;
-  const r    = await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_TWILIO }));
-  _twilio    = JSON.parse(r.SecretString);
-  _twilioExp = Date.now() + 300_000;
-  return _twilio;
-}
-
-// ── D-2: provision a Twilio number for the tenant + point its inbound SMS
-// webhook at our /v1/webhook/twilio route, then store the number on TEAM METADATA
-// (the twilio-number-index GSI projects it, so inbound replies resolve to the team).
-// NON-FATAL: requires a live, funded Twilio account with creds in SECRET_TWILIO
-// and — for US SMS — an approved A2P 10DLC campaign. A failure logs ERROR and does
-// NOT block tenant provisioning or the 200 ack.
-async function provisionAndStoreTwilioNumber(teamId) {
-  try {
-    const t       = await getTwilioSecret();
-    const client  = twilio(t.apiKeySid, t.apiKeySecret, { accountSid: t.accountSid });
-    const webhook = process.env.TWILIO_INBOUND_WEBHOOK_URL; // https://api[.dev].appointmentturn.com/v1/webhook/twilio
-    // KAN-60: point the number's voice webhook at the missed-call handler
-    // (…/v1/webhook/twilio/voice). Optional — unset env keeps SMS-only config.
-    const voiceWebhook = process.env.TWILIO_VOICE_WEBHOOK_URL ?? null;
-    const [avail] = await client.availablePhoneNumbers("US").local.list({ smsEnabled: true, limit: 1 });
-    if (!avail) {
-      console.log(JSON.stringify({ level: "ERROR", event: "TWILIO_NO_NUMBER_AVAILABLE", teamId, ts: Date.now() }));
-      return;
-    }
-    const purchased = await client.incomingPhoneNumbers.create(
-      numberPurchaseParams(avail.phoneNumber, webhook, voiceWebhook),
-    );
-    // A2P 10DLC: a bare number is UNREGISTERED — US carriers filter its SMS.
-    // Attaching it to the Messaging Service (whose campaign is registered)
-    // inherits the campaign. Secret key: messaging_service_sid (Twilio console
-    // → Messaging → Services). Fail-open with ERROR: a number that sends
-    // filtered is still better than no number, and the log makes it fixable.
-    if (t.messaging_service_sid) {
-      try {
-        await client.messaging.v1.services(t.messaging_service_sid)
-          .phoneNumbers.create({ phoneNumberSid: purchased.sid });
-      } catch (err) {
-        console.error(JSON.stringify({ level: "ERROR", event: "A2P_ATTACH_FAILED", teamId, sid: purchased.sid, error: err.message, ts: Date.now() }));
-      }
-    } else {
-      console.error(JSON.stringify({ level: "ERROR", event: "A2P_ATTACH_SKIPPED_NO_SERVICE_SID", teamId, hint: "add messaging_service_sid to the twilio secret", ts: Date.now() }));
-    }
-    await ddb.send(new UpdateCommand({
-      TableName:                 process.env.TABLE_NAME,
-      Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },
-      UpdateExpression:          "SET twilio_number = :n, twilio_number_sid = :s, updated_at = :t",
-      ExpressionAttributeValues: { ":n": purchased.phoneNumber, ":s": purchased.sid, ":t": Date.now() },
-    }));
-    console.log(JSON.stringify({ level: "INFO", event: "TWILIO_NUMBER_PROVISIONED", teamId, number: `***${purchased.phoneNumber.slice(-4)}`, ts: Date.now() }));
-  } catch (err) {
-    console.error(JSON.stringify({ level: "ERROR", event: "TWILIO_PROVISION_FAILED", teamId, error: err.message, ts: Date.now() }));
-  }
-}
+// Numbers are no longer bought at checkout (2026-10-19). Under the per-tenant
+// sender gate a number is useless until the tenant's own A2P registration is
+// live, so the dashboard's registration chain buys it at the attach_number
+// step (dashboard/index.mjs), in the tenant's own area code. A tenant that
+// never registers never holds a number.
 
 // P2-3: Broker pool ID, read from SECRET_COGNITO (5-min cache). Prefers an
 // explicit broker_pool_id key; otherwise derives it from the issuer URL
@@ -388,10 +333,8 @@ async function provisionNewTenant(session) {
   // would collide (UsernameExists) when the chosen email matches. createBrokerUser
   // is retained as a helper for ops/backfill but is intentionally not called.
 
-  // D-2: provision + store the tenant's Twilio number (non-fatal; needs live Twilio + A2P).
-  // E2E tenants never touch Twilio: the simulator captures their sends.
+  // No Twilio number here: the registration chain buys it at approval (see above).
   if (e2e) console.log(JSON.stringify({ level: "INFO", event: "E2E_TENANT_PROVISIONED", teamId, ts: now }));
-  else await provisionAndStoreTwilioNumber(teamId);
 
   console.log(JSON.stringify({
     level: "INFO", event: "TENANT_PROVISIONED",
@@ -440,9 +383,9 @@ export const handler = async (event) => {
 
       console.log(`[Stripe Webhook] checkout.session.completed: ${session.id}`);
 
-      // ── Payment gate: provision ONLY on a verified initial payment. For the
-      // no-trial Team plan the session must be "paid"; trial plans complete as
-      // "no_payment_required" (card on file). Anything else (unpaid, failed,
+      // ── Payment gate: provision ONLY on a verified checkout. Every plan is a
+      // trial plan since 2026-10-19 and completes as "no_payment_required"
+      // (card on file); "paid" is accepted too. Anything else (unpaid, failed,
       // async payment pending) grants nothing: no tenant row, no number, no
       // welcome mail. Acked with 200 so Stripe does not retry a non-payment;
       // a later paid session is a new event with its own session id.
@@ -501,6 +444,7 @@ export const handler = async (event) => {
     try {
       await ddb.send(new UpdateCommand(subscriptionStatusUpdateParams({
         tableName: process.env.TABLE_NAME, teamId, status: newStatus, eventCreatedS: stripeEvent.created, nowMs: now,
+        trialEndS: stripeEvent.data?.object?.trial_end ?? null, // subscription objects carry it; invoices do not
       })));
     } catch (err) {
       if (err?.name === "ConditionalCheckFailedException") {

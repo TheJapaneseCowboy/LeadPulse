@@ -95,6 +95,9 @@ test("provisioning item: full shape written on checkout completion", () => {
     plan: "team", max_agents: 10,
     ai_persona_name: "Sarah",
     created_at: 1_000, updated_at: 1_000,
+    // trial policy 2026-10-19 (tests/billing_trial.test.mjs covers the values)
+    billing_phase: "provisional", trial_end: 1_000 + 20 * 86_400_000,
+    gsi1pk: "BILLING#PROVISIONAL", gsi1sk: new Date(1_000).toISOString(),
   });
 });
 test("provisioning item: missing team_id → null (handler logs and skips)", () => {

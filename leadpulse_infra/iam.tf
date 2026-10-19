@@ -378,14 +378,16 @@ resource "aws_iam_role_policy" "dashboard" {
       },
       {
         # A2P registration poller (EventBridge → {action:"registration_poll"}):
-        # one Query on lead-status-index finds every in-review tenant. LeadingKeys
-        # pins this role to that single index partition; per-tenant reads and
-        # writes then go through the tenant-scoped role as for any request.
+        # one Query on lead-status-index finds every in-review tenant, a second
+        # one every tenant still inside its provisional trial (billing reminder
+        # pass, dashboard/billing_trial.mjs). LeadingKeys pins this role to those
+        # two index partitions; per-tenant reads and writes then go through the
+        # tenant-scoped role as for any request.
         Sid       = "RegistrationPendingIndex"
         Effect    = "Allow"
         Action    = ["dynamodb:Query"]
         Resource  = "${local.table_arn}/index/lead-status-index"
-        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["REGISTRATION#PENDING"] } }
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["REGISTRATION#PENDING", "BILLING#PROVISIONAL"] } }
       },
       {
         # KAN-69: Archive tab (read) + account purge (delete). Tenant isolation

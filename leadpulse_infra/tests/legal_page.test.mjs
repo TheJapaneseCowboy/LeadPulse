@@ -39,10 +39,22 @@ test("legal page: every listed opt-out keyword is honoured by isOptOut (incl. RE
   }
 });
 
-test("legal page: consent section is dated 2026-10-11 and nothing else on the page moved", () => {
+test("legal page: consent section dated 2026-10-11, terms section dated 2026-10-19 (trial and billing), the other two unchanged", () => {
   assert.ok(consentSection.includes('<div class="updated">Last updated: October 11, 2026</div>'));
   assert.equal(html.includes("June 21, 2026"), false, "old consent-section date gone");
-  assert.equal((html.match(/Last updated: June 9, 2026/g) ?? []).length, 3, "the three other sections keep their date");
+  const terms = html.slice(html.indexOf('id="tos"'), html.indexOf('id="privacy"'));
+  assert.ok(terms.includes('<div class="updated">Last updated: October 19, 2026 (section 3: trial and billing terms)</div>'), "terms section carries the billing-terms date");
+  assert.equal((html.match(/Last updated: June 9, 2026/g) ?? []).length, 2, "privacy and the third section keep their date");
+});
+
+test("legal page: terms section 3 states the trial, the 20-day cap, the reminders and cancellation in the user's words", () => {
+  const terms = text.slice(text.indexOf("1. Agreement to terms"), text.indexOf("Privacy Policy", text.indexOf("1. Agreement to terms")));
+  assert.ok(/card on file/i.test(terms), "card on file at checkout");
+  assert.ok(/7-day free trial/i.test(terms) && /carriers approve your business texting registration/i.test(terms), "7-day trial starts at registration approval");
+  assert.ok(/20 days/.test(terms), "20-day cap when no registration is submitted");
+  assert.ok(/every 30 days|monthly|every month/i.test(terms), "monthly cadence");
+  assert.ok(/7 days before/i.test(terms), "reminder before the first charge");
+  assert.ok(/cancel/i.test(terms), "cancellation");
 });
 
 test("legal page: quiet-hours tooling exists in code at the 8pm cutoff the page relies on", () => {
