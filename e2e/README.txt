@@ -26,7 +26,8 @@ Environment (dev project). Defaults in lib/env.mjs; secrets never in the repo:
 
 What the dev journey asserts, in order:
   1. POST /v1/checkout/session {plan:"team", e2e:true} → Stripe URL; the Stripe
-     page shows TEST MODE, $497.00 and no trial line; pay with the test card.
+     page shows TEST MODE, the 20-day provisional trial and $497.00 due after
+     it; pay with the test card.
   2. Redirect to the dashboard; onboarding screen polls /start until the webhook
      has provisioned; create the login; signed in; status says simulated:true.
   3. Setup checklist: Payment + Account done, one next action, "Not active yet".
