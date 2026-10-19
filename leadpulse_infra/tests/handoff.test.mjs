@@ -15,6 +15,8 @@ import {
   POINTER_CAS_CONDITION, POINTER_CAS_MAX_ATTEMPTS, pointerCasParams,
 } from "../lambda_src/routing/handoff.mjs";
 import { parseQualification as crmParseQualification } from "../lambda_src/crm_sync/writeback.mjs";
+import { hotFlag, sanitizeQualification, hotDecision, qualificationUpdateParams, QUALIFICATION_FIELDS, QUALIFICATION_VALUE_MAX } from "../lambda_src/routing/handoff.mjs";
+import { applyUpdate, evalCondition } from "./_helpers/fake_aws_sdk.mjs";
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 const agent = (sub, over = {}) => ({
@@ -356,4 +358,69 @@ test("pointerCasParams: advances only if the pointer is still the one we read", 
 test("pointerCasParams: missing pointer is treated as 0 (matches selectHandoff's default)", () => {
   const p = pointerCasParams({ tableName: "tbl", teamId: "t1", expectedPointer: undefined, newPointer: 1 });
   assert.equal(p.ExpressionAttributeValues[":expected"], 0);
+});
+
+// ── T3: qualification on the LEAD row + hot gate ─────────────────────────────
+const marker = (o) => `Sure!\nQUALIFICATION_COMPLETE: ${JSON.stringify(o)}`;
+test("hotFlag: booleans and boolean-ish strings; unknown / junk → null", () => {
+  assert.equal(hotFlag(true), true); assert.equal(hotFlag(false), false);
+  assert.equal(hotFlag("true"), true); assert.equal(hotFlag(" Yes "), true);
+  assert.equal(hotFlag("false"), false); assert.equal(hotFlag("no"), false);
+  for (const v of ["unknown", "", null, undefined, 1, {}, "maybe"]) assert.equal(hotFlag(v), null, String(v));
+});
+test("sanitizeQualification: known keys only, strings trimmed/collapsed/capped, booleans kept, junk dropped, non-object → null", () => {
+  const q = sanitizeQualification({ timeline: "  30\n days ", pre_approved: true, is_hot: "true", next_step: "", motivation: null, price_range: 400000, evil: "x", living_situation: { a: 1 } });
+  assert.deepEqual(q, { timeline: "30 days", price_range: 400000, pre_approved: true, is_hot: "true" });
+  assert.equal(sanitizeQualification({ timeline: "x".repeat(QUALIFICATION_VALUE_MAX + 50) }).timeline.length, QUALIFICATION_VALUE_MAX);
+  assert.deepEqual(sanitizeQualification({}), {});
+  for (const v of [null, undefined, "str", 7, ["a"]]) assert.equal(sanitizeQualification(v), null, String(v));
+  assert.deepEqual([...QUALIFICATION_FIELDS], ["timeline", "price_range", "pre_approved", "living_situation", "motivation", "is_hot", "next_step"]);
+});
+test("hotDecision: is_hot true → page; explicit next step → page even with is_hot false; explicit false + no step → hold", () => {
+  assert.equal(hotDecision(marker({ is_hot: true, next_step: "unknown" })).reason, "is_hot_true");
+  assert.equal(hotDecision(marker({ is_hot: "yes" })).hot, true);
+  const req = hotDecision(marker({ is_hot: false, next_step: "wants a showing" }));
+  assert.equal(req.hot, true); assert.equal(req.reason, "explicit_request");
+  const cold = hotDecision(marker({ timeline: "12 months", is_hot: false, next_step: "unknown" }));
+  assert.equal(cold.hot, false); assert.equal(cold.reason, "not_hot"); assert.equal(cold.qualification.timeline, "12 months");
+  assert.equal(hotDecision(marker({ is_hot: "false", next_step: "   " })).hot, false, "blank next step is no request");
+  assert.equal(hotDecision(marker({ is_hot: "no", next_step: "." })).hot, false, "a lone period normalizes to nothing");
+});
+test("hotDecision fails toward the agent: missing/unknown is_hot, unparseable JSON, no marker, non-string input all page", () => {
+  assert.deepEqual(hotDecision(marker({ timeline: "60 days" })).reason, "is_hot_missing");
+  assert.equal(hotDecision(marker({ is_hot: "unknown", next_step: "unknown" })).reason, "is_hot_missing");
+  for (const t of ["QUALIFICATION_COMPLETE: {nope", "no marker here", "", null, undefined, 42, { is_hot: false }]) {
+    const d = hotDecision(t);
+    assert.equal(d.hot, true, String(t)); assert.equal(d.reason, "unparseable"); assert.equal(d.qualification, null);
+  }
+  assert.equal(hotDecision("QUALIFICATION_COMPLETE: [1,2]").reason, "unparseable", "an array payload is not a qualification");
+});
+test("qualificationUpdateParams: never mints a row, stores the sanitized map + normalized is_hot + ISO timestamp, bumps the count", () => {
+  const nowMs = Date.UTC(2026, 9, 19, 12, 0, 0);
+  const p = qualificationUpdateParams({ tableName: "t", teamId: "TEAM-a", leadId: "LEAD#+15125550199", qualification: { timeline: " 30 days ", is_hot: "yes", evil: 1 }, nowMs });
+  assert.deepEqual(p.Key, { PK: "TEAM#TEAM-a#LEAD", SK: "LEAD#+15125550199" });
+  assert.equal(p.ConditionExpression, "attribute_exists(PK)");
+  assert.equal(evalCondition(p.ConditionExpression, undefined, undefined, p.ExpressionAttributeValues), false, "missing row → refused");
+  const existing = { PK: p.Key.PK, SK: p.Key.SK, routing_status: "PENDING", qualification_count: 1 };
+  assert.equal(evalCondition(p.ConditionExpression, existing, undefined, p.ExpressionAttributeValues), true);
+  const after = applyUpdate(p.UpdateExpression, existing, undefined, p.ExpressionAttributeValues);
+  assert.deepEqual(after.qualification, { timeline: "30 days", is_hot: "yes" });
+  assert.equal(after.is_hot, true); assert.equal(after.qualified_at, "2026-10-19T12:00:00.000Z"); assert.equal(after.updated_at, after.qualified_at);
+  assert.equal(after.qualification_count, 2); assert.equal(after.routing_status, "PENDING", "the state machine is untouched");
+  assert.equal(applyUpdate(p.UpdateExpression, { ...existing, qualification_count: undefined }, undefined, p.ExpressionAttributeValues).qualification_count, 1);
+  const noFlag = qualificationUpdateParams({ tableName: "t", teamId: "TEAM-a", leadId: "LEAD#+1", qualification: { timeline: "x" } });
+  assert.equal(noFlag.ExpressionAttributeValues[":h"], null, "legacy payload stores is_hot null, not false");
+});
+test("qualificationUpdateParams refuses incomplete input and an empty / non-object qualification", () => {
+  assert.throws(() => qualificationUpdateParams({ teamId: "T", leadId: "L", qualification: { is_hot: true } }), /required/);
+  assert.throws(() => qualificationUpdateParams({ tableName: "t", teamId: "T", leadId: "L", qualification: null }), /qualification required/);
+  assert.throws(() => qualificationUpdateParams({ tableName: "t", teamId: "T", leadId: "L", qualification: "QUALIFICATION_COMPLETE: {}" }), /qualification required/);
+});
+test("routing/index.mjs persists before the dispatch guard and holds non-hot leads (source contract)", () => {
+  const src = readFileSync(new URL("../lambda_src/routing/index.mjs", import.meta.url), "utf8");
+  const persist = src.indexOf("qualificationUpdateParams({ tableName: process.env.TABLE_NAME, teamId, leadId, qualification: decision.qualification })");
+  const hold    = src.indexOf('return { ok: true, skipped: "not_hot" };');
+  const guard   = src.indexOf("dispatchGuardParams({ tableName: process.env.TABLE_NAME, teamId, leadId })");
+  assert.ok(persist > 0 && hold > persist && guard > hold, "order: persist → hold → dispatch guard");
+  assert.match(src, /ROUTING_QUAL_PERSIST_FAIL/); assert.match(src, /ROUTING_QUAL_LEAD_MISSING/); assert.match(src, /ROUTING_SKIP_NOT_HOT/);
 });

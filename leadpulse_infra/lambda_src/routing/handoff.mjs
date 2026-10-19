@@ -250,3 +250,75 @@ export function pointerCasParams({ tableName, teamId, expectedPointer, newPointe
     ExpressionAttributeValues: { ":p": newPointer, ":t": nowMs, ":expected": expectedPointer ?? 0 },
   };
 }
+
+// ── Qualification on the LEAD row + hot gate (T3, 2026-10-19) ───────────────
+// The ai Lambda invokes routing on EVERY turn whose output carries
+// QUALIFICATION_COMPLETE, and until now every one of them paged an agent — the
+// "clearly not ready" branch included — while the extracted qualification
+// reached only the FUB note. Now routing (the one Lambda already writing the
+// LEAD row) stores the payload on the lead and pages only when the lead is
+// hot. The gate is deliberately conservative: paging stops ONLY when the
+// model explicitly says is_hot=false and names no next step. A missing or
+// unknown is_hot, an unparseable payload or a routing invoke without aiText
+// all page as before — losing a hot lead costs more than one spurious page.
+export const QUALIFICATION_FIELDS = Object.freeze(["timeline", "price_range", "pre_approved", "living_situation", "motivation", "is_hot", "next_step"]);
+export const QUALIFICATION_VALUE_MAX = 300;
+
+/** true / false for a boolean-ish payload value ("true", "yes", "false", "no" included), null for anything else (incl. "unknown"). */
+export function hotFlag(v) {
+  if (v === true || v === false) return v;
+  const s = String(v ?? "").trim().toLowerCase();
+  if (s === "true" || s === "yes") return true;
+  if (s === "false" || s === "no") return false;
+  return null;
+}
+
+/** Only the known fields, strings trimmed and capped, booleans and finite numbers kept; null for a non-object. */
+export function sanitizeQualification(q) {
+  if (!q || typeof q !== "object" || Array.isArray(q)) return null;
+  const out = {};
+  for (const k of QUALIFICATION_FIELDS) {
+    const v = q[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === "boolean") out[k] = v;
+    else if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === "string") { const s = v.replace(/\s+/g, " ").trim(); if (s) out[k] = s.length > QUALIFICATION_VALUE_MAX ? s.slice(0, QUALIFICATION_VALUE_MAX) : s; }
+  }
+  return out;
+}
+
+/**
+ * Page-or-hold decision from the raw AI turn. Pure.
+ *   { hot: true,  reason: "is_hot_true" | "explicit_request" | "is_hot_missing" | "unparseable", qualification }
+ *   { hot: false, reason: "not_hot", qualification }
+ * `qualification` is the sanitized payload, or null when none could be parsed.
+ */
+export function hotDecision(aiText) {
+  const q = typeof aiText === "string" ? parseQualification(aiText) : null;
+  const qualification = sanitizeQualification(q);
+  if (!qualification) return { hot: true, reason: "unparseable", qualification: null };
+  const flag = hotFlag(q.is_hot);
+  if (flag === true) return { hot: true, reason: "is_hot_true", qualification };
+  if (normalizeNextStep(q.next_step)) return { hot: true, reason: "explicit_request", qualification };
+  if (flag === false) return { hot: false, reason: "not_hot", qualification };
+  return { hot: true, reason: "is_hot_missing", qualification };
+}
+
+/**
+ * UpdateItem params storing the qualification on the LEAD row. Never creates a
+ * row (attribute_exists(PK)). is_hot is the normalized flag (true/false/null)
+ * so the dashboard and any later reader need no string parsing; a repeated
+ * QUALIFICATION_COMPLETE overwrites the map and bumps qualification_count.
+ */
+export function qualificationUpdateParams({ tableName, teamId, leadId, qualification, nowMs = Date.now() }) {
+  if (!tableName || !teamId || !leadId) throw new Error("tableName, teamId, leadId required");
+  const q = sanitizeQualification(qualification);
+  if (!q) throw new Error("qualification required");
+  return {
+    TableName:                 tableName,
+    Key:                       { PK: `TEAM#${teamId}#LEAD`, SK: leadId },
+    UpdateExpression:          "SET qualification = :q, is_hot = :h, qualified_at = :t, updated_at = :t ADD qualification_count :one",
+    ConditionExpression:       "attribute_exists(PK)",
+    ExpressionAttributeValues: { ":q": q, ":h": hotFlag(q.is_hot), ":t": new Date(nowMs).toISOString(), ":one": 1 },
+  };
+}
