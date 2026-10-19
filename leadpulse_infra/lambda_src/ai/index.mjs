@@ -457,6 +457,35 @@ export const handler = async (event, context) => {
         log:       (entry) => console.log(JSON.stringify({ ...entry, teamId, ts: Date.now() })),
       });
 
+      // T2 (takeover re-check): the pause above was read before the model
+      // call, which can take up to ~90 s with retries, after up to 10 s of SQS
+      // batching. An agent who starts texting the lead from Follow Up Boss in
+      // that window must not get an AI text on top of their own, so the pause
+      // row is read again here, before the booking transaction and the send
+      // (the only lead-facing side effects of a turn). Same handling as the
+      // early pause: keep the inbound turn, mirror it, send nothing.
+      const pausedLate = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#PAUSE`, SK: lead.phone },
+      }));
+      if (pausedLate.Item) {
+        const nowL = Date.now();
+        if (lead.raw_message) {
+          await ddb.send(new PutCommand({
+            TableName: process.env.TABLE_NAME,
+            Item: {
+              PK: `TEAM#${teamId}#CONV`, SK: `${lead.phone}#${nowL}`,
+              role: "user", content: lead.raw_message, channel: "sms",
+              expires_at: Math.floor(nowL / 1000) + 15_552_000,
+            },
+          }));
+          await invokeCrmTextLog(teamId, lead, lead.lead_id ?? `LEAD#${lead.phone}`, [{ direction: "in", body: lead.raw_message, at: nowL }]);
+        }
+        console.log(JSON.stringify({ level: "INFO", event: "AI_SUPPRESSED_PAUSED_LATE", teamId, reason: pausedLate.Item.reason ?? null, ts: nowL }));
+        await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId }))).catch(() => {});
+        continue;
+      }
+
       // KAN-33: detect the slot-confirmation marker, then drop its line so the
       // internal contract can never reach the lead. Marker-free text passes
       // through stripSlotConfirmation byte-for-byte, so the existing output-

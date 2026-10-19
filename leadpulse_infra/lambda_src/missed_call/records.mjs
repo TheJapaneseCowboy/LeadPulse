@@ -24,11 +24,15 @@ export const MISSED_CALL_SOURCE = "missed_call";
 export const CONSENT_BASIS_INBOUND_CALL = "inbound_call";
 
 /**
- * → { action: "suppress" } | { action: "defer", dueISO } | { action: "send" }
+ * → { action: "suppress" } | { action: "suppress", reason: "paused" }
+ *   | { action: "defer", dueISO } | { action: "send" }
  * Suppression wins over everything; quiet hours defer; otherwise send now.
+ * `paused` (T2): a human agent has taken this lead over in Follow Up Boss
+ * (TEAM#<id>#PAUSE row) — the agent owns the thread, no automated text-back.
  */
-export function textBackDecision({ phone, optedOut = false, nowMs = Date.now() } = {}) {
+export function textBackDecision({ phone, optedOut = false, paused = false, nowMs = Date.now() } = {}) {
   if (optedOut) return { action: "suppress" };
+  if (paused === true) return { action: "suppress", reason: "paused" };
   if (isQuietHours(phone, nowMs)) return { action: "defer", dueISO: nextFlushAtISO(phone, nowMs) };
   return { action: "send" };
 }

@@ -88,6 +88,20 @@ export const handler = async () => {
     putSim:   (Item) => ddb.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })),
     log: (o) => console.log(JSON.stringify(o)),
   });
+  // T2 (takeover pause): a drip must not land while an agent is texting the
+  // lead from Follow Up Boss (fub_lead_worker writes TEAM#<id>#PAUSE / <phone>;
+  // the ai Lambda honours it, this sweep did not). The role has Query but no
+  // GetItem on the table, so the pause row is read with a key-equality Query.
+  async function isPaused(teamId, phone) {
+    if (!teamId || !phone) return false;
+    const r = await ddb.send(new QueryCommand({
+      TableName:                 process.env.TABLE_NAME,
+      KeyConditionExpression:    "PK = :pk AND SK = :sk",
+      ExpressionAttributeValues: { ":pk": `TEAM#${teamId}#PAUSE`, ":sk": phone },
+      Limit: 1,
+    }));
+    return (r.Items?.length ?? 0) > 0;
+  }
   // Drip items carry only the from-number; resolve the owning tenant once per
   // number so a simulated tenant's drips are captured, never sent.
   const teamByNumber = new Map();
@@ -129,6 +143,13 @@ export const handler = async () => {
     try {
       if (item.channel === "sms" && item.twilio_number && item.phone) {
         const team = await teamFor(item.twilio_number);
+        const teamIdForItem = team?.team_id ?? item.team_id;
+        if (await isPaused(teamIdForItem, item.phone)) {
+          // Left DUE: the next sweep re-checks; the broker lifts the pause from the dashboard.
+          console.log(JSON.stringify({ level: "INFO", event: "NURTURE_SKIP_PAUSED", teamId: teamIdForItem, pk: item.PK, ts: Date.now() }));
+          skipped++;
+          continue;
+        }
         await sendSms({
           team, teamId: team?.team_id ?? item.team_id,
           body: item.message_template,
