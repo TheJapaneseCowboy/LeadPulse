@@ -13,10 +13,14 @@ async function fill(page, candidates, value, label) {
 }
 
 export async function assertTeamPriceOnCheckout(page) {
-  // Stripe TEST mode shows a "TEST MODE" ribbon; the Team line is $497.00 with no trial wording.
+  // Stripe TEST mode shows a "TEST MODE" ribbon. Since the card-on-file billing
+  // flow (checkout/trial.mjs PROVISIONAL_TRIAL_DAYS = 20) every plan opens with
+  // a provisional trial, so the hosted page shows the trial wording and $497.00
+  // as the amount due after it. Same expectation as tests/dev/pricing.spec.mjs;
+  // a checkout with no trial line means the trial was lost at session creation.
   await expect(page.getByText(/test mode/i).first()).toBeVisible({ timeout: 45_000 });
   await expect(page.getByText("$497.00").first()).toBeVisible();
-  await expect(page.getByText(/free trial|days free|trial/i)).toHaveCount(0);
+  await expect(page.getByText(/20 days free|free for 20 days|trial/i).first()).toBeVisible();
 }
 
 export async function payWithTestCard(page) {
