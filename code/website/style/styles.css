@@ -157,7 +157,7 @@ footer{padding:48px 0 38px;border-top:1px solid var(--line)}
 .video-meta .tag{font-size:12.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--teal)}
 .video-meta h3{font-size:20px;margin:8px 0 6px}
 .video-meta p{font-size:15px;color:var(--ink-soft)}
-.price-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:50px;align-items:stretch}
+.price-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:50px;align-items:stretch}
 .price-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:30px 26px;display:flex;flex-direction:column;box-shadow:var(--shadow);transition:transform .2s}
 .price-card:hover{transform:translateY(-5px)}
 .price-card.feat{border:1.5px solid var(--orange);box-shadow:0 24px 60px -28px rgba(255,90,44,.6);position:relative}
