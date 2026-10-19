@@ -15,6 +15,10 @@ export function buildBillingSummary(meta = {}) {
     founder:             meta.founder === true,
     founder_number:      meta.founder_number ?? null,
     created_at:          meta.created_at ?? null,
+    // Trial policy (2026-10-19): "provisional" until registration approval,
+    // "trial" for the 7 days after it, "paid" once the first charge has run.
+    billing_phase:       typeof meta.billing_phase === "string" && meta.billing_phase !== "" ? meta.billing_phase : null,
+    trial_end:           Number.isFinite(Number(meta.trial_end)) && meta.trial_end !== null && meta.trial_end !== undefined ? Number(meta.trial_end) : null,
     // Stripe Billing Portal (POST /v1/billing) works only with a customer id.
     portal_available:    Boolean(meta.stripe_customer_id),
   };

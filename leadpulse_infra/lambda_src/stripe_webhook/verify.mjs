@@ -121,29 +121,38 @@ export const STRIPE_EVENT_DEDUP_CONDITION = "attribute_not_exists(PK)";
 export const SUBSCRIPTION_STATUS_CONDITION =
   "attribute_exists(PK) AND (attribute_not_exists(stripe_event_created) OR stripe_event_created <= :c)";
 
-export function subscriptionStatusUpdateParams({ tableName, teamId, status, eventCreatedS, nowMs = Date.now() }) {
+export function subscriptionStatusUpdateParams({ tableName, teamId, status, eventCreatedS, nowMs = Date.now(), trialEndS = null }) {
   if (!tableName || !teamId || !status) throw new Error("tableName, teamId, status required");
+  // Stripe's trial_end (epoch seconds) is authoritative for the reminder pass;
+  // a lifecycle event without one (or a non-numeric one) leaves the stored value alone.
+  const te = Number(trialEndS);
+  const withTrial = trialEndS !== null && trialEndS !== undefined && Number.isFinite(te) && te > 0;
   return {
     TableName:                 tableName,
     Key:                       { PK: `TEAM#${teamId}`, SK: "METADATA" },
-    UpdateExpression:          "SET subscription_status = :s, updated_at = :t, stripe_event_created = :c",
+    UpdateExpression:          "SET subscription_status = :s, updated_at = :t, stripe_event_created = :c" + (withTrial ? ", trial_end = :te" : ""),
     ConditionExpression:       SUBSCRIPTION_STATUS_CONDITION,
-    ExpressionAttributeValues: { ":s": status, ":t": nowMs, ":c": Number(eventCreatedS ?? 0) },
+    ExpressionAttributeValues: { ":s": status, ":t": nowMs, ":c": Number(eventCreatedS ?? 0), ...(withTrial ? { ":te": te * 1000 } : {}) },
   };
 }
 
 /**
- * Plans sold with NO trial (charged at checkout). Mirrors checkout/trial.mjs
- * NO_TRIAL_PLANS (per-Lambda zips; tests/pilot_self_serve.test.mjs drift-guards
- * the two lists). For these plans a Checkout Session completes with
- * payment_status "paid" — anything else means the first charge did not clear.
+ * Trial policy mirror of checkout/trial.mjs (per-Lambda zips;
+ * tests/billing_trial.test.mjs drift-guards the values). Since 2026-10-19 every
+ * plan is sold with a card on file and a PROVISIONAL trial; no plan is charged
+ * at checkout, so NO_TRIAL_PLANS is empty and a Checkout Session completes as
+ * "no_payment_required" for every plan.
  */
-export const NO_TRIAL_PLANS = Object.freeze(["team"]);
+export const NO_TRIAL_PLANS = Object.freeze([]);
+export const PROVISIONAL_TRIAL_DAYS = 20;
+const DAY_MS = 86_400_000;
+/** gsi1pk marker on TEAM METADATA while the tenant is inside the provisional period (dashboard reminder pass). */
+export const BILLING_PROVISIONAL_GSI_PK = "BILLING#PROVISIONAL";
 
 /**
  * Was the initial payment verified for this completed Checkout Session?
  *   paid                → yes, for every plan
- *   no_payment_required → only for trial plans (card collected, charge on day 8)
+ *   no_payment_required → yes for trial plans (card collected, charge at trial end)
  *   unpaid / anything   → no: do NOT provision, nothing is granted
  * Server-side, from Stripe's signed event: a browser redirect or session id
  * alone never unlocks access (onboarding/index.mjs re-checks the same field by
@@ -190,6 +199,13 @@ export function buildTenantMetadataItem(session, nowMs = Date.now(), { allowE2E 
     ai_persona_name:        "Sarah",
     created_at:             nowMs,
     updated_at:             nowMs,
+    // Trial policy (2026-10-19): provisional period until registration approval.
+    // trial_end is what Stripe computed from trial_period_days (same clock, set
+    // here so the reminder pass needs no Stripe read); lifecycle events re-sync it.
+    billing_phase:          "provisional",
+    trial_end:              nowMs + PROVISIONAL_TRIAL_DAYS * DAY_MS,
+    gsi1pk:                 BILLING_PROVISIONAL_GSI_PK,
+    gsi1sk:                 new Date(nowMs).toISOString(),
     ...(e2e ? { simulated: true, e2e: true } : {}),
   };
 }

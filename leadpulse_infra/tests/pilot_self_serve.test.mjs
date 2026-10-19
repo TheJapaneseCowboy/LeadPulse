@@ -4,9 +4,10 @@
  * registration — all without an operator. Static contracts over the shipped
  * files plus the pure helpers, in the same style as pricing_team_cta.test.mjs.
  *
- *   1. Checkout: the Team pilot has NO trial (charged at checkout); Solo and
- *      Brokerage keep TRIAL_DAYS, and the lambda only sends trial_period_days
- *      when the plan has one.
+ *   1. Checkout: since 2026-10-19 every plan (Team included) is sold with a
+ *      card on file and a provisional trial; the real 7-day trial starts at
+ *      registration approval (tests/billing_trial.test.mjs). Nothing is
+ *      charged at checkout.
  *   2. Site: the Team CTA is a data-plan="team" checkout button on index.html
  *      and team.html (no more mailto), behind the Terms/Privacy consent.
  *   3. Dashboard: GET/PUT /v1/config/fub-intake exist in API Gateway, are
@@ -17,7 +18,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { TRIAL_DAYS, NO_TRIAL_PLANS, trialDaysFor } from "../lambda_src/checkout/trial.mjs";
+import { PROVISIONAL_TRIAL_DAYS, NO_TRIAL_PLANS, trialDaysFor } from "../lambda_src/checkout/trial.mjs";
 import { isAuthorized } from "../lambda_src/authorizer/auth.mjs";
 import { intakeAuditEntry } from "../lambda_src/dashboard/intake_rules.mjs";
 
@@ -32,26 +33,23 @@ const dashFn    = read("../lambda_src/dashboard/index.mjs");
 const tf        = read("../apigateway.tf");
 
 // ── 1. trial policy ───────────────────────────────────────────────────────────
-test("Team pilot is paid from day one; Solo and Brokerage keep the trial", () => {
-  assert.deepEqual([...NO_TRIAL_PLANS], ["team"]);
-  assert.equal(trialDaysFor("team"), 0);
-  assert.equal(trialDaysFor("TEAM"), 0, "plan names are case-insensitive, like checkout lowercases them");
-  assert.equal(trialDaysFor("solo"), TRIAL_DAYS);
-  assert.equal(trialDaysFor("brokerage"), TRIAL_DAYS);
-  assert.equal(trialDaysFor(undefined), TRIAL_DAYS, "unknown/missing plan falls back to the default (checkout 400s before this matters)");
+test("every plan, Team included, is sold with the provisional trial; nothing is charged at checkout", () => {
+  assert.deepEqual([...NO_TRIAL_PLANS], []);
+  for (const plan of ["team", "TEAM", "solo", "brokerage", undefined]) assert.equal(trialDaysFor(plan), PROVISIONAL_TRIAL_DAYS, String(plan));
 });
-test("checkout lambda sends trial_period_days only when the plan has a trial", () => {
+test("checkout lambda sends the provisional trial_period_days through the per-plan helper", () => {
   assert.match(checkoutFn, /import \{ trialDaysFor \} from "\.\/trial\.mjs"/, "checkout must use the per-plan helper");
-  assert.doesNotMatch(checkoutFn, /trial_period_days:\s*TRIAL_DAYS/, "the flat 7-day trial for every plan is back");
-  assert.match(checkoutFn, /\.\.\.\(trialDaysFor\(plan\) > 0 \? \{ trial_period_days: trialDaysFor\(plan\) \} : \{\}\)/, "trial_period_days must be omitted (not 0) for the Team pilot — Stripe rejects 0");
+  assert.doesNotMatch(checkoutFn, /trial_period_days:\s*TRIAL_DAYS/, "the flat constant must not be wired directly");
+  assert.match(checkoutFn, /\.\.\.\(trialDaysFor\(plan\) > 0 \? \{ trial_period_days: trialDaysFor\(plan\) \} : \{\}\)/, "trial_period_days must be omitted (not 0) for a plan without a trial — Stripe rejects 0");
 });
 
 // ── 2. site CTAs ──────────────────────────────────────────────────────────────
-test("index.html Team card is a Stripe checkout button for plan=team (no mailto, $497, no trial copy)", () => {
+test("index.html Team card is a Stripe checkout button for plan=team (no mailto, $497, trial from texting approval)", () => {
   const card = live(index).slice(live(index).indexOf('<div class="tier">Team</div>') - 200, live(index).indexOf('<div class="tier">Team</div>') + 1400);
   assert.match(card, /<button class="btn btn-primary" id="team-cta" data-plan="team">[^<]*\$497[^<]*<\/button>/, "#team-cta must be a data-plan=team button showing $497");
   assert.doesNotMatch(card, /mailto:/, "the pilot mailto must be gone from the Team card");
-  assert.doesNotMatch(card, /(?<!no )free trial/i, "the Team card may only mention a free trial to deny it");
+  assert.match(card, /7-day free trial from texting approval/i, "the Team card states when the trial starts");
+  assert.doesNotMatch(card, /charged today|no free trial/i, "the pre-2026-10-19 'charged today' copy must be gone");
   assert.match(card, /href="\/subpages\/team\.html"/, "Team plan details link should stay");
 });
 test("team.html hero has the plan=team button behind the Terms/Privacy consent; nav and final CTA jump to it", () => {
@@ -64,10 +62,12 @@ test("team.html hero has the plan=team button behind the Terms/Privacy consent; 
   assert.match(page, /<input type="checkbox" id="trial-consent" \/>/, "checkout.js requires #trial-consent when present");
   assert.match(page, /id="trial-msg"/);
   assert.match(page, /legal\.html#terms/); assert.match(page, /legal\.html#privacy/);
-  assert.match(page, /\$497\/month, charged today\. No free trial\./, "consent copy must say the card is charged today with no trial");
-  assert.match(page, /lead texting starts automatically after setup and business-texting approval/i, "consent copy must explain that payment unlocks setup, not texting");
+  assert.match(page, /\$497\/month with a 7-day free trial that starts when your business texting registration is approved; if no registration is submitted within 20 days, \$497 is charged on day 20\./, "consent copy must state the trial start and the 20-day cap");
+  assert.match(page, /lead texting starts automatically after setup and business-texting approval/i, "consent copy must explain that the card unlocks setup, not texting");
   assert.ok((page.match(/href="#start"[^>]*>Start Team plan<\/a>/g) || []).length >= 2, "nav + final CTA link to #start");
-  assert.doesNotMatch(page, /(?<!no )free trial/i, "no trial sold on the Team path");
+  assert.doesNotMatch(page, /charged today|no free trial/i, "the pre-2026-10-19 'charged today' copy must be gone");
+  assert.match(page, /<section class="block" id="billing">/, "the How billing works section is on the page");
+  assert.doesNotMatch(page, /id="waitlistForm"/, "the waitlist form (contradicts buy-now) lives on index.html only");
   assert.match(page, /no sales call|no onboarding call/i, "the page must say setup is online, no call required");
   assert.match(page, /<script src="\/script\/checkout\.js"><\/script>/, "team.html must load checkout.js for the button to work");
 });
@@ -75,7 +75,7 @@ test("checkout.js wires every [data-plan] button, posts only the plan name, and 
   assert.match(checkoutJs, /querySelectorAll\("\[data-plan\]"\)\.forEach\(function \(b\) \{\s*b\.addEventListener\("click"/);
   assert.match(checkoutJs, /payload = \{ plan: plan \}/);
   assert.match(checkoutJs, /querySelectorAll\("\[data-plan\]"\)\.forEach\(function \(b\) \{\s*b\.disabled = true;/, "paused state must disable the Team button too");
-  assert.doesNotMatch(checkoutJs, /start your trial/i, "consent prompt must be plan-neutral (Team has no trial)");
+  assert.doesNotMatch(checkoutJs, /start your trial/i, "consent prompt must be plan-neutral");
 });
 
 // ── 3. dashboard intake allowlist ─────────────────────────────────────────────

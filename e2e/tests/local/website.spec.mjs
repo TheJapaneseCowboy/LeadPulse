@@ -15,14 +15,15 @@ test.beforeEach(async ({ page }) => {
   await page.route((url) => !url.href.startsWith(server.url), (route) => route.abort());
 });
 
-test("Team page sells the $497 plan, charged today, no trial, no pilot framing", async ({ page }) => {
+test("Team page sells the $497 plan with the trial from texting approval, no pilot framing", async ({ page }) => {
   await page.goto(`${server.url}/subpages/team.html`);
   await expect(page.locator("h1")).toContainText(/every lead answered/i);
   await page.$$eval("details", (ds) => ds.forEach((d) => { d.open = true; })); // FAQ answers are collapsed by default
   const body = await page.locator("body").innerText();
   expect(body).toMatch(/\$497/);
-  expect(body).toMatch(/charged today/i);
-  expect(body).toMatch(/no free trial/i);
+  expect(body).toMatch(/7-day free trial from texting approval/i);
+  expect(body).toMatch(/charged \$497 on day 20/i);
+  expect(body).not.toMatch(/charged today|no free trial/i);
   expect(body).not.toMatch(/supervised|pilot|request a pilot/i);
   expect(body).toMatch(/1\. Pay/i);
   expect(body).toMatch(/3\. Register/i);

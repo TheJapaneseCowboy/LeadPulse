@@ -44,6 +44,7 @@ import { verifyClaimToken, claimDecision, claimParams, isAlreadyClaimed, claimRe
 import twilio from "twilio"; // A2P 10DLC registration: Trust Hub + number purchase (dashboard/registration.mjs, trusthub.mjs)
 import { REGISTRATION_SK, PENDING_GSI_PK, STATUS as REG_STATUS, STAGE as REG_STAGE, validateRegistrationForm, draftItem, submittedItem, applyTransition, nextStep, publicRegistration, prefillFromTeam, pickPolicySids, missingSecretKeys, classifyTwilioError } from "./registration.mjs"; // pure, tested
 import { RegistrationError, fileSecondaryProfile, submitProfile, fileA2PBrand, fileCampaign, attachNumber, purchaseNumber, fetchRemote } from "./trusthub.mjs"; // Twilio side effects, injected client, tested with a fake
+import { trialEndOnSubmit, trialEndOnLive, provisionalExpired, stripeTrialEndForm, billingUpdateParams, remindersDue, reminderStampParams, billingMail, trialStartedSentence, BILLING_PROVISIONAL_GSI_PK, PHASES as BILLING_PHASES } from "./billing_trial.mjs"; // trial billing policy (pure, tested): provisional → trial at approval → paid
 
 const sts     = new STSClient({});
 const sm      = new SecretsManagerClient({});   // FIX 2
@@ -254,6 +255,61 @@ async function resendKey() {
   } catch { _resendKey = null; }
   return _resendKey;
 }
+
+// ── Trial billing (billing_trial.mjs decides; this does the Stripe + DynamoDB
+// I/O). Never throws: a billing side effect must not undo a registration write
+// that already happened. Stripe is written first because the charge date lives
+// there; METADATA mirrors it for the reminder pass and the dashboard.
+const BILLING_MAIL_FROM = "AppointmentTurn <support@appointmentturn.com>";
+let _stripeKey = null, _stripeKeyExp = 0;
+async function stripeSecretKey() {
+  if (_stripeKey && Date.now() < _stripeKeyExp) return _stripeKey;
+  _stripeKey = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_STRIPE }))).SecretString || "{}").secret_key ?? null;
+  _stripeKeyExp = Date.now() + 300_000;
+  return _stripeKey;
+}
+async function stripeMoveTrialEnd(subscriptionId, trialEndMs) {
+  const key = await stripeSecretKey();
+  if (!key) return { ok: false, status: 0, error: "stripe secret key unavailable" };
+  const resp = await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: stripeTrialEndForm(trialEndMs),
+  });
+  if (!resp.ok) { const detail = await resp.text().catch(() => ""); return { ok: false, status: resp.status, error: String(detail).slice(0, 200) }; }
+  return { ok: true, status: resp.status };
+}
+/** Apply one billing decision. Returns { phase, trial_end } as stored, or null when nothing was written. */
+async function applyBillingDecision(doc, teamId, team, decision, source) {
+  try {
+    const now = Date.now();
+    if (decision.update) {
+      if (!team?.stripe_subscription_id) { regLog({ level: "ERROR", event: "BILLING_TRIAL_NO_SUBSCRIPTION", teamId, source, reason: decision.reason }); return null; }
+      const r = await stripeMoveTrialEnd(team.stripe_subscription_id, decision.trial_end);
+      if (!r.ok) { regLog({ level: "ERROR", event: "BILLING_TRIAL_STRIPE_FAILED", teamId, source, reason: decision.reason, status: r.status, error: r.error }); return null; }
+    }
+    const phase = decision.phase ?? BILLING_PHASES.PROVISIONAL;
+    const trialEnd = decision.update ? decision.trial_end : (team?.trial_end ?? null);
+    await doc.send(new UpdateCommand(billingUpdateParams({ tableName: process.env.TABLE_NAME, teamId, phase, trialEndMs: decision.update ? decision.trial_end : null, nowMs: now })));
+    regLog({ event: "BILLING_TRIAL_TRANSITION", teamId, source, reason: decision.reason, phase, trial_end: trialEnd });
+    return { phase, trial_end: trialEnd };
+  } catch (err) {
+    regLog({ level: "ERROR", event: "BILLING_TRIAL_FAILED", teamId, source, error: err.message });
+    return null;
+  }
+}
+/** Registration submitted inside the provisional period: nobody is charged while the carriers review. */
+async function extendTrialOnSubmit(doc, teamId, team) {
+  const d = trialEndOnSubmit(team);
+  if (!d.update) { regLog({ event: "BILLING_TRIAL_SUBMIT_NOOP", teamId, reason: d.reason }); return null; }
+  return applyBillingDecision(doc, teamId, team, d, "submit");
+}
+/** Registration approved: the 7-day trial starts now; a tenant already charged is simply marked paid. */
+async function startTrialOnLive(doc, teamId, team) {
+  const d = trialEndOnLive(team);
+  if (d.reason === "not_provisional") return null;
+  return applyBillingDecision(doc, teamId, team, d, "live");
+}
 const APP_URL = process.env.APP_BASE_URL || "https://app.appointmentturn.com";
 export function registrationMail({ transition, team, activation }) {
   const to = team?.broker_email;
@@ -262,13 +318,17 @@ export function registrationMail({ transition, team, activation }) {
   const hi = `Hi${first ? " " + first : ""},`;
   const dash = `${APP_URL}/dashboard`;
   if (transition === "live") {
+    // Trial policy (2026-10-19): approval starts the 7-day trial; the card-network
+    // rule wants the charge date and amount in the mail that opens a trial of
+    // 7 days or less, so the sentence rides the approval mail.
+    const billing = team?.billing_phase === "trial" ? `\n\n${trialStartedSentence(team)}` : "";
     if (activation?.lead_texting_active) {
       return { to, subject: "Lead texting is active", kind: "activated",
-        text: `${hi}\n\nYour business texting registration is approved and every setup step is complete. From now on, new Follow Up Boss leads from your chosen sources are texted automatically during allowed hours.\n\nDashboard: ${dash}\n\nReply to this e-mail if anything looks off.` };
+        text: `${hi}\n\nYour business texting registration is approved and every setup step is complete. From now on, new Follow Up Boss leads from your chosen sources are texted automatically during allowed hours.${billing}\n\nDashboard: ${dash}\n\nReply to this e-mail if anything looks off.` };
     }
     const next = activation?.next?.action || (activation?.next ? `Next step: ${activation.next.label}.` : "Finish setup in your dashboard.");
     return { to, subject: "Business texting approved — one more step before leads are texted", kind: "approved",
-      text: `${hi}\n\nThe carriers approved your business texting registration. Lead texting is not on yet: ${next}\n\nDashboard: ${dash}` };
+      text: `${hi}\n\nThe carriers approved your business texting registration. Lead texting is not on yet: ${next}${billing}\n\nDashboard: ${dash}` };
   }
   if (transition === "reject") {
     return { to, subject: "Action needed: your business texting registration was not accepted", kind: "action_needed",
@@ -370,6 +430,9 @@ async function advanceRegistration({ doc, teamId, item, team, client, secret }) 
   const next = applyTransition(item, transition, now);
   await putRegistration(doc, next);
   if (transition.type !== "wait" && transition.type !== "transient") regLog({ event: "A2P_REGISTRATION_TRANSITION", teamId, action: step.action, to: transition.type, status: next.status, stage: next.stage });
+  // Approval starts the 7-day trial (Stripe trial_end moved, METADATA mirrored)
+  // BEFORE the approval mail is built, so the mail carries the charge date.
+  if (transition.type === "live") await startTrialOnLive(doc, teamId, team);
   await notifyRegistration({ doc, teamId, team, next, transition });
   // GA4 registration_status_changed: only on an authoritative stage/status
   // change (never on a wait tick); deduplicated per status+stage+transition.
@@ -411,6 +474,57 @@ async function runRegistrationPoll() {
   }
   regLog({ event: "A2P_POLL", pending: rows.length, advanced, failed });
   return { checked: rows.length, advanced, failed };
+}
+
+// Billing reminder pass (same EventBridge tick). One Query on lead-status-index
+// (gsi1pk = BILLING#PROVISIONAL, IAM-pinned like the registration partition)
+// finds every tenant still inside its provisional trial; billing_trial.mjs
+// decides what, if anything, is due. A tenant whose provisional period ended
+// leaves the partition as "paid" (Stripe ran the charge); nothing else is
+// written for it.
+async function runBillingReminders() {
+  let rows = [];
+  try {
+    const res = await ddbPlain.send(new QueryCommand({
+      TableName: process.env.TABLE_NAME, IndexName: "lead-status-index",
+      KeyConditionExpression: "gsi1pk = :pk", ExpressionAttributeValues: { ":pk": BILLING_PROVISIONAL_GSI_PK }, Limit: 100,
+    }));
+    rows = res.Items ?? [];
+  } catch (err) {
+    regLog({ level: "ERROR", event: "BILLING_POLL_QUERY_FAILED", error: err.message });
+    return { provisional: 0, mailed: 0, expired: 0, failed: 1 };
+  }
+  let mailed = 0, expired = 0, failed = 0;
+  for (const row of rows) {
+    const teamId = row.team_id;
+    try {
+      const doc  = await tenantClient(teamId);
+      const team = await getTeamMeta(doc, teamId);
+      if (!team) continue;
+      const now = Date.now();
+      if (provisionalExpired(team, now)) {
+        await doc.send(new UpdateCommand(billingUpdateParams({ tableName: process.env.TABLE_NAME, teamId, phase: BILLING_PHASES.PAID, nowMs: now })));
+        regLog({ event: "BILLING_TRIAL_TRANSITION", teamId, source: "poll", reason: "provisional_expired", phase: BILLING_PHASES.PAID, trial_end: team.trial_end ?? null });
+        expired++;
+        continue;
+      }
+      const registration = await getRegistration(doc, teamId);
+      for (const due of remindersDue({ team, registration, nowMs: now })) {
+        const mail = billingMail({ kind: due.kind, team, dashboardUrl: `${APP_URL}/dashboard` });
+        if (!mail) { regLog({ level: "WARN", event: "BILLING_MAIL_NO_ADDRESS", teamId, kind: due.kind }); continue; }
+        const r = await sendMail(buildMailPayload({ to: mail.to, subject: mail.subject, text: mail.text, from: BILLING_MAIL_FROM }), await resendKey());
+        regLog({ event: r.ok ? "BILLING_MAIL_SENT" : "BILLING_MAIL_FAILED", level: r.ok ? "INFO" : "ERROR", teamId, kind: due.kind, error: r.error ?? null });
+        if (!r.ok) continue; // unstamped: retried on the next tick
+        await doc.send(new UpdateCommand(reminderStampParams({ tableName: process.env.TABLE_NAME, teamId, kind: due.kind, trialEndMs: due.trial_end ?? null, nowMs: now })));
+        mailed++;
+      }
+    } catch (err) {
+      failed++;
+      regLog({ level: "ERROR", event: "BILLING_POLL_TENANT_FAILED", teamId, error: err.message });
+    }
+  }
+  regLog({ event: "BILLING_POLL", provisional: rows.length, mailed, expired, failed });
+  return { provisional: rows.length, mailed, expired, failed };
 }
 
 function json(status, body) {
@@ -456,7 +570,11 @@ async function claimByToken(event) {
 
 export const handler = async (event) => {
   // EventBridge poller (eventbridge.tf registration_poll) — no API Gateway context, no claims.
-  if (event?.action === "registration_poll" && !event.requestContext) return runRegistrationPoll();
+  if (event?.action === "registration_poll" && !event.requestContext) {
+    const poll = await runRegistrationPoll();
+    const billing = await runBillingReminders(); // same 15-minute tick; idempotent through METADATA stamps
+    return { ...poll, billing };
+  }
 
   const route = event.requestContext?.routeKey ?? `${event.httpMethod} ${event.path}`;
 
@@ -724,6 +842,8 @@ export const handler = async (event) => {
         subscription_status: m.subscription_status,
         activation,                                        // { lead_texting_active, missing, next, waiting_on_carrier, steps }
         a2p_status:          m.a2p_status ?? null,
+        billing_phase:       m.billing_phase ?? null,  // provisional | trial | paid (billing_trial.mjs)
+        trial_end:           m.trial_end ?? null,
         fub_auth_method:     m.fub_auth_method ?? null,
         fub_connected_at:    m.fub_connected_at ?? null,
         max_agents:          Number(m.max_agents) || 1,
@@ -945,6 +1065,7 @@ export const handler = async (event) => {
           ExpressionAttributeValues: { ":m": simIds.messaging_service_sid, ":l": REG_STATUS.LIVE, ":n": number, ":t": now, ":sim": true },
         }));
         regLog({ event: "A2P_REGISTRATION_SIMULATED", teamId });
+        await startTrialOnLive(doc, teamId, team); // simulated approval starts the trial exactly like a real one
         return json(200, { registration: publicRegistration(item, { team: { ...team, a2p_status: REG_STATUS.LIVE } }), simulated: true });
       }
 
@@ -965,6 +1086,7 @@ export const handler = async (event) => {
         item = applyTransition(item, { type: "wait", twilio: ids }, Date.now());
         await putRegistration(doc, item);
         regLog({ event: "A2P_REGISTRATION_SUBMITTED", teamId, resubmit: Boolean(previous?.submit_count) });
+        await extendTrialOnSubmit(doc, teamId, team); // nobody is charged while the carriers review (billing_trial.mjs)
         // GA4: the provider accepted a real submission (not the button click); one event per attempt.
         await ga4(doc, teamId, team, "registration_submitted", { registration_attempt: Number(item.submit_count) || 1, registration_type: v.fields.business_type }, `attempt#${Number(item.submit_count) || 1}`);
         return json(200, { registration: publicRegistration(item, { team }) });

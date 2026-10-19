@@ -4,8 +4,9 @@
  * Runs the REAL lambda_src/stripe_webhook/index.mjs against the in-memory
  * AWS / Twilio fakes (tests/_helpers) with Stripe-signed fixtures. Covers the
  * pilot billing path end to end at the webhook boundary:
- *   checkout.session.completed → tenant provisioned (status "active", number
- *   bought and attached) → customer.subscription.* keep subscription_status
+ *   checkout.session.completed → tenant provisioned (status "active", provisional
+ *   trial, NO number: the registration chain buys it at approval since
+ *   2026-10-19) → customer.subscription.* keep subscription_status
  *   in step with Stripe (trialing stored as "active") → duplicate, stale and
  *   out-of-order deliveries cannot corrupt the tenant → failures return 5xx so
  *   Stripe retries instead of a paid customer losing their tenant.
@@ -55,7 +56,7 @@ function stripeEvent(type, object, { created = 1_760_000_000, id = null, secret 
   return { body: payload, headers: { "stripe-signature": signStripePayload(payload, secret) } };
 }
 const checkoutSession = (over = {}) => ({
-  id: "cs_test_1", object: "checkout.session", mode: "subscription", payment_status: "paid", // Team plan: no trial, first $497 charged at checkout
+  id: "cs_test_1", object: "checkout.session", mode: "subscription", payment_status: "no_payment_required", // every plan: card on file, provisional trial, nothing charged at checkout
   customer: "cus_1", subscription: "sub_1", customer_details: { email: "broker@example.com", name: "Pat Broker" },
   metadata: { team_id: TEAM, plan: "team" }, ...over,
 });
@@ -76,7 +77,7 @@ async function run(ev) {
 }
 
 // ── provisioning ──────────────────────────────────────────────────────────────
-test("checkout.session.completed (Team, paid at checkout) provisions the tenant as a live 'active' team", async () => {
+test("checkout.session.completed (Team, card on file, provisional trial) provisions the tenant as a live 'active' team without a number", async () => {
   setup();
   const r = await run(stripeEvent("checkout.session.completed", checkoutSession()));
   assert.equal(r.statusCode, 200); assert.equal(r.body, "provisioned");
@@ -85,19 +86,21 @@ test("checkout.session.completed (Team, paid at checkout) provisions the tenant 
   assert.equal(m.plan, "team"); assert.equal(m.max_agents, 10);
   assert.equal(m.onboarding_complete, false, "onboarding gate set (cleared by /v1/onboarding/complete)");
   assert.equal(m.team_id, TEAM); assert.equal(m.stripe_subscription_id, "sub_1");
-  assert.equal(m.twilio_number, "+15125550100", "a number was bought and stored (twilio-number-index resolves inbound replies)");
-  assert.equal(twilioFake.attached.length, 1, "the number is attached to the shared messaging service (its registered campaign)");
+  assert.equal(m.twilio_number, undefined, "no number at checkout: the registration chain buys it at approval (2026-10-19)");
+  assert.equal(twilioFake.purchased.length, 0); assert.equal(twilioFake.attached.length, 0, "nothing attached to the shared messaging service any more");
+  assert.equal(m.billing_phase, "provisional"); assert.equal(m.gsi1pk, "BILLING#PROVISIONAL");
+  assert.ok(m.trial_end > Date.now() + 19 * 86_400_000 && m.trial_end <= Date.now() + 20 * 86_400_000, "provisional trial_end 20 days out");
   assert.ok(getRow(TABLE, `TEAM#${TEAM}`, "QUEUE#ROUND_ROBIN"));
   assert.ok(getRow(TABLE, "STRIPEEVT#evt_checkout.session.completed_1", "EVENT"), "event id recorded for dedup");
 });
 
-test("replayed checkout.session.completed is acknowledged as a duplicate: no second number, no second tenant", async () => {
+test("replayed checkout.session.completed is acknowledged as a duplicate: no second tenant, still no number", async () => {
   setup();
   const ev = stripeEvent("checkout.session.completed", checkoutSession());
   await run(ev);
   const r = await run(ev);
   assert.equal(r.body, "duplicate");
-  assert.equal(twilioFake.purchased.length, 1);
+  assert.equal(twilioFake.purchased.length, 0);
 });
 
 test("a second checkout event with a NEW event id for the same team is idempotent (conditional puts)", async () => {
@@ -245,25 +248,27 @@ test("wrong signature → 400 and nothing processed", async () => {
   assert.equal(twilioFake.purchased.length, 0);
 });
 
-test("Twilio unavailable at checkout: tenant still provisioned (number provisioning is non-fatal, logged)", async () => {
+test("checkout never touches Twilio: no secret read, no number search, even when numbers are available", async () => {
   setup();
-  twilioFake.available = [];
   const r = await run(stripeEvent("checkout.session.completed", checkoutSession()));
   assert.equal(r.body, "provisioned");
-  assert.equal(META().twilio_number, undefined, "no number → ai/escalation sends fail until an operator attaches one");
-  assert.ok(run.lastLogs.some((l) => l.event === "TWILIO_NO_NUMBER_AVAILABLE"));
+  assert.equal(META().twilio_number, undefined);
+  assert.equal(twilioFake.constructed.length, 0, "the Twilio client is never built by the webhook");
+  assert.equal(run.lastLogs.some((l) => String(l.event ?? "").startsWith("TWILIO_")), false);
 });
 
 // ── Payment gate: provision only on a verified initial payment ────────────────
-test("Team session completed WITHOUT a charge (no_payment_required / unpaid) provisions nothing: no tenant, no number, no welcome mail", async () => {
-  for (const payment_status of ["no_payment_required", "unpaid"]) {
-    setup();
-    const r = await run(stripeEvent("checkout.session.completed", checkoutSession({ payment_status })));
-    assert.equal(r.statusCode, 200, payment_status); assert.equal(r.body, "not paid", payment_status);
-    assert.equal(META(), null, `${payment_status}: tenant row must not exist`);
-    assert.equal(twilioFake.purchased.length, 0, `${payment_status}: no number bought`);
-    assert.ok(run.lastLogs.some((l) => l.event === "CHECKOUT_NOT_PAID" && l.payment_status === payment_status), `${payment_status}: logged`);
-  }
+test("a session that completed unpaid provisions nothing: no tenant, no welcome mail", async () => {
+  setup();
+  const r = await run(stripeEvent("checkout.session.completed", checkoutSession({ payment_status: "unpaid" })));
+  assert.equal(r.statusCode, 200); assert.equal(r.body, "not paid");
+  assert.equal(META(), null, "tenant row must not exist");
+  assert.ok(run.lastLogs.some((l) => l.event === "CHECKOUT_NOT_PAID" && l.payment_status === "unpaid"), "logged");
+});
+test("a Team session that completed as 'paid' (a plan sold without a trial would do this) still provisions", async () => {
+  setup();
+  const r = await run(stripeEvent("checkout.session.completed", checkoutSession({ payment_status: "paid" })));
+  assert.equal(r.body, "provisioned"); assert.equal(META()?.plan, "team");
 });
 test("a trial plan (Solo) completes as no_payment_required with the card on file and still provisions", async () => {
   setup();
@@ -277,4 +282,19 @@ test("a forged 'paid' cannot come from the browser: an unsigned event is rejecte
   const r = await run({ body: payload, headers: { "stripe-signature": "t=1,v1=deadbeef" } });
   assert.equal(r.statusCode, 400);
   assert.equal(META(), null);
+});
+
+// ── trial_end sync from lifecycle events (trial policy 2026-10-19) ─────────────
+test("customer.subscription.updated carrying trial_end re-syncs the stored trial_end (seconds → ms); an invoice event leaves it alone", async () => {
+  setup();
+  await run(stripeEvent("checkout.session.completed", checkoutSession()));
+  const before = META().trial_end;
+  const r = await run(stripeEvent("customer.subscription.updated", subscription("trialing", { trial_end: 1_800_000_000 }), { created: 1_760_000_001 }));
+  assert.equal(r.body, "ok");
+  assert.equal(META().trial_end, 1_800_000_000_000); assert.equal(META().subscription_status, "active");
+  assert.notEqual(META().trial_end, before);
+  const r2 = await run(stripeEvent("invoice.payment_failed", { ...invoice(), metadata: { team_id: TEAM } }, { created: 1_760_000_002 }));
+  assert.equal(r2.body, "ok");
+  assert.equal(META().trial_end, 1_800_000_000_000, "invoices carry no trial_end: stored value untouched");
+  assert.equal(META().subscription_status, "past_due");
 });

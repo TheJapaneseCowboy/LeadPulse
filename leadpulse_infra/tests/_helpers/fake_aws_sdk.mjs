@@ -27,6 +27,7 @@ export function resetFake() {
   fake.tables.clear(); fake.secrets.clear();
   fake.invocations.length = 0; fake.sqs.length = 0; fake.cognito.length = 0;
   fake.failNext = null; fake.log.length = 0;
+  if (fake.assumedTenants) fake.assumedTenants.length = 0;
 }
 
 function tbl(name) {
@@ -370,3 +371,24 @@ export class CognitoIdentityProviderClient {
 // ── SES (imported by some lambdas; never exercised here) ─────────────────────
 export class SendEmailCommand extends Cmd {}
 export class SESClient { async send() { return { MessageId: "fake" }; } }
+
+// ── STS (dashboard/index.mjs tenantClient: AssumeRole with a session tag). The
+// fake hands back inert credentials and records the tag so a test can assert
+// which tenant a handler scoped itself to. ────────────────────────────────────
+export class AssumeRoleCommand extends Cmd {}
+export class STSClient {
+  async send(cmd) {
+    maybeFail(cmd);
+    const tenant = (cmd.input?.Tags ?? []).find((t) => t.Key === "tenant_id")?.Value ?? null;
+    fake.assumedTenants.push(tenant);
+    return { Credentials: { AccessKeyId: "AKIAFAKE", SecretAccessKey: "fake", SessionToken: `fake-${tenant ?? "none"}` } };
+  }
+}
+fake.assumedTenants = [];
+
+// ── S3 (imported by the dashboard for the archive tab; never exercised here) ──
+export class ListObjectsV2Command extends Cmd {}
+export class GetObjectCommand extends Cmd {}
+export class ListObjectVersionsCommand extends Cmd {}
+export class DeleteObjectsCommand extends Cmd {}
+export class S3Client { async send(cmd) { throw new Error(`fake s3: unsupported command ${cmd.constructor.name}`); } }

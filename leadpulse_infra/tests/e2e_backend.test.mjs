@@ -86,7 +86,7 @@ test("dev: an e2e-flagged session that is NOT paid still provisions nothing", as
   assert.equal(r.body, "not paid");
   assert.equal(getRow(TABLE, `TEAM#${TEAM}`, "METADATA"), null);
 });
-test("prod: the e2e flag is ignored — a normal tenant is provisioned and the number purchase runs", async () => {
+test("prod: the e2e flag is ignored — a normal tenant is provisioned; no number is bought at checkout (bought at registration approval since 2026-10-19)", async () => {
   setup();
   process.env.ENVIRONMENT = "prod";
   try {
@@ -94,7 +94,8 @@ test("prod: the e2e flag is ignored — a normal tenant is provisioned and the n
     assert.equal(r.body, "provisioned");
     const m = getRow(TABLE, `TEAM#${TEAM}`, "METADATA");
     assert.equal(m.simulated, undefined); assert.equal(m.e2e, undefined);
-    assert.equal(twilioFake.purchased.length, 1, "real tenant → number bought as usual");
+    assert.equal(twilioFake.purchased.length, 0, "checkout buys no number for anyone; attach_number does, after approval");
+    assert.equal(twilioFake.constructed.length, 0, "checkout never constructs a Twilio client");
   } finally { process.env.ENVIRONMENT = "dev"; }
 });
 

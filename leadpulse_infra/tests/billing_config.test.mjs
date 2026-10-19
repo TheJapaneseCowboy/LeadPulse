@@ -16,6 +16,7 @@ test("summary exposes billing fields but never Stripe IDs", () => {
   assert.deepEqual(s, {
     plan: "team", subscription_status: "active", max_agents: 10,
     founder: true, founder_number: 7, created_at: 1000, portal_available: true,
+    billing_phase: null, trial_end: null,
   });
   assert.equal(JSON.stringify(s).includes("cus_123"), false);
   assert.equal(JSON.stringify(s).includes("sub_456"), false);
@@ -24,7 +25,14 @@ test("summary renders sane defaults for a sparse/legacy METADATA row", () => {
   assert.deepEqual(buildBillingSummary({}), {
     plan: "solo", subscription_status: "unknown", max_agents: 1,
     founder: false, founder_number: null, created_at: null, portal_available: false,
+    billing_phase: null, trial_end: null,
   });
+});
+test("summary passes the trial billing fields through (2026-10-19 provisional trial) and nulls junk values", () => {
+  const s = buildBillingSummary({ billing_phase: "provisional", trial_end: 1_800_000_000_000 });
+  assert.equal(s.billing_phase, "provisional"); assert.equal(s.trial_end, 1_800_000_000_000);
+  assert.equal(buildBillingSummary({ billing_phase: 7, trial_end: "soon" }).billing_phase, null);
+  assert.equal(buildBillingSummary({ billing_phase: 7, trial_end: "soon" }).trial_end, null);
 });
 test("founder must be literal true — truthy strings don't count", () => {
   assert.equal(buildBillingSummary({ founder: "yes" }).founder, false);
