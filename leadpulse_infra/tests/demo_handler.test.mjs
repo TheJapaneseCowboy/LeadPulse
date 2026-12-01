@@ -40,7 +40,9 @@ function demoEvent(body, { ip = IP, headers = {}, teamId = TEAM, raw = null } = 
     routeKey: "POST /v1/webhook/ingest/{teamId}",
     rawPath: `/v1/webhook/ingest/${teamId}`,
     pathParameters: { teamId },
-    headers: { "content-type": "application/json", "x-demo-request": "1", ...headers },
+    queryStringParameters: { demo: "1" },
+    rawQueryString: "demo=1",
+    headers: { "content-type": "application/json", ...headers },
     requestContext: { http: { sourceIp: ip, method: "POST" } },
     body: raw ?? JSON.stringify(body),
     isBase64Encoded: false,
@@ -138,9 +140,9 @@ test("demo: unknown tenant / missing teamId → 404", async () => {
   const ev = demoEvent(good()); ev.pathParameters = {};
   assert.equal((await run(ev)).statusCode, 404);
 });
-test("demo: without the header the same body hits the signed path and 401s (no signature)", async () => {
+test("demo: without ?demo=1 the same body hits the signed path and 401s (no signature)", async () => {
   setup();
-  const ev = demoEvent(good()); delete ev.headers["x-demo-request"];
+  const ev = demoEvent(good()); delete ev.queryStringParameters; ev.rawQueryString = "";
   fake.secrets.set(`leadpulse/webhook/${TEAM}`, { hmac_secret: HMAC_SECRET });
   assert.equal((await run(ev)).statusCode, 401);
   assert.equal(fake.sqs.length, 0);

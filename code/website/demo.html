@@ -242,7 +242,8 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
 
   /* ════════════════════════════════════════════════════════════════════════
      CONFIG. No credentials in this file. The page posts to the ingest route
-     with the `x-demo-request` header and no signature; the server accepts
+     with ?demo=1 and no signature (a query string, not a custom header: the
+     API's CORS allow-list would reject the preflight); the server accepts
      that only for the one tenant flagged demo_public, after its own
      validation and rate limits (ingest/demo.mjs). The API host follows the
      page host (dev → api.dev).
@@ -323,6 +324,11 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
     server_error:          ["Something went wrong on our side", "Try again in a minute."]
   };
 
+  // Same route as the signed webhook; ?demo=1 selects the demo branch server-side.
+  function demoUrl() {
+    return CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.DEMO_TEAM_ID) + "?demo=1";
+  }
+
   // ── "My demo" card ──────────────────────────────────────────────────────
   function loadMine() {
     try { return JSON.parse(localStorage.getItem(MINE_KEY) || "null"); } catch (e) { return null; }
@@ -370,9 +376,9 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
     if (!m) { mine.classList.remove("show"); return; }
     renderMine(m, null);
     try {
-      var r = await fetch(CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.DEMO_TEAM_ID), {
+      var r = await fetch(demoUrl(), {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-demo-request": "1" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "status", phone: m.phone, token: m.token })
       });
       var data = {};
@@ -418,7 +424,7 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
       consent_text: consentText,
       consent_url:  location.href.split("#")[0]
     };
-    var url = CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.DEMO_TEAM_ID);
+    var url = demoUrl();
 
     btn.disabled = true; btn.textContent = "Sending…";
     render("warn", "Sending…", "Submitting your request.");
@@ -426,7 +432,7 @@ footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
     try {
       var res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-demo-request": "1" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
       var data = {};
