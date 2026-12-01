@@ -27,10 +27,10 @@ test("registry: every entry has a valid mode, a non-empty basis, and an explicit
   }
 });
 
-test("registry: currently enabled sources are exactly the proof-capable ones (website, fub)", () => {
+test("registry: currently enabled sources are exactly the proof-capable ones (demo, website, fub)", () => {
   const enabled = Object.entries(CONSENT_SOURCE_POLICIES)
     .filter(([, p]) => p.enabled).map(([s]) => s).sort();
-  assert.deepEqual(enabled, ["fub", "website"]);
+  assert.deepEqual(enabled, ["demo", "fub", "website"]);
 });
 
 test("registry: portal sources are registered documented-basis but disabled pending terms review", () => {

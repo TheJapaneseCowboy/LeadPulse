@@ -36,6 +36,16 @@ export const CONSENT_SOURCE_POLICIES = Object.freeze({
     basis: "website_form_opt_in",
     enabled: true,
   }),
+  // Public demo page (code/website/demo.html → ingest demoHandler): the
+  // visitor enters their OWN number and ticks the verbatim consent text; the
+  // record carries that text, the page URL and the source IP. Accepted only
+  // for tenants flagged demo_public (ingest/demo.mjs).
+  demo: Object.freeze({
+    mode: PROOF_REQUIRED,
+    proofKind: "form_capture",
+    basis: "demo_page_opt_in",
+    enabled: true,
+  }),
   // FUB genuine inbound inquiries (post provenance gate, KAN-13).
   fub: Object.freeze({
     mode: PROOF_REQUIRED,

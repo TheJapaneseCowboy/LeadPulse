@@ -31,6 +31,7 @@ import { withStatusCallback, deliveryLookupItem } from "./delivery.mjs";   // Tw
 import { filterOutput } from "./filter.mjs";   // Security §9 output filter (pure, tested)
 import { callModel, capHistory, hasTimeBudget, RECORD_TIME_BUDGET_MS } from "./model_call.mjs";   // bounded model call: timeout + status-aware retries + history cap + per-record time budget (pure, tested)
 import { isQuietHours, nextFlushAtISO, appendOptOutDisclosure } from "./comms.mjs";   // TCPA quiet-hours + first-message disclosure (pure, tested)
+import { demoPolicy, convTtlForLead, appendDemoClosing } from "./demo_cap.mjs";   // public demo leads: 5-text cap + 24 h rows (pure, tested)
 import { generateCandidateSlots, DURATIONS_MIN } from "./slots.mjs";   // local copy of calendar/availability/slots.mjs (per-dir zip; drift-guarded in tests)
 import {                                        // KAN-33 time negotiation (pure, tested)
   DEFAULT_WORKING_HOURS, MIN_NOTICE_MS, chooseSchedulingAgent, buildSchedulingSection, formatSlotLabel,
@@ -359,6 +360,18 @@ export const handler = async (event, context) => {
         continue;
       }
 
+      // The LEAD row decides two demo-only rules (demo_cap.mjs): conversation
+      // rows of a public-demo lead expire with its 24 h LEAD row, and the AI
+      // sends at most DEMO_MAX_OUTBOUND texts to it. Replies carry the Twilio
+      // number's source, not the lead's, so the row is the only reliable flag.
+      const leadRowRes = await ddb.send(new GetCommand({
+        TableName: process.env.TABLE_NAME,
+        Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${lead.phone}` },
+        ProjectionExpression: "#s",
+        ExpressionAttributeNames: { "#s": "source" },
+      }));
+      const convTtlS = convTtlForLead(leadRowRes.Item);
+
       // Human takeover pause: a FUB agent is texting this lead (fub_lead_worker
       // writes TEAM#<id>#PAUSE / <phone> on textMessagesCreated, or on a
       // closed/trash stage). Keep the inbound turn for history and the FUB
@@ -375,7 +388,7 @@ export const handler = async (event, context) => {
             Item: {
               PK: `TEAM#${teamId}#CONV`, SK: `${lead.phone}#${nowP}`,
               role: "user", content: lead.raw_message, channel: "sms",
-              expires_at: Math.floor(nowP / 1000) + 15_552_000,
+              expires_at: Math.floor(nowP / 1000) + convTtlS,
             },
           }));
           await invokeCrmTextLog(teamId, lead, lead.lead_id ?? `LEAD#${lead.phone}`, [{ direction: "in", body: lead.raw_message, at: nowP }]);
@@ -401,6 +414,26 @@ export const handler = async (event, context) => {
       // brokerage identity + opt-out disclosure (KAN-25 / A2P 10DLC).
       const isFirstContact = !history.some((m) => m.role === "assistant");
       const withDisclosure = (t) => (isFirstContact ? appendOptOutDisclosure(t, teamRes.Item.brokerage_name) : t);
+
+      // Public demo cap: after DEMO_MAX_OUTBOUND assistant texts the visitor's
+      // further texts are kept for the transcript and left unanswered.
+      const demo = demoPolicy({ leadRow: leadRowRes.Item, history });
+      if (demo.exhausted) {
+        const nowD = Date.now();
+        if (lead.raw_message) {
+          await ddb.send(new PutCommand({
+            TableName: process.env.TABLE_NAME,
+            Item: {
+              PK: convPK, SK: `${lead.phone}#${nowD}`,
+              role: "user", content: lead.raw_message, channel: "sms",
+              expires_at: Math.floor(nowD / 1000) + convTtlS,
+            },
+          }));
+        }
+        console.log(JSON.stringify({ level: "INFO", event: "AI_DEMO_CAP", teamId, assistantTurns: demo.assistantTurns, ts: nowD }));
+        await ddb.send(new UpdateCommand(markSentParams({ tableName: process.env.TABLE_NAME, messageId: record.messageId }))).catch(() => {});
+        continue;
+      }
 
       // ── KAN-33: scheduling context — REAL availability the AI may offer. ──
       // Slots come from the scheduling agent's working hours minus busy time
@@ -476,7 +509,7 @@ export const handler = async (event, context) => {
             Item: {
               PK: `TEAM#${teamId}#CONV`, SK: `${lead.phone}#${nowL}`,
               role: "user", content: lead.raw_message, channel: "sms",
-              expires_at: Math.floor(nowL / 1000) + 15_552_000,
+              expires_at: Math.floor(nowL / 1000) + convTtlS,
             },
           }));
           await invokeCrmTextLog(teamId, lead, lead.lead_id ?? `LEAD#${lead.phone}`, [{ direction: "in", body: lead.raw_message, at: nowL }]);
@@ -564,6 +597,8 @@ export const handler = async (event, context) => {
       if (shouldReplaceConfirmationText({ confirmation, filteredOk: filtered.ok, outcome: bookingOutcome })) {
         filtered.text = buildSlotTakenText(slots, schedTz);
       }
+      // The fifth and last demo text says so (demo_cap.mjs).
+      if (demo.isLast && filtered.ok && filtered.text) filtered.text = appendDemoClosing(filtered.text);
 
       let outboundBody = null;   // exactly what the lead receives (for the FUB timeline mirror)
       let sent         = null;   // send result (carries the Twilio SID) — null when deferred
@@ -616,7 +651,7 @@ export const handler = async (event, context) => {
         Item: {
           PK: convPK, SK: convSK,
           role: "assistant", content: (filtered.ok ? (filtered.text ?? "") : "[blocked output]"), channel: "sms",
-          expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
+          expires_at: Math.floor(now / 1000) + convTtlS, // 180d, ages out with the lead (KAN-69); 24 h for demo leads
           ...(sent?.sid && !sent.simulated ? { twilio_sid: sent.sid } : {}),
           ...(sendPaused ? { send_status: "paused", send_paused_reason: sent.reason ?? null } : {}),
         },
@@ -634,7 +669,7 @@ export const handler = async (event, context) => {
         Item: {
           PK: convPK, SK: `${lead.phone}#${now - 1}`,
           role: "user", content: inboundText, channel: "sms",
-          expires_at: Math.floor(now / 1000) + 15_552_000, // 180d, ages out with the lead (KAN-69)
+          expires_at: Math.floor(now / 1000) + convTtlS, // 180d, ages out with the lead (KAN-69); 24 h for demo leads
         },
       }));
 
