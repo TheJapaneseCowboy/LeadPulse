@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEMO_CONSENT_TEXT, DEMO_HEADER, DEMO_LISTING } from "../lambda_src/ingest/demo.mjs";
+import { DEMO_CONSENT_TEXT, DEMO_LISTING } from "../lambda_src/ingest/demo.mjs";
 
 const html   = readFileSync(new URL("../../code/website/demo.html", import.meta.url), "utf8");
 const deploy = readFileSync(new URL("../../tooling_test_scripts/deploy_frontend.sh", import.meta.url), "utf8");
@@ -25,9 +25,16 @@ test("demo page: the consent text shown equals the server's DEMO_CONSENT_TEXT ve
   assert.ok(/consent_url:\s*location\.href/.test(html), "capture URL is sent");
   assert.ok(/consent:\s*true/.test(html));
 });
-test("demo page: posts to the ingest route with the demo header, no signature, status reads with phone + token", () => {
-  assert.ok(html.includes(`"${DEMO_HEADER}": "1"`));
-  assert.ok(/\/v1\/webhook\/ingest\/" \+ encodeURIComponent\(CONFIG\.DEMO_TEAM_ID\)/.test(html));
+test("demo page: posts to the ingest route with ?demo=1 and ONLY CORS-safe headers (apigateway.tf allow_headers), status reads with phone + token", () => {
+  assert.ok(/\/v1\/webhook\/ingest\/" \+ encodeURIComponent\(CONFIG\.DEMO_TEAM_ID\) \+ "\?demo=1"/.test(html));
+  assert.equal(html.includes("x-demo-request"), false, "a custom header fails the API's CORS preflight");
+  const tf = readFileSync(new URL("../apigateway.tf", import.meta.url), "utf8");
+  const allowed = tf.match(/allow_headers\s*=\s*\[([^\]]*)\]/)[1].match(/"[^"]+"/g).map((h) => h.replace(/"/g, "").toLowerCase());
+  for (const m of html.matchAll(/headers:\s*\{([^}]*)\}/g)) {
+    for (const h of m[1].match(/"[^"]+"(?=\s*:)/g) ?? []) {
+      assert.ok(allowed.includes(h.replace(/"/g, "").toLowerCase()), `header ${h} is not in the API CORS allow-list`);
+    }
+  }
   assert.ok(/DEMO_TEAM_ID:\s*"TEAM-[A-Za-z0-9-]+"/.test(html), "the dev demo tenant id is a constant");
   assert.ok(/action:\s*"status",\s*phone:\s*m\.phone,\s*token:\s*m\.token/.test(html));
   assert.ok(html.includes("localStorage.setItem(MINE_KEY"), "token kept client-side");

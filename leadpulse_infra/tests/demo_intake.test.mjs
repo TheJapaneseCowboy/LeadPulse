@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
-  DEMO_HEADER, DEMO_SOURCE, DEMO_CONSENT_TEXT, DEMO_LISTING, DEMO_LIMITS,
+  DEMO_QUERY, DEMO_SOURCE, DEMO_CONSENT_TEXT, DEMO_LISTING, DEMO_LIMITS,
   headerValue, isDemoRequest, demoEnabled, normalizePhone, sanitizeName, validateDemoRequest,
   demoListing, demoCaps, dayKey, ipHash, sourceIp, demoKeys, cooldownPutParams, counterUpdateParams,
   isConditionFailure, demoResponse, demoFlagUpdateParams,
@@ -20,14 +20,17 @@ import { evalCondition, applyUpdate } from "./_helpers/fake_aws_sdk.mjs";
 const good = () => ({ phone: "(512) 777-0142", name: "Jordan Lee", consent: true, consent_text: DEMO_CONSENT_TEXT, consent_url: "https://dev.appointmentturn.com/demo.html" });
 
 // ── request detection ────────────────────────────────────────────────────────
-test("isDemoRequest: ingest route + header, any header casing; no header or other route → false", () => {
-  const ev = { routeKey: "POST /v1/webhook/ingest/{teamId}", headers: { "X-Demo-Request": "1" } };
+test("isDemoRequest: ingest route + ?demo=1 (parsed or raw query); no flag, other value or other route → false", () => {
+  const ev = { routeKey: "POST /v1/webhook/ingest/{teamId}", queryStringParameters: { demo: "1" } };
   assert.equal(isDemoRequest(ev), true);
-  assert.equal(isDemoRequest({ ...ev, headers: { "x-demo-request": " " } }), false);
-  assert.equal(isDemoRequest({ ...ev, headers: {} }), false);
-  assert.equal(isDemoRequest({ ...ev, headers: undefined }), false);
-  assert.equal(isDemoRequest({ routeKey: "POST /v1/webhook/twilio", headers: { [DEMO_HEADER]: "1" } }), false);
-  assert.equal(isDemoRequest({ rawPath: "/v1/webhook/ingest/TEAM-x", headers: { [DEMO_HEADER]: "1" } }), true);
+  assert.equal(isDemoRequest({ ...ev, queryStringParameters: { demo: "true" } }), false);
+  assert.equal(isDemoRequest({ ...ev, queryStringParameters: {} }), false);
+  assert.equal(isDemoRequest({ ...ev, queryStringParameters: undefined }), false);
+  assert.equal(isDemoRequest({ ...ev, queryStringParameters: undefined, rawQueryString: "x=2&demo=1" }), true);
+  assert.equal(isDemoRequest({ ...ev, queryStringParameters: undefined, rawQueryString: "demo=10" }), false);
+  assert.equal(isDemoRequest({ ...ev, headers: { "x-demo-request": "1" }, queryStringParameters: undefined }), false, "the old header is no longer a signal");
+  assert.equal(isDemoRequest({ routeKey: "POST /v1/webhook/twilio", queryStringParameters: { [DEMO_QUERY]: "1" } }), false);
+  assert.equal(isDemoRequest({ rawPath: "/v1/webhook/ingest/TEAM-x", queryStringParameters: { demo: "1" } }), true);
   assert.equal(isDemoRequest(null), false);
   assert.equal(headerValue({ headers: { "A-B": "v" } }, "a-b"), "v");
 });

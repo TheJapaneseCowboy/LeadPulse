@@ -2,8 +2,11 @@
  * Public demo intake (pure, node builtins only).
  *
  * The signed webhook needs the tenant's HMAC secret, which a public page can
- * never carry. The demo page therefore posts to the SAME route with the
- * `x-demo-request` header and no signature, and the handler accepts it ONLY
+ * never carry. The demo page therefore posts to the SAME route with `?demo=1`
+ * and no signature (a query string, not a custom header: the API's CORS
+ * allow-list only admits content-type / authorization / x-webhook-signature,
+ * apigateway.tf, and a custom header fails the browser preflight before the
+ * Lambda runs — found on dev 2026-12-01), and the handler accepts it ONLY
  * for a tenant whose METADATA row carries `demo_public: true` (set by the
  * operator with tooling_test_scripts/set_demo_public.mjs). Everything the page
  * knows a stranger knows, so every protection lives here, server-side:
@@ -25,7 +28,7 @@
  */
 import crypto from "node:crypto";
 
-export const DEMO_HEADER = "x-demo-request";
+export const DEMO_QUERY  = "demo";   // ?demo=1 marks a demo request
 export const DEMO_SOURCE = "demo";
 export const DEMO_ROUTE_KEY = "POST /v1/webhook/ingest/{teamId}";
 
@@ -64,13 +67,15 @@ export function headerValue(event, name) {
   return undefined;
 }
 
-/** A demo request: the ingest route with the demo header present (any non-empty value). */
+/** A demo request: the ingest route with `demo=1` in the query string. */
 export function isDemoRequest(event) {
   const onRoute = event?.routeKey === DEMO_ROUTE_KEY ||
     (!!event?.rawPath && /\/v1\/webhook\/ingest\/[^/]+$/.test(event.rawPath));
   if (!onRoute) return false;
-  const h = headerValue(event, DEMO_HEADER);
-  return typeof h === "string" && h.trim() !== "";
+  const q = event?.queryStringParameters;
+  if (q && typeof q === "object" && String(q[DEMO_QUERY] ?? "") === "1") return true;
+  const raw = typeof event?.rawQueryString === "string" ? event.rawQueryString : "";
+  return /(^|&)demo=1(&|$)/.test(raw);
 }
 
 /** The tenant opted in to public demo intake. Strict boolean, like `simulated`. */

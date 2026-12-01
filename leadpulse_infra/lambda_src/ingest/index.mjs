@@ -97,8 +97,8 @@ export const handler = async (event) => {
       event.rawPath?.endsWith("/v1/webhook/twilio")) {
     return twilioHandler(event);
   }
-  // Public demo page: same route, `x-demo-request` header, no HMAC. Accepted
-  // only for a tenant flagged demo_public (demo.mjs); everything else 404s.
+  // Public demo page: same route, `?demo=1`, no HMAC. Accepted only for a
+  // tenant flagged demo_public (demo.mjs); everything else 404s.
   if (isDemoRequest(event)) return demoHandler(event);
 
   try {
@@ -279,7 +279,7 @@ async function acceptLead({ teamId, payload, consentVerdict, ttl = null }) {
 }
 
 // ── PUBLIC DEMO INTAKE ───────────────────────────────────────────────────────
-// POST /v1/webhook/ingest/{teamId} with `x-demo-request: 1` and NO signature.
+// POST /v1/webhook/ingest/{teamId}?demo=1 with NO signature.
 // Order: tenant flag → body → validation → caps → consent → acceptLead. Every
 // rejection before acceptLead is a JSON 4xx the page can explain; the tenant
 // lookup answers 404 for anything but an active, demo_public tenant so the
