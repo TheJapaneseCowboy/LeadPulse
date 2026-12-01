@@ -147,6 +147,13 @@ export const handler = async (event) => {
     return { statusCode: 503, body: JSON.stringify({ error: "checkout_paused" }) };
   }
 
+  // Structured log, declared BEFORE the price guard: the guard's error paths
+  // (PRICE_LOOKUP_FAILED / PRICE_MISCONFIGURED) called `log` while it was still
+  // declared further down in this scope, so every price failure became a 500
+  // "Cannot access 'log' before initialization" instead of the 503 with its
+  // reason (found on dev 2026-12-01; tests/checkout_handler.test.mjs).
+  const log = (level, ev, data) => console.log(JSON.stringify({ level, event: ev, ...data, ts: Date.now() }));
+
   try {
     const body = JSON.parse(event.body);
     const plan = body.plan?.toLowerCase();   // "solo" | "team" | "brokerage"
@@ -198,7 +205,6 @@ export const handler = async (event) => {
     // ── KAN-70: server-side founder discount decision ────────────────────────
     // Fail-closed: any error in the founder path logs and falls back to full
     // price — it must never block a sale.
-    const log = (level, ev, data) => console.log(JSON.stringify({ level, event: ev, ...data, ts: Date.now() }));
     let founder = { eligible: false };
     if (appConfig.COUPON_FOUNDER) {
       try {
