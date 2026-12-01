@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>1189 Shadow Creek Blvd, Buda, TX 78610 — Demo listing</title>
+<meta name="robots" content="noindex, nofollow" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --ink:#15161b; --ink-soft:#43464f; --ink-faint:#6f727b;
+  --cream:#faf6ef; --cream-2:#f2eae0; --card:#fffdf9;
+  --orange:#ff5a2c; --orange-deep:#df3f0e;
+  --teal:#0d7d6c; --teal-soft:#e3f1ee;
+  --line:rgba(21,22,27,.10); --line-strong:rgba(21,22,27,.16);
+  --shadow:0 1px 2px rgba(21,22,27,.04), 0 12px 40px -16px rgba(21,22,27,.18);
+  --radius:18px; --maxw:1080px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink);background:var(--cream);line-height:1.6;font-size:17px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden}
+h1,h2,h3{font-family:"Bricolage Grotesque",sans-serif;line-height:1.06;letter-spacing:-.02em;font-weight:700}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+.eyebrow{font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--orange-deep);display:inline-flex;align-items:center;gap:8px}
+.eyebrow::before{content:"";width:22px;height:2px;background:var(--orange);display:inline-block}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:14px 26px;border-radius:999px;font-weight:700;font-size:16px;border:1.5px solid transparent;cursor:pointer;transition:transform .15s ease,box-shadow .2s ease,background .2s ease;font-family:inherit}
+.btn-primary{background:var(--orange);color:#fff;box-shadow:0 8px 22px -8px rgba(255,90,44,.7)}
+.btn-primary:hover{background:var(--orange-deep);transform:translateY(-2px)}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed;transform:none;box-shadow:none;background:var(--ink-faint)}
+
+header{position:sticky;top:0;z-index:50;background:rgba(250,246,239,.82);backdrop-filter:saturate(150%) blur(12px);-webkit-backdrop-filter:saturate(150%) blur(12px);border-bottom:1px solid var(--line)}
+.nav{display:flex;align-items:center;justify-content:space-between;height:70px}
+.logo{font-family:"Bricolage Grotesque";font-weight:800;font-size:21px;letter-spacing:-.03em;display:flex;align-items:center;gap:9px}
+.logo .dot{width:11px;height:11px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 4px rgba(255,90,44,.18)}
+.tag-env{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--teal);background:var(--teal-soft);padding:6px 12px;border-radius:999px}
+
+.banner{background:var(--ink);color:#fff;font-size:14.5px;padding:10px 0}
+.banner .wrap{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.banner b{color:#ffb39e}
+
+.phero{position:relative;padding:40px 0 30px;overflow:hidden}
+.phero::before{content:"";position:absolute;inset:0;z-index:0;background:radial-gradient(820px 440px at 82% -10%,rgba(255,90,44,.14),transparent 60%),radial-gradient(680px 400px at 4% 12%,rgba(13,125,108,.10),transparent 60%);pointer-events:none}
+.phero .wrap{position:relative;z-index:1}
+.phero h1{font-size:clamp(28px,4.6vw,44px);max-width:22ch;margin-top:10px}
+.phero .lede{font-size:16px;color:var(--ink-soft);margin-top:10px;max-width:60ch}
+
+.grid{display:grid;grid-template-columns:1.15fr .85fr;gap:26px;margin-top:28px;align-items:start}
+@media (max-width:880px){.grid{grid-template-columns:1fr}}
+
+.listing{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+.listing .photo{position:relative;aspect-ratio:16/10;background:linear-gradient(135deg,#cfe6df 0%,#e8ddc9 55%,#f4d9c4 100%);display:flex;align-items:flex-end;padding:18px}
+.listing .photo::after{content:"";position:absolute;inset:0;background:radial-gradient(420px 200px at 78% 8%,rgba(255,255,255,.45),transparent 60%),linear-gradient(180deg,transparent 40%,rgba(21,22,27,.42) 100%)}
+.listing .photo .house{position:absolute;right:7%;bottom:14%;width:46%;max-width:260px;opacity:.92;filter:drop-shadow(0 12px 22px rgba(21,22,27,.25))}
+.listing .photo .badge{position:relative;z-index:1;background:var(--orange);color:#fff;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:6px 13px;border-radius:999px}
+.listing .body{padding:24px 26px 28px}
+.listing .price{font-family:"Bricolage Grotesque";font-weight:800;font-size:34px;letter-spacing:-.03em}
+.listing .addr{font-size:16px;color:var(--ink-soft);margin-top:4px}
+.listing .mls{font-size:13px;color:var(--ink-faint);margin-top:2px;letter-spacing:.02em}
+.listing .specs{display:flex;gap:10px 12px;flex-wrap:wrap;margin-top:18px}
+.spec{display:inline-flex;align-items:center;gap:7px;background:var(--cream-2);border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-size:14px;font-weight:600;color:var(--ink-soft)}
+.spec b{color:var(--ink);font-weight:700}
+.listing .desc{font-size:15px;color:var(--ink-soft);margin-top:18px}
+.listing .facts{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;margin-top:18px;font-size:14px;color:var(--ink-soft)}
+.listing .facts div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--line);padding-bottom:6px}
+.listing .facts b{color:var(--ink);font-weight:600}
+
+.lead{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px 26px 28px;box-shadow:var(--shadow)}
+.lead h2{font-size:23px}
+.lead .sub{font-size:14.5px;color:var(--ink-faint);margin-top:6px}
+.form{display:flex;flex-direction:column;gap:13px;margin-top:20px}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:13px;font-weight:700;color:var(--ink-soft)}
+.form input[type=tel],.form input[type=text]{width:100%;font-family:inherit;font-size:18px;padding:15px 16px;border:1.5px solid var(--line-strong);border-radius:12px;background:#fff;color:var(--ink);letter-spacing:.01em}
+.form input:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px rgba(255,90,44,.15)}
+.form .btn-primary{width:100%;margin-top:4px}
+.consent{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--ink-soft);line-height:1.45}
+.consent input{margin-top:4px;flex:none}
+.hint{font-size:13px;color:var(--ink-faint);margin-top:2px}
+
+.steps{margin-top:22px;border-top:1px solid var(--line);padding-top:18px}
+.steps h3{font-size:15px;margin-bottom:10px}
+.steps ol{padding-left:20px;font-size:14px;color:var(--ink-soft);display:flex;flex-direction:column;gap:6px}
+.steps li b{color:var(--ink);font-weight:600}
+
+.out{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden;display:none}
+.out.show{display:block}
+.out .head{display:flex;align-items:center;gap:10px;padding:12px 15px;font-weight:700;font-size:14.5px;border-bottom:1px solid var(--line)}
+.out .dot{width:10px;height:10px;border-radius:50%;flex:0 0 10px}
+.out.ok .dot{background:var(--teal)} .out.ok .head{color:var(--teal)}
+.out.warn .dot{background:#d9920e} .out.warn .head{color:#b6790a}
+.out.err .dot{background:var(--orange-deep)} .out.err .head{color:var(--orange-deep)}
+.out .msg{padding:13px 15px;font-size:15px;color:var(--ink-soft)}
+
+.mine{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:#fff;padding:16px 18px;display:none}
+.mine.show{display:block}
+.mine h3{font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.mine .st{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--teal);background:var(--teal-soft);padding:5px 11px;border-radius:999px}
+.mine .st.hot{color:var(--orange-deep);background:#ffe9e2}
+.mine dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:14px;margin-top:12px;color:var(--ink-soft)}
+.mine dt{font-weight:600;color:var(--ink)}
+.mine dd{margin:0;word-break:break-word}
+.mine .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.mine .btn-ghost{background:transparent;color:var(--ink-soft);border-color:var(--line-strong);padding:8px 14px;font-size:13.5px}
+.mine .btn-ghost:hover{border-color:var(--ink-soft)}
+.mine .tiny{font-size:12.5px;color:var(--ink-faint)}
+footer{padding:40px 0 34px;border-top:1px solid var(--line);margin-top:40px}
+.foot-bottom{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--ink-faint);font-size:14px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a href="/" class="logo"><span class="dot"></span>AppointmentTurn</a>
+    <span class="tag-env">Live demo</span>
+  </div>
+</header>
+
+<div class="banner">
+  <div class="wrap">
+    <span><b>You are the buyer.</b> This page is what a real estate team's ad looks like. Enter your own mobile number and our AI assistant texts you back like it would a real lead.</span>
+  </div>
+</div>
+
+<section class="phero">
+  <div class="wrap">
+    <span class="eyebrow">For sale · Buda, TX</span>
+    <h1 id="headline">1189 Shadow Creek Blvd, Buda, TX 78610</h1>
+    <p class="lede">Ask a question or request a private showing. A member of the team texts you back within a minute.</p>
+
+    <div class="grid">
+      <!-- ── MOCK MLS LISTING ──────────────────────────────────────────────
+           Placeholder listing. The address and price the AI opens with come
+           from the SERVER (the tenant's demo_listing or ingest/demo.mjs
+           DEMO_LISTING), never from this page: keep the LISTING constant in
+           the script and the server constant in step. -->
+      <div class="listing">
+        <div class="photo">
+          <span class="badge">For sale</span>
+          <svg class="house" viewBox="0 0 240 170" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <polygon points="120,16 222,92 18,92" fill="#fffdf9"/>
+            <rect x="34" y="92" width="172" height="66" fill="#fffdf9"/>
+            <rect x="34" y="92" width="172" height="66" fill="rgba(21,22,27,.04)"/>
+            <rect x="104" y="116" width="32" height="42" rx="3" fill="#0d7d6c"/>
+            <rect x="52" y="106" width="30" height="26" rx="3" fill="#cfe6df"/>
+            <rect x="158" y="106" width="30" height="26" rx="3" fill="#cfe6df"/>
+            <rect x="150" y="30" width="20" height="34" fill="#ff8a63"/>
+          </svg>
+        </div>
+        <div class="body">
+          <div class="price" id="price">$489,000</div>
+          <div class="addr" id="addr">1189 Shadow Creek Blvd, Buda, TX 78610</div>
+          <div class="mls">MLS# 2210475 · Single family · Shadow Creek</div>
+          <div class="specs">
+            <span class="spec"><b>4</b> beds</span>
+            <span class="spec"><b>2.5</b> baths</span>
+            <span class="spec"><b>2,340</b> sqft</span>
+            <span class="spec"><b>0.19</b> acre</span>
+            <span class="spec">Built <b>2016</b></span>
+          </div>
+          <p class="desc">Two-story home in Shadow Creek with an open kitchen and living area, primary suite downstairs, a game room up, and a covered back patio. Minutes to downtown Buda, I-35 and Hays CISD schools.</p>
+          <div class="facts">
+            <div><span>Garage</span><b>2-car attached</b></div>
+            <div><span>Lot</span><b>8,276 sqft</b></div>
+            <div><span>HOA</span><b>$45 / month</b></div>
+            <div><span>Taxes (est.)</span><b>$9,400 / yr</b></div>
+            <div><span>Cooling</span><b>Central electric</b></div>
+            <div><span>Days on market</span><b>3</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── LEAD FORM ────────────────────────────────────────────────── -->
+      <div class="lead">
+        <h2>Request a showing</h2>
+        <p class="sub">Leave your name and your own mobile number. We text, we don't call.</p>
+        <form class="form" id="leadForm" novalidate>
+          <div class="field">
+            <label for="name">Your name</label>
+            <input type="text" id="name" name="name" placeholder="Jordan Lee" autocomplete="name" maxlength="40" />
+          </div>
+          <div class="field">
+            <label for="phone">Your mobile number (US)</label>
+            <input type="tel" id="phone" name="phone" placeholder="(512) 555-0142" autocomplete="tel" required />
+          </div>
+          <label class="consent"><input type="checkbox" id="consent" name="consent" /> <span id="consent-text">I agree to receive automated text messages from AppointmentTurn at the mobile number I entered, as part of this demo. This is not a real listing or a real offer. Msg &amp; data rates may apply. Reply STOP at any time to opt out. One demo conversation per number per day.</span></label>
+          <p class="hint">Texts go out between 8 am and 9 pm in your area code's time zone. Outside that window the first text waits until 8 am.</p>
+          <button type="submit" class="btn btn-primary" id="submit">Text me about this home →</button>
+        </form>
+
+        <div class="out" id="out">
+          <div class="head"><span class="dot"></span><span id="out-title">—</span></div>
+          <div class="msg" id="out-msg"></div>
+        </div>
+
+        <!-- "My demo": only this visitor's own record, read with the token the
+             server returned at submit (kept in this browser, hashed server-side). -->
+        <div class="mine" id="mine">
+          <h3><span>My demo</span><span class="st" id="mine-status">Pending</span></h3>
+          <dl>
+            <dt>Name</dt><dd id="mine-name">—</dd>
+            <dt>Number</dt><dd id="mine-phone">—</dd>
+            <dt>Started</dt><dd id="mine-started">—</dd>
+            <dt>Qualification</dt><dd id="mine-qual">Not yet. Answer the texts and it appears here.</dd>
+            <dt>Record kept until</dt><dd id="mine-expires">—</dd>
+          </dl>
+          <div class="row">
+            <button type="button" class="btn btn-ghost" id="mine-refresh">Refresh</button>
+            <button type="button" class="btn btn-ghost" id="mine-forget">Forget this device</button>
+            <span class="tiny" id="mine-note">Updates every 15 seconds while this page is open.</span>
+          </div>
+        </div>
+
+        <div class="steps">
+          <h3>What happens next</h3>
+          <ol>
+            <li><b>Within about a minute</b> the AI assistant texts you from the team's number and asks what you are looking for.</li>
+            <li><b>Answer like a buyer.</b> Timeline, budget, financing, where you live now. It qualifies you in a few texts.</li>
+            <li><b>When you look serious</b>, it hands you to a human agent, who gets a text with your answers, and offers showing times.</li>
+            <li><b>Text STOP</b> at any point to end the demo. Nothing else is sent after that.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-bottom">
+    <span>© <span id="yr"></span> AppointmentTurn — demo listing on the dev site.</span>
+    <span>Not a real offer for sale.</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ════════════════════════════════════════════════════════════════════════
+     CONFIG. No credentials in this file. The page posts to the ingest route
+     with the `x-demo-request` header and no signature; the server accepts
+     that only for the one tenant flagged demo_public, after its own
+     validation and rate limits (ingest/demo.mjs). The API host follows the
+     page host (dev → api.dev).
+     ════════════════════════════════════════════════════════════════════════ */
+  var IS_DEV = /^dev\./.test(location.hostname) || /\.dev\./.test(location.hostname);
+
+  // Dev only. deploy_frontend.sh keeps this file out of the prod bucket; this
+  // gate makes the page inert anywhere but a dev host even if it is ever copied.
+  if (!IS_DEV) {
+    document.title = "Not available";
+    while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    var gone = document.createElement("p");
+    gone.style.cssText = "padding:48px 24px;text-align:center;font-size:17px";
+    gone.textContent = "This page is only available on the dev site.";
+    document.body.appendChild(gone);
+    return;
+  }
+
+  var CONFIG = {
+    API_BASE:     IS_DEV ? "https://api.dev.appointmentturn.com" : "https://api.appointmentturn.com",
+    // The dev demo tenant. A tenant id is not a secret: the server only
+    // honours demo requests for a tenant whose row carries demo_public=true.
+    DEMO_TEAM_ID: "TEAM-9c9862b57a224a10b11643ee"
+  };
+  // Display only. The AI's opening address and price are the server's.
+  var LISTING = {
+    address: "1189 Shadow Creek Blvd, Buda, TX 78610",
+    price:   "$489,000"
+  };
+  /* ════════════════════════════════════════════════════════════════════════ */
+
+  document.getElementById("yr").textContent = new Date().getFullYear();
+  document.getElementById("addr").textContent     = LISTING.address;
+  document.getElementById("headline").textContent = LISTING.address;
+  document.getElementById("price").textContent    = LISTING.price;
+  document.title = LISTING.address + " — Demo listing";
+
+  var form        = document.getElementById("leadForm");
+  var phoneEl     = document.getElementById("phone");
+  var nameEl      = document.getElementById("name");
+  var consentEl   = document.getElementById("consent");
+  var consentText = document.getElementById("consent-text").textContent.replace(/\s+/g, " ").trim();
+  var btn         = document.getElementById("submit");
+  var out         = document.getElementById("out");
+  var outTitle    = document.getElementById("out-title");
+  var outMsg      = document.getElementById("out-msg");
+  var mine        = document.getElementById("mine");
+  var MINE_KEY    = "at_demo_mine";
+  var pollTimer   = null;
+
+  function render(state, title, message) {
+    out.className = "out show " + state;
+    outTitle.textContent = title;
+    outMsg.textContent = message || "";
+  }
+
+  // Same normalization as the server (ingest/demo.mjs normalizePhone); the
+  // server's verdict is the one that counts.
+  function toE164(raw) {
+    var d = (raw || "").replace(/\D/g, "");
+    if (d.length === 11 && d.charAt(0) === "1") d = d.slice(1);
+    if (d.length !== 10) return "";
+    return "+1" + d;
+  }
+
+  // Messages for the server's stable error codes.
+  var ERRORS = {
+    invalid_phone:         ["Check the number", "Enter a valid US mobile number, for example (512) 555-0142."],
+    consent_required:      ["Please tick the consent box", "We only text numbers whose owner agreed."],
+    consent_text_mismatch: ["Please reload the page", "The consent text on this page is out of date."],
+    invalid_consent_url:   ["Please reload the page", "The page could not record where you agreed."],
+    phone_cooldown:        ["This number already has a demo today", "One demo conversation per number per day. Reply to the text you already have, or try again tomorrow."],
+    ip_limit:              ["Demo limit reached for your connection", "Three demo conversations per day from one network. Try again tomorrow."],
+    demo_busy:             ["The demo is fully booked for today", "The daily number of demo conversations has been reached. Try again tomorrow."],
+    demo_not_available:    ["Demo not available", "The demo is switched off right now."],
+    body_too_large:        ["Request too large", "Shorten your name and try again."],
+    invalid_json:          ["Something went wrong", "Reload the page and try again."],
+    server_error:          ["Something went wrong on our side", "Try again in a minute."]
+  };
+
+  // ── "My demo" card ──────────────────────────────────────────────────────
+  function loadMine() {
+    try { return JSON.parse(localStorage.getItem(MINE_KEY) || "null"); } catch (e) { return null; }
+  }
+  function saveMine(m) {
+    try { if (m) localStorage.setItem(MINE_KEY, JSON.stringify(m)); else localStorage.removeItem(MINE_KEY); } catch (e) {}
+  }
+  function fmtWhen(iso) {
+    if (!iso) return "—";
+    var d = new Date(typeof iso === "number" ? iso * 1000 : iso);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
+  }
+  function statusLabel(s, hot) {
+    if (hot) return "Hot lead";
+    var map = { PENDING: "Pending", QUALIFYING: "Qualifying", ROUTED: "Handed to an agent", CLAIMED: "Agent claimed", EXPIRED: "Expired" };
+    return map[s] || String(s || "Pending");
+  }
+  function renderMine(m, data) {
+    mine.classList.add("show");
+    var st = document.getElementById("mine-status");
+    st.textContent = data ? statusLabel(data.status, data.is_hot) : "Pending";
+    st.className = "st" + (data && data.is_hot ? " hot" : "");
+    document.getElementById("mine-name").textContent    = (data && data.name) || m.name || "—";
+    document.getElementById("mine-phone").textContent   = "ends in " + (m.last4 || "");
+    document.getElementById("mine-started").textContent = fmtWhen(data && data.created_at);
+    document.getElementById("mine-expires").textContent = fmtWhen(data && data.expires_at);
+    var q = data && data.qualification;
+    var qEl = document.getElementById("mine-qual");
+    if (q && typeof q === "object") {
+      qEl.textContent = "";
+      Object.keys(q).forEach(function (k) {
+        var v = q[k];
+        if (v == null || typeof v === "object") return;
+        var line = document.createElement("div");
+        line.textContent = k.replace(/_/g, " ") + ": " + String(v);
+        qEl.appendChild(line);
+      });
+      if (!qEl.firstChild) qEl.textContent = "Recorded.";
+    } else {
+      qEl.textContent = "Not yet. Answer the texts and it appears here.";
+    }
+  }
+  async function refreshMine() {
+    var m = loadMine();
+    if (!m) { mine.classList.remove("show"); return; }
+    renderMine(m, null);
+    try {
+      var r = await fetch(CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.DEMO_TEAM_ID), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-demo-request": "1" },
+        body: JSON.stringify({ action: "status", phone: m.phone, token: m.token })
+      });
+      var data = {};
+      try { data = await r.json(); } catch (e2) { data = {}; }
+      if (r.status === 200 && data.ok) { renderMine(m, data); return; }
+      if (r.status === 403 || r.status === 404) {
+        // Token expired with the 24 h record, or demo switched off: forget it.
+        saveMine(null); stopPolling(); mine.classList.remove("show");
+        return;
+      }
+      document.getElementById("mine-note").textContent = "Could not refresh (" + r.status + "). Try again in a moment.";
+    } catch (e3) {
+      document.getElementById("mine-note").textContent = "Could not reach the server. Try again in a moment.";
+    }
+  }
+  function startPolling() {
+    stopPolling();
+    var ticks = 0;
+    pollTimer = setInterval(function () {
+      if (++ticks > 80) { stopPolling(); document.getElementById("mine-note").textContent = "Automatic updates stopped. Use Refresh."; return; } // 20 min
+      if (document.visibilityState === "visible") refreshMine();
+    }, 15000);
+  }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+  document.getElementById("mine-refresh").addEventListener("click", refreshMine);
+  document.getElementById("mine-forget").addEventListener("click", function () {
+    saveMine(null); stopPolling(); mine.classList.remove("show");
+    render("ok", "Forgotten on this device", "Your demo record itself expires on its own within a day of starting.");
+  });
+  if (loadMine()) { refreshMine(); startPolling(); }
+
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+
+    var phone = toE164(phoneEl.value.trim());
+    if (!phone) return render("err", ERRORS.invalid_phone[0], ERRORS.invalid_phone[1]);
+    if (!consentEl.checked) return render("err", ERRORS.consent_required[0], ERRORS.consent_required[1]);
+
+    var payload = {
+      phone:        phone,
+      name:         nameEl.value.trim(),
+      consent:      true,
+      consent_text: consentText,
+      consent_url:  location.href.split("#")[0]
+    };
+    var url = CONFIG.API_BASE + "/v1/webhook/ingest/" + encodeURIComponent(CONFIG.DEMO_TEAM_ID);
+
+    btn.disabled = true; btn.textContent = "Sending…";
+    render("warn", "Sending…", "Submitting your request.");
+
+    try {
+      var res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-demo-request": "1" },
+        body: JSON.stringify(payload)
+      });
+      var data = {};
+      try { data = await res.json(); } catch (parseErr) { data = {}; }
+
+      if (res.status === 200 && data.ok && data.token) {
+        saveMine({ phone: phone, token: data.token, last4: data.phone_last4 || phone.slice(-4), name: payload.name || null });
+        if (data.status === "queued") {
+          render("ok", "Watch your phone", "A text about " + LISTING.address + " is on its way to the number ending in " + (data.phone_last4 || "") + ". Reply like a buyer would. Your own status appears below.");
+        } else {
+          render("warn", "You already have a demo conversation", "This number was texted in the last day. Reply to that thread to continue.");
+        }
+        refreshMine(); startPolling();
+      } else if (res.status === 202) {
+        render("warn", "Received, but nothing will be sent", "The consent record could not be completed. Reload the page and try again.");
+      } else {
+        var m = ERRORS[data.error] || [res.status + " — request rejected", "The server refused the request."];
+        render("err", m[0], m[1]);
+      }
+    } catch (err) {
+      render("err", "Could not reach the server", "Check your connection and try again.");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Text me about this home →";
+    }
+  });
+})();
+</script>
+</body>
+</html>

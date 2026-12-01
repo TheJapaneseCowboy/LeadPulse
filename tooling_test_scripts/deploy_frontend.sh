@@ -42,9 +42,10 @@ dist_id() {
 
 echo "==> [$ENV] marketing site → s3://$MKT_BUCKET/"
 if [ "$ENV" = "prod" ]; then
-  # test.html is the internal lead-injection test page — never ship it to prod.
+  # test.html is the internal lead-injection test page and demo.html the public
+  # demo listing (dev tenant flagged demo_public) — never ship either to prod.
   aws s3 sync "$WEB" "s3://$MKT_BUCKET/" --delete \
-    --exclude ".*" --exclude "*.DS_Store" --exclude "test.html"
+    --exclude ".*" --exclude "*.DS_Store" --exclude "test.html" --exclude "demo.html"
 else
   aws s3 sync "$WEB" "s3://$MKT_BUCKET/" --delete \
     --exclude ".*" --exclude "*.DS_Store"

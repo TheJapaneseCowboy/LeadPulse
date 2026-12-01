@@ -46,6 +46,12 @@ import {                                            // Twilio delivery-status we
   isStatusRoute, verifyTwilioEvent, parseStatusCallback, isDeliveryFailure,
   deliveryLookupKey, deliveryUpdateParams, DELIVERY_LOOKUP_TTL_S,
 } from "./delivery_status.mjs";
+import {                                            // public demo intake (pure/tested)
+  isDemoRequest, demoEnabled, validateDemoRequest, demoListing, demoCaps, sourceIp,
+  demoKeys, cooldownPutParams, counterUpdateParams, isConditionFailure, demoResponse,
+  newDemoToken, tokenHash, tokenMatches, isStatusAction, validateStatusRequest, statusView,
+  DEMO_SOURCE, DEMO_LIMITS,
+} from "./demo.mjs";
 
 const sqs = new SQSClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -91,6 +97,9 @@ export const handler = async (event) => {
       event.rawPath?.endsWith("/v1/webhook/twilio")) {
     return twilioHandler(event);
   }
+  // Public demo page: same route, `x-demo-request` header, no HMAC. Accepted
+  // only for a tenant flagged demo_public (demo.mjs); everything else 404s.
+  if (isDemoRequest(event)) return demoHandler(event);
 
   try {
     // Law 1: team_id from URL path ONLY
@@ -161,96 +170,202 @@ export const handler = async (event) => {
     if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation"); // Law 8
     if (team.Item.subscription_status !== "active") return res(402, "Subscription inactive");
 
-    // Lead dedup by phone+email hash (48-hr TTL) — pure key derivation (KAN-66)
-    const dedupPK = dedupKey(teamId, payload.phone, payload.email);
-    const dedup   = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: dedupPK, SK: "DEDUP" } }));
-    if (dedup.Item) { log("INFO", "LEAD_DEDUP_SKIP", { teamId }); return res(200, "deduplicated"); }
-    await ddb.send(new PutCommand({
-      TableName: process.env.TABLE_NAME,
-      Item: { PK: dedupPK, SK: "DEDUP", expires_at: Math.floor(Date.now() / 1000) + 172_800 },
-    }));
-
-    // ── D-3: persist the canonical LEAD record ───────────────────────────────
-    // lead_id is DETERMINISTIC from the phone, so every downstream stage
-    // (ai → routing → escalation → dashboard claim) derives the SAME key without
-    // having to carry the id through the reply path (Twilio replies don't carry it).
-    // PK/SK match the existing read sites: escalation GetCommand + dashboard
-    // claim/list (PK = TEAM#<id>#LEAD, SK = LEAD#<phone>, status = routing_status).
-    const nowIso = new Date().toISOString();
-    const leadId = `LEAD#${payload.phone}`;
-    await ddb.send(new PutCommand({
-      TableName: process.env.TABLE_NAME,
-      Item: {
-        PK:               `TEAM#${teamId}#LEAD`,
-        SK:               leadId,
-        lead_id:          leadId,
-        team_id:          teamId,
-        phone:            payload.phone,
-        name:             payload.name             ?? null,
-        email:            payload.email            ?? null,
-        source:           payload.source           ?? "unknown",
-        property_address: payload.property_address ?? null,
-        price:            payload.price            ?? null,
-        routing_status:   "PENDING",
-        created_at:       nowIso,
-        updated_at:       nowIso,
-        // lead-status-index (gsi1): per-team recency feed; previously inert.
-        gsi1pk:           `TEAM#${teamId}#LEAD`,
-        gsi1sk:           nowIso,
-        expires_at:       Math.floor(Date.now() / 1000) + 15_552_000, // 180-day hot window (KAN-69; archived to S3 on expiry)
-      },
-    }));
-
-    // KAN-69: lifetime counter — the dashboard "leads received" tile must not
-    // decrease when leads age out of the 180-day hot window. Non-fatal.
-    await ddb.send(new UpdateCommand({
-      TableName: process.env.TABLE_NAME,
-      Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
-      UpdateExpression: "ADD leads_received_total :one",
-      ExpressionAttributeValues: { ":one": 1 },
-    })).catch((e) => log("WARN", "LEAD_COUNTER_FAIL", { teamId, error: e.message }));
-
-    // Consent provenance (KAN-25/KAN-62): the consent basis now comes from the
-    // source's registered policy, and the proof (verbatim text / IP / URL) is
-    // the evidence that policy verified above.
-    await ddb.send(new PutCommand({
-      TableName: process.env.CONSENT_TABLE,
-      Item: buildConsentRecord({
-        teamId, leadId, phone: payload.phone, source: payload.source ?? "unknown",
-        basis: consentVerdict.basis,
-        verbatim: consentVerdict.proof?.verbatim ?? null,
-        ip: consentVerdict.proof?.ip ?? null,
-        url: consentVerdict.proof?.url ?? null,
-        agentAttested: true,
-      }),
-    }));
-
-    // Enqueue — team_id from path, body team_id ignored (Law 1)
-    const normalized = {
-      team_id:          teamId,
-      lead_id:          leadId,                 // D-3: canonical id carried to ai
-      phone:            payload.phone,
-      name:             payload.name            ?? null,
-      email:            payload.email           ?? null,
-      source:           payload.source          ?? "unknown",
-      property_address: payload.property_address ?? null,
-      price:            payload.price           ?? null,
-      opted_in:         true,
-      received_at:      new Date().toISOString(),
-      is_new_lead:      true,                   // distinguishes new lead from reply
-    };
-
-    await sqs.send(new SendMessageCommand({
-      QueueUrl:    process.env.LEAD_QUEUE_URL,
-      MessageBody: JSON.stringify(normalized),
-    }));
-
-    log("INFO", "LEAD_QUEUED", { teamId });
+    const outcome = await acceptLead({ teamId, payload, consentVerdict });
+    if (outcome === "deduplicated") return res(200, "deduplicated");
     return res(200, "ok");
 
   } catch (err) {
     log("ERROR", "INGEST_ERROR", { error: err.message });
     return res(500);
+  }
+};
+
+// ── Shared lead acceptance ───────────────────────────────────────────────────
+// Everything after the source-specific gates (HMAC + replay for the signed
+// webhook, flag + caps for the demo page): dedup, LEAD row, lifetime counter,
+// consent record, enqueue. Both paths MUST write identical records, so this
+// is the only place that writes them. Returns "ok" | "deduplicated".
+// `ttl` (seconds) overrides the record lifetimes for the public demo: LEAD and
+// dedup rows then expire with the visitor's 24 h cooldown instead of 180 d / 48 h.
+async function acceptLead({ teamId, payload, consentVerdict, ttl = null }) {
+  const dedupTtlS = ttl ?? 172_800;
+  const leadTtlS  = ttl ?? 15_552_000;
+  // Lead dedup by phone+email hash (48-hr TTL) — pure key derivation (KAN-66)
+  const dedupPK = dedupKey(teamId, payload.phone, payload.email);
+  const dedup   = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: dedupPK, SK: "DEDUP" } }));
+  if (dedup.Item) { log("INFO", "LEAD_DEDUP_SKIP", { teamId }); return "deduplicated"; }
+  await ddb.send(new PutCommand({
+    TableName: process.env.TABLE_NAME,
+    Item: { PK: dedupPK, SK: "DEDUP", expires_at: Math.floor(Date.now() / 1000) + dedupTtlS },
+  }));
+
+  // ── D-3: persist the canonical LEAD record ───────────────────────────────
+  // lead_id is DETERMINISTIC from the phone, so every downstream stage
+  // (ai → routing → escalation → dashboard claim) derives the SAME key without
+  // having to carry the id through the reply path (Twilio replies don't carry it).
+  // PK/SK match the existing read sites: escalation GetCommand + dashboard
+  // claim/list (PK = TEAM#<id>#LEAD, SK = LEAD#<phone>, status = routing_status).
+  const nowIso = new Date().toISOString();
+  const leadId = `LEAD#${payload.phone}`;
+  await ddb.send(new PutCommand({
+    TableName: process.env.TABLE_NAME,
+    Item: {
+      PK:               `TEAM#${teamId}#LEAD`,
+      SK:               leadId,
+      lead_id:          leadId,
+      team_id:          teamId,
+      phone:            payload.phone,
+      name:             payload.name             ?? null,
+      email:            payload.email            ?? null,
+      source:           payload.source           ?? "unknown",
+      property_address: payload.property_address ?? null,
+      price:            payload.price            ?? null,
+      routing_status:   "PENDING",
+      created_at:       nowIso,
+      updated_at:       nowIso,
+      // lead-status-index (gsi1): per-team recency feed; previously inert.
+      gsi1pk:           `TEAM#${teamId}#LEAD`,
+      gsi1sk:           nowIso,
+      expires_at:       Math.floor(Date.now() / 1000) + leadTtlS, // 180-day hot window (KAN-69; archived to S3 on expiry); 24 h for demo leads
+    },
+  }));
+
+  // KAN-69: lifetime counter — the dashboard "leads received" tile must not
+  // decrease when leads age out of the 180-day hot window. Non-fatal.
+  await ddb.send(new UpdateCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { PK: `TEAM#${teamId}`, SK: "METADATA" },
+    UpdateExpression: "ADD leads_received_total :one",
+    ExpressionAttributeValues: { ":one": 1 },
+  })).catch((e) => log("WARN", "LEAD_COUNTER_FAIL", { teamId, error: e.message }));
+
+  // Consent provenance (KAN-25/KAN-62): the consent basis now comes from the
+  // source's registered policy, and the proof (verbatim text / IP / URL) is
+  // the evidence that policy verified above.
+  await ddb.send(new PutCommand({
+    TableName: process.env.CONSENT_TABLE,
+    Item: buildConsentRecord({
+      teamId, leadId, phone: payload.phone, source: payload.source ?? "unknown",
+      basis: consentVerdict.basis,
+      verbatim: consentVerdict.proof?.verbatim ?? null,
+      ip: consentVerdict.proof?.ip ?? null,
+      url: consentVerdict.proof?.url ?? null,
+      agentAttested: true,
+    }),
+  }));
+
+  // Enqueue — team_id from path, body team_id ignored (Law 1)
+  const normalized = {
+    team_id:          teamId,
+    lead_id:          leadId,                 // D-3: canonical id carried to ai
+    phone:            payload.phone,
+    name:             payload.name            ?? null,
+    email:            payload.email           ?? null,
+    source:           payload.source          ?? "unknown",
+    property_address: payload.property_address ?? null,
+    price:            payload.price           ?? null,
+    opted_in:         true,
+    received_at:      new Date().toISOString(),
+    is_new_lead:      true,                   // distinguishes new lead from reply
+  };
+
+  await sqs.send(new SendMessageCommand({
+    QueueUrl:    process.env.LEAD_QUEUE_URL,
+    MessageBody: JSON.stringify(normalized),
+  }));
+
+  log("INFO", "LEAD_QUEUED", { teamId, source: payload.source ?? "unknown" });
+  return "ok";
+}
+
+// ── PUBLIC DEMO INTAKE ───────────────────────────────────────────────────────
+// POST /v1/webhook/ingest/{teamId} with `x-demo-request: 1` and NO signature.
+// Order: tenant flag → body → validation → caps → consent → acceptLead. Every
+// rejection before acceptLead is a JSON 4xx the page can explain; the tenant
+// lookup answers 404 for anything but an active, demo_public tenant so the
+// route reveals nothing about other tenants. Law 7: phones never logged whole.
+export const demoHandler = async (event) => {
+  try {
+    const teamId = event.pathParameters?.teamId;
+    if (!teamId) return demoResponse(404, { error: "demo_not_available" });
+
+    const team = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}`, SK: "METADATA" } }));
+    if (!team.Item) return demoResponse(404, { error: "demo_not_available" });
+    if (!team.Item.PK.startsWith(`TEAM#${teamId}`)) throw new Error("TenantViolation"); // Law 8
+    if (!demoEnabled(team.Item) || team.Item.subscription_status !== "active") {
+      log("WARN", "DEMO_NOT_ENABLED", { teamId, flagged: demoEnabled(team.Item), subscription: team.Item.subscription_status ?? null });
+      return demoResponse(404, { error: "demo_not_available" });
+    }
+
+    const rawBody = event.isBase64Encoded
+      ? Buffer.from(event.body ?? "", "base64").toString("utf8")
+      : (event.body ?? "");
+    if (Buffer.byteLength(rawBody, "utf8") > DEMO_LIMITS.bodyMaxBytes) return demoResponse(413, { error: "body_too_large" });
+    let body;
+    try { body = JSON.parse(rawBody || "{}"); } catch { return demoResponse(400, { error: "invalid_json" }); }
+
+    // "My demo" card: the visitor's own record, by phone + token only.
+    if (isStatusAction(body)) {
+      const sv = validateStatusRequest(body);
+      if (!sv.ok) return demoResponse(sv.status, { error: sv.error });
+      const cd = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: demoKeys.cooldown(teamId, sv.phone) }));
+      if (!cd.Item || !tokenMatches(sv.token, cd.Item.token_hash)) {
+        log("WARN", "DEMO_STATUS_DENIED", { teamId, phone: sv.phone });
+        return demoResponse(403, { error: "invalid_token" });
+      }
+      const lr = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { PK: `TEAM#${teamId}#LEAD`, SK: `LEAD#${sv.phone}` } }));
+      return demoResponse(200, statusView({ leadRow: lr.Item, cooldownRow: cd.Item, phone: sv.phone }));
+    }
+
+    const v = validateDemoRequest(body);
+    if (!v.ok) {
+      log("WARN", "DEMO_REJECTED", { teamId, reason: v.error });
+      return demoResponse(v.status, { error: v.error });
+    }
+    const { phone, name, consentText, consentUrl } = v;
+    const ip   = sourceIp(event);
+    const now  = Date.now();
+    const caps = demoCaps(team.Item);
+
+    // Caps. The per-phone cooldown is READ first (so a rejected IP/tenant cap
+    // does not lock the number for a day) and WRITTEN last (conditional, so a
+    // racing duplicate still loses).
+    const cool = await ddb.send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: demoKeys.cooldown(teamId, phone), ProjectionExpression: "expires_at" }));
+    if (cool.Item) {
+      log("INFO", "DEMO_PHONE_COOLDOWN", { teamId, phone });
+      return demoResponse(429, { error: "phone_cooldown", retry_after_s: Math.max(0, (cool.Item.expires_at ?? 0) - Math.floor(now / 1000)) });
+    }
+    if (ip) {
+      try { await ddb.send(new UpdateCommand(counterUpdateParams(process.env.TABLE_NAME, demoKeys.ip(teamId, ip, now), caps.ipPerDay, now))); }
+      catch (e) { if (!isConditionFailure(e)) throw e; log("WARN", "DEMO_IP_LIMIT", { teamId }); return demoResponse(429, { error: "ip_limit" }); }
+    }
+    try { await ddb.send(new UpdateCommand(counterUpdateParams(process.env.TABLE_NAME, demoKeys.tenant(teamId, now), caps.tenantPerDay, now))); }
+    catch (e) { if (!isConditionFailure(e)) throw e; log("WARN", "DEMO_TENANT_CAP", { teamId, cap: caps.tenantPerDay }); return demoResponse(429, { error: "demo_busy" }); }
+    const token = newDemoToken();
+    try { await ddb.send(new PutCommand(cooldownPutParams(process.env.TABLE_NAME, teamId, phone, now, DEMO_LIMITS.phoneCooldownS, { tokenHash: tokenHash(token), name }))); }
+    catch (e) { if (!isConditionFailure(e)) throw e; log("INFO", "DEMO_PHONE_COOLDOWN", { teamId, phone }); return demoResponse(429, { error: "phone_cooldown", retry_after_s: DEMO_LIMITS.phoneCooldownS }); }
+
+    // Consent: registered source "demo" (proof_required/form_capture) with the
+    // verbatim text the page showed, the capture URL and the source IP.
+    const consentVerdict = evaluateSourceConsent(DEMO_SOURCE, { verbatim: consentText, url: consentUrl, ip });
+    if (!consentVerdict.allow) {
+      log("WARN", "CONSENT_POLICY_REJECT", { teamId, source: DEMO_SOURCE, reason: consentVerdict.reason, missing: consentVerdict.missing });
+      return demoResponse(202, { ok: false, status: "accepted_no_contact" });
+    }
+
+    // The listing and the name reach the AI system prompt: server-owned listing,
+    // sanitized name, no e-mail, nothing else from the client.
+    const listing = demoListing(team.Item);
+    const outcome = await acceptLead({
+      teamId,
+      consentVerdict,
+      ttl: DEMO_LIMITS.rowTtlS,
+      payload: { phone, name, email: null, source: DEMO_SOURCE, property_address: listing.address, price: listing.price },
+    });
+    return demoResponse(200, { ok: true, status: outcome === "deduplicated" ? "existing" : "queued", phone_last4: phone.slice(-4), token });
+  } catch (err) {
+    log("ERROR", "DEMO_ERROR", { error: err.message });
+    return demoResponse(500, { error: "server_error" });
   }
 };
 
