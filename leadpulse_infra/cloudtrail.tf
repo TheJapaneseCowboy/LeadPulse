@@ -74,7 +74,13 @@ resource "aws_s3_bucket_policy" "trail" {
 # from CloudTrail events (cognito-idp calls carrying an errorCode). That
 # requires the trail to also deliver to a CloudWatch Logs group.
 # kms_key_id intentionally omitted (same shared-CMK reasoning as the trail).
+# COST (2026-12-12): the first copy of management events in an account is free;
+# a SECOND trail bills every event again ($2 per 100k). One trail per account is
+# enough: it is multi-region and records every env's API calls, Cognito included.
+# var.enable_cloudtrail = false drops this env's trail, its Logs group and role.
+# The S3 audit bucket is kept on purpose (existing logs stay, ~$0).
 resource "aws_cloudwatch_log_group" "trail" {
+  count             = var.enable_cloudtrail ? 1 : 0
   name              = "/aws/cloudtrail/${local.prefix}-trail"
   retention_in_days = 30 # alarms evaluate minutes; S3 keeps the long-term audit copy
 }
@@ -90,24 +96,27 @@ data "aws_iam_policy_document" "trail_to_logs_assume" {
 }
 
 resource "aws_iam_role" "trail_to_logs" {
+  count              = var.enable_cloudtrail ? 1 : 0
   name               = "${local.prefix}-trail-to-logs"
   assume_role_policy = data.aws_iam_policy_document.trail_to_logs_assume.json
 }
 
 resource "aws_iam_role_policy" "trail_to_logs" {
-  name = "${local.prefix}-trail-to-logs"
-  role = aws_iam_role.trail_to_logs.id
+  count = var.enable_cloudtrail ? 1 : 0
+  name  = "${local.prefix}-trail-to-logs"
+  role  = aws_iam_role.trail_to_logs[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-      Resource = "${aws_cloudwatch_log_group.trail.arn}:*"
+      Resource = "${aws_cloudwatch_log_group.trail[0].arn}:*"
     }]
   })
 }
 
 resource "aws_cloudtrail" "main" {
+  count                         = var.enable_cloudtrail ? 1 : 0
   name                          = "${local.prefix}-trail"
   s3_bucket_name                = aws_s3_bucket.trail.bucket
   include_global_service_events = true
@@ -118,8 +127,8 @@ resource "aws_cloudtrail" "main" {
   # S3 server-side encryption on the trail bucket already protects the logs.
 
   # KAN-63: feed CloudWatch Logs for the Cognito failed-auth metric filter.
-  cloud_watch_logs_group_arn = "${aws_cloudwatch_log_group.trail.arn}:*"
-  cloud_watch_logs_role_arn  = aws_iam_role.trail_to_logs.arn
+  cloud_watch_logs_group_arn = "${aws_cloudwatch_log_group.trail[0].arn}:*"
+  cloud_watch_logs_role_arn  = aws_iam_role.trail_to_logs[0].arn
 
   event_selector {
     read_write_type           = "All"
@@ -127,4 +136,23 @@ resource "aws_cloudtrail" "main" {
   }
 
   depends_on = [aws_s3_bucket_policy.trail]
+}
+
+# `moved` blocks: the no-count → count form is a state rename, not a replace, so
+# the prod plan (enable_cloudtrail = true) shows zero changes for the trail.
+moved {
+  from = aws_cloudwatch_log_group.trail
+  to   = aws_cloudwatch_log_group.trail[0]
+}
+moved {
+  from = aws_iam_role.trail_to_logs
+  to   = aws_iam_role.trail_to_logs[0]
+}
+moved {
+  from = aws_iam_role_policy.trail_to_logs
+  to   = aws_iam_role_policy.trail_to_logs[0]
+}
+moved {
+  from = aws_cloudtrail.main
+  to   = aws_cloudtrail.main[0]
 }

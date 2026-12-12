@@ -177,3 +177,10 @@ variable "simulator_daily_leads" {
   type        = number
   default     = 3.5
 }
+
+# ── Cost toggles (2026-12-12) ─────────────────────────────────────────────────
+variable "enable_cloudtrail" {
+  description = "Create this environment's CloudTrail trail (+ Logs group, role, cognito-auth-fail alarm). The FIRST copy of management events in an account is free; every further trail bills again. Keep true in exactly one environment (prod); dev sets false."
+  type        = bool
+  default     = true
+}
