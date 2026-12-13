@@ -27,43 +27,28 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alert_email
 }
 
-# ── Lambda error rate > 1% ────────────────────────────────────────────────────
-resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
-  for_each = local.functions
-
-  alarm_name          = "${local.prefix}-${each.key}-error-rate"
+# ── Lambda errors (account-wide) ───────────────────────────────────────────────
+# COST (2026-12-12): the former per-function error-RATE alarms (for_each over
+# local.functions, 2 metrics each) were 27 alarms × 2 metrics × 2 envs = 108 of
+# the 134 billable alarm metrics (~$10.40/mo). Replaced by ONE alarm on the
+# undimensioned AWS/Lambda Errors metric.
+#   • Undimensioned = the SUM over EVERY Lambda function in this account and
+#     region, so both envs' alarms watch the same number. The mail names the env
+#     whose alarm fired, not the function: open CloudWatch → Lambda → Errors by
+#     FunctionName (viewing metrics is free; only alarms cost).
+#   • Threshold is an absolute count (any error in 5 min), not a 1% rate: with
+#     near-zero traffic a rate is meaningless and a single error is worth a mail.
+resource "aws_cloudwatch_metric_alarm" "lambda_errors_total" {
+  alarm_name          = "${local.prefix}-lambda-errors-total"
+  alarm_description   = "Any Lambda invocation error in this AWS account/region in the last 5 min (all functions, every env). Find the function under CloudWatch metrics AWS/Lambda Errors by FunctionName."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  threshold           = 1
-  alarm_description   = "Lambda ${each.key} error rate exceeded 1% over 2 periods."
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "error_rate"
-    expression  = "errors/invocations*100"
-    label       = "Error Rate %"
-    return_data = true
-  }
-  metric_query {
-    id = "errors"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { FunctionName = "${local.prefix}-${each.key}" }
-    }
-  }
-  metric_query {
-    id = "invocations"
-    metric {
-      metric_name = "Invocations"
-      namespace   = "AWS/Lambda"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { FunctionName = "${local.prefix}-${each.key}" }
-    }
-  }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
   ok_actions    = [aws_sns_topic.alerts.arn]
@@ -252,9 +237,13 @@ resource "aws_cloudwatch_metric_alarm" "api_integration_latency_p99" {
 # an errorCode. Filter those from the trail log group (cloudtrail.tf, KAN-63).
 # Note: one aggregated alarm across both pools (CloudTrail events don't carry
 # a per-pool dimension worth splitting on at this volume).
+# Reads this env's CloudTrail Logs group, so it exists only where the trail does
+# (var.enable_cloudtrail). The surviving trail is multi-region and account-wide:
+# Cognito failures from EVERY env's pools land in it, so detection is kept.
 resource "aws_cloudwatch_log_metric_filter" "cognito_auth_fail" {
+  count          = var.enable_cloudtrail ? 1 : 0
   name           = "${local.prefix}-cognito-auth-failures"
-  log_group_name = aws_cloudwatch_log_group.trail.name
+  log_group_name = aws_cloudwatch_log_group.trail[0].name
   pattern        = "{ ($.eventSource = \"cognito-idp.amazonaws.com\") && (($.errorCode = \"NotAuthorizedException\") || ($.errorCode = \"UserNotFoundException\") || ($.errorCode = \"TooManyRequestsException\")) }"
 
   metric_transformation {
@@ -266,6 +255,7 @@ resource "aws_cloudwatch_log_metric_filter" "cognito_auth_fail" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "cognito_auth_fail" {
+  count               = var.enable_cloudtrail ? 1 : 0
   alarm_name          = "${local.prefix}-cognito-auth-fail"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -277,4 +267,13 @@ resource "aws_cloudwatch_metric_alarm" "cognito_auth_fail" {
   alarm_description   = "Cognito: >10 failed authentications/min across pools. Possible brute force."
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+moved {
+  from = aws_cloudwatch_log_metric_filter.cognito_auth_fail
+  to   = aws_cloudwatch_log_metric_filter.cognito_auth_fail[0]
+}
+moved {
+  from = aws_cloudwatch_metric_alarm.cognito_auth_fail
+  to   = aws_cloudwatch_metric_alarm.cognito_auth_fail[0]
 }
